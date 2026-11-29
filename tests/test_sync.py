@@ -548,6 +548,47 @@ class SyncTests(unittest.TestCase):
         self.assertIn("Recovery", res.stdout)
         self.assertIn("Stage 2 (CONSERVATIVE_XWAYLAND)", res.stdout)
 
+    def test_sanitize_vr_preserves_command_and_game_args(self):
+        loader = importlib.machinery.SourceFileLoader("steam_auto_sync_vr_args", str(SYNC))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        profile_dir = self.home / ".config/steam-auto-profiler/profiles"
+
+        # Args without %command% containing -vr must be promoted to vr-run %command% without losing args
+        rep1, prof1 = module.sanitize_launch_option(
+            "546560",
+            "-vr -vulkan +vr_msaa 4",
+            profile_dir,
+            dry_run=True,
+        )
+        self.assertEqual(rep1, "vr-run %command% -vr -vulkan +vr_msaa 4")
+        self.assertEqual(prof1, {})
+
+        # Flatscreen wrapper + env vars on a VR title upgrade cleanly to vr-run %command% keeping game args
+        rep2, prof2 = module.sanitize_launch_option(
+            "546560",
+            "PROTON_ENABLE_WAYLAND=1 steam-auto-run %command% -vr -vulkan +vr_fidelity_level 3",
+            profile_dir,
+            dry_run=False,
+            wrapper="vr-run",
+        )
+        self.assertEqual(rep2, "vr-run %command% -vr -vulkan +vr_fidelity_level 3")
+        self.assertEqual(prof2, {})
+        self.assertFalse((profile_dir / "546560.env").exists())
+
+        # Legacy cachy-run on a detected VR title without -vr flag upgrades to vr-run keeping args
+        rep3, prof3 = module.sanitize_launch_option(
+            "546560",
+            "cachy-run %command% +vr_fidelity_level_auto 0",
+            profile_dir,
+            dry_run=True,
+            wrapper="vr-run",
+        )
+        self.assertEqual(rep3, "vr-run %command% +vr_fidelity_level_auto 0")
+        self.assertEqual(prof3, {})
+
 
 if __name__ == "__main__":
     unittest.main()

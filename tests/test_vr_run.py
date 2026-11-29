@@ -35,15 +35,25 @@ class VrRunTests(unittest.TestCase):
             "PRESSURE_VESSEL_FILESYSTEMS_RO",
             "PRESSURE_VESSEL_FILESYSTEMS_RW",
             "LD_LIBRARY_PATH",
+            "VR_BACKEND",
+            "VR_READY_TIMEOUT",
+            "VR_FORCE_LAUNCH",
+            "VR_NO_DIALOG",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
         ):
             env.pop(key, None)
         env["HOME"] = str(tmp_path)
         env["XDG_DATA_HOME"] = str(tmp_path / ".local" / "share")
         env["XDG_CONFIG_HOME"] = str(tmp_path / ".config")
+        env["XDG_STATE_HOME"] = str(tmp_path / ".local" / "state")
         env["XDG_RUNTIME_DIR"] = str(tmp_path / "run")
         env["VR_RUN_XRIZER_DIR"] = str(tmp_path / "opt" / "xrizer")
         env["VR_RUN_SYSTEM_OPENXR_JSON"] = str(tmp_path / "usr" / "share" / "openxr" / "1" / "openxr_wivrn.json")
+        env["VR_RUN_WIVRN_LIB_DIR"] = str(tmp_path / "usr" / "lib" / "wivrn")
+        env["VR_RUN_STEAM_DIR"] = str(tmp_path / ".local" / "share" / "Steam")
         env["VR_RUN_DRM_DIR"] = str(tmp_path / "drm")
+        env["VR_READY_TIMEOUT"] = "0"
         return env
 
     def test_help_and_missing_command(self):
@@ -336,6 +346,264 @@ class VrRunTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertFalse(log_file.exists())
+
+    def test_openvrpaths_self_healing_missing_malformed_and_mismatched(self):
+        import json
+        import socket
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+
+            xrizer = tmp_path / "opt" / "xrizer"
+            (xrizer / "bin" / "linux64").mkdir(parents=True)
+            (xrizer / "bin" / "linux64" / "vrclient.so").write_bytes(b"\x7fELF")
+
+            steam_cfg = tmp_path / ".local" / "share" / "Steam" / "config"
+            steam_logs = tmp_path / ".local" / "share" / "Steam" / "logs"
+            steam_cfg.mkdir(parents=True)
+            steam_logs.mkdir(parents=True)
+
+            wivrn_run = tmp_path / "run" / "wivrn"
+            wivrn_run.mkdir(parents=True)
+            sock_path = wivrn_run / "comp_ipc"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv.bind(str(sock_path))
+                srv.listen(1)
+
+                openvr_file = tmp_path / ".config" / "openvr" / "openvrpaths.vrpath"
+                # 1) --dry-run reports needs-repair without creating/mutating the file
+                res_dry = subprocess.run(
+                    [str(VR_RUN), "--dry-run"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+                self.assertIn("VR backend: wivrn", res_dry.stdout)
+                self.assertIn("OpenVR config: needs-repair", res_dry.stdout)
+                self.assertFalse(openvr_file.exists())
+
+                # 2) Missing openvrpaths.vrpath is automatically created on launch
+                res_create = subprocess.run(
+                    [str(VR_RUN), "/usr/bin/env"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_create.returncode, 0, res_create.stderr)
+                self.assertTrue(openvr_file.is_file())
+                data = json.loads(openvr_file.read_text(encoding="utf-8"))
+                self.assertEqual(data["version"], 1)
+                self.assertEqual(data["jsonid"], "vrpathreg")
+                self.assertEqual(data["runtime"], [str(xrizer)])
+                self.assertEqual(data["config"], [str(steam_cfg)])
+                self.assertEqual(data["log"], [str(steam_logs)])
+                self.assertIn(f"VR_OVERRIDE={xrizer}", res_create.stdout)
+                self.assertIn(str(openvr_file.parent), res_create.stdout)
+
+                # 3) Malformed JSON is backed up to .bak and repaired
+                openvr_file.write_text("{broken json", encoding="utf-8")
+                res_malformed = subprocess.run(
+                    [str(VR_RUN), "/bin/true"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_malformed.returncode, 0, res_malformed.stderr)
+                bak_file = openvr_file.with_name("openvrpaths.vrpath.bak")
+                self.assertTrue(bak_file.is_file())
+                self.assertEqual(bak_file.read_text(encoding="utf-8"), "{broken json")
+                repaired = json.loads(openvr_file.read_text(encoding="utf-8"))
+                self.assertEqual(repaired["runtime"], [str(xrizer)])
+
+                # 4) Broken/missing runtime path is backed up and repaired
+                broken_payload = json.dumps({"runtime": ["/nonexistent/SteamVR"], "version": 1})
+                openvr_file.write_text(broken_payload, encoding="utf-8")
+                res_missing_rt = subprocess.run(
+                    [str(VR_RUN), "/bin/true"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_missing_rt.returncode, 0, res_missing_rt.stderr)
+                self.assertEqual(bak_file.read_text(encoding="utf-8"), broken_payload)
+                repaired2 = json.loads(openvr_file.read_text(encoding="utf-8"))
+                self.assertEqual(repaired2["runtime"], [str(xrizer)])
+            finally:
+                srv.close()
+
+    def test_wivrn_slr_auto_sync_heals_stale_libraries(self):
+        import json
+        import socket
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+
+            sys_wivrn = tmp_path / "usr" / "lib" / "wivrn"
+            sys_wivrn.mkdir(parents=True)
+            (sys_wivrn / "libopenxr_wivrn.so").write_bytes(b"ELF-wivrn-v26.11-openxr")
+            (sys_wivrn / "libmonado_wivrn.so.0.0.0").write_bytes(b"ELF-wivrn-v26.11-monado")
+            (sys_wivrn / "libmonado_wivrn.so").symlink_to("libmonado_wivrn.so.0.0.0")
+
+            wivrn_slr = tmp_path / ".local" / "share" / "wivrn-slr"
+            wivrn_slr.mkdir(parents=True)
+            (wivrn_slr / "libopenxr_wivrn.so").write_bytes(b"ELF-wivrn-v26.9-stale")
+            (wivrn_slr / "libmonado_wivrn.so").write_bytes(b"ELF-wivrn-v26.9-stale")
+
+            xrizer = tmp_path / "opt" / "xrizer"
+            xrizer.mkdir(parents=True)
+
+            wivrn_run = tmp_path / "run" / "wivrn"
+            wivrn_run.mkdir(parents=True)
+            sock_path = wivrn_run / "comp_ipc"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv.bind(str(sock_path))
+                srv.listen(1)
+
+                # --dry-run detects staleness without mutating files
+                res_dry = subprocess.run(
+                    [str(VR_RUN), "--dry-run"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+                self.assertIn("WiVRn SLR sync: stale", res_dry.stdout)
+                self.assertEqual((wivrn_slr / "libopenxr_wivrn.so").read_bytes(), b"ELF-wivrn-v26.9-stale")
+
+                # Real launch syncs libraries, writes openxr_wivrn.json, and injects pressure-vessel mounts
+                res_run = subprocess.run(
+                    [str(VR_RUN), "/usr/bin/env"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_run.returncode, 0, res_run.stderr)
+                self.assertEqual((wivrn_slr / "libopenxr_wivrn.so").read_bytes(), b"ELF-wivrn-v26.11-openxr")
+                self.assertEqual((wivrn_slr / "libmonado_wivrn.so").read_bytes(), b"ELF-wivrn-v26.11-monado")
+
+                manifest = json.loads((wivrn_slr / "openxr_wivrn.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["runtime"]["library_path"], str(wivrn_slr / "libopenxr_wivrn.so"))
+                self.assertEqual(manifest["runtime"]["MND_libmonado_path"], str(wivrn_slr / "libmonado_wivrn.so"))
+
+                self.assertIn(f"XR_RUNTIME_JSON={wivrn_slr / 'openxr_wivrn.json'}", res_run.stdout)
+                self.assertIn(f"VR_OVERRIDE={xrizer}", res_run.stdout)
+                self.assertIn(f"PRESSURE_VESSEL_FILESYSTEMS_RW={wivrn_run}", res_run.stdout)
+                self.assertIn(str(wivrn_slr), res_run.stdout)
+                self.assertIn(str(xrizer), res_run.stdout)
+            finally:
+                srv.close()
+
+    def test_vr_readiness_warning_dialog_and_cold_boot_vr_mode_socket_mount(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+            env["DISPLAY"] = ":0"
+
+            xrizer = tmp_path / "opt" / "xrizer"
+            xrizer.mkdir(parents=True)
+
+            mock_bin = tmp_path / "mock-bin"
+            mock_bin.mkdir()
+            dialog_log = tmp_path / "kdialog.log"
+            _write_exe(
+                mock_bin / "kdialog",
+                f'#!/bin/sh\necho "$*" >> "{dialog_log}"\n',
+            )
+            env["PATH"] = f"{mock_bin}:/usr/bin:/bin"
+
+            # Without WiVRn IPC socket, vr-run warns via kdialog and aborts before Error 105
+            res_fail = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_fail.returncode, 1)
+            self.assertIn("105", res_fail.stderr)
+            self.assertIn("wivrn", res_fail.stderr.lower())
+            self.assertTrue(dialog_log.is_file())
+            self.assertIn("VR Runtime Not Ready", dialog_log.read_text(encoding="utf-8"))
+
+            # VR_FORCE_LAUNCH=1 bypasses the abort escape hatch
+            env_force = {**env, "VR_FORCE_LAUNCH": "1", "VR_NO_DIALOG": "1"}
+            res_force = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env_force,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_force.returncode, 0, res_force.stderr)
+
+            # Cold-boot race fix: vr-mode creates $XDG_RUNTIME_DIR/wivrn/comp_ipc on 'on'
+            # and vr-run must detect readiness AND mount it in PRESSURE_VESSEL_FILESYSTEMS_RW
+            wivrn_run = tmp_path / "run" / "wivrn"
+            _write_exe(
+                mock_bin / "vr-mode",
+                f'''#!/usr/bin/env python3
+import os, socket, sys
+sock_dir = {str(wivrn_run)!r}
+sock_path = os.path.join(sock_dir, "comp_ipc")
+if len(sys.argv) > 1 and sys.argv[1] == "on":
+    os.makedirs(sock_dir, exist_ok=True)
+    if not os.path.exists(sock_path):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.bind(sock_path)
+''',
+            )
+            env_cold = {**env, "VR_AUTO_MODE": "1", "VR_READY_TIMEOUT": "2", "VR_NO_DIALOG": "1"}
+            res_cold = subprocess.run(
+                [str(VR_RUN), "/usr/bin/env"],
+                env=env_cold,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_cold.returncode, 0, res_cold.stderr)
+            self.assertIn(f"PRESSURE_VESSEL_FILESYSTEMS_RW={wivrn_run}", res_cold.stdout)
+
+    def test_steamvr_backend_resolution_without_xrizer_override(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+
+            steamvr = tmp_path / ".local" / "share" / "Steam" / "steamapps" / "common" / "SteamVR"
+            (steamvr / "bin" / "linux64").mkdir(parents=True)
+            (steamvr / "bin" / "linux64" / "vrclient.so").write_bytes(b"\x7fELF")
+            steamxr_json = steamvr / "steamxr_linux64.json"
+            steamxr_json.write_text('{"runtime": {}}\n', encoding="utf-8")
+
+            res = subprocess.run(
+                [str(VR_RUN), "/usr/bin/env"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn(f"XR_RUNTIME_JSON={steamxr_json}", res.stdout)
+            self.assertNotIn("VR_OVERRIDE=", res.stdout)
+            openvr_file = tmp_path / ".config" / "openvr" / "openvrpaths.vrpath"
+            data = json.loads(openvr_file.read_text(encoding="utf-8"))
+            self.assertEqual(data["runtime"], [str(steamvr)])
 
 
 if __name__ == "__main__":

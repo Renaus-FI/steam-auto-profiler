@@ -26,6 +26,7 @@ class ReleaseHardeningTests(unittest.TestCase):
             "USE_AFMF",
             "AFMF_ENABLE",
             "DISABLE_AFMF",
+            "RADV_PERFTEST",
             "RADV_EXPERIMENTAL",
             "VRR_MINUS_MARGIN",
         ):

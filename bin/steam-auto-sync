@@ -140,6 +140,17 @@ def uses_vr_wrapper(launch_options):
     return False
 
 
+def has_vr_launch_flag(launch_options):
+    """Return True if launch_options explicitly passes -vr or --vr."""
+    if not launch_options or not launch_options.strip():
+        return False
+    try:
+        tokens = shlex.split(launch_options)
+    except ValueError:
+        tokens = launch_options.split()
+    return any(tok.lower() in ("-vr", "--vr") for tok in tokens)
+
+
 def parse_shortcuts_vdf(path):
     """Safely read Steam binary userdata/*/config/shortcuts.vdf (read-only)."""
     try:
@@ -453,7 +464,14 @@ def install_systemd_units(home, library_paths=None):
         print("Enabled systemd user auto-sync watcher.")
 
 
-def sanitize_launch_option(appid, launch_options, profile_dir, dry_run=False, write_profile=True):
+def sanitize_launch_option(
+    appid,
+    launch_options,
+    profile_dir,
+    dry_run=False,
+    write_profile=True,
+    wrapper="steam-auto-run",
+):
     """Convert a noisy Steam launch string into a managed wrapper and profile."""
     if uses_vr_wrapper(launch_options):
         return launch_options, {}
@@ -462,18 +480,27 @@ def sanitize_launch_option(appid, launch_options, profile_dir, dry_run=False, wr
     except ValueError:
         tokens = launch_options.split()
 
-    command_at = tokens.index("%command%") if "%command%" in tokens else len(tokens)
+    target_wrapper = wrapper
+    if target_wrapper not in VR_WRAPPERS and has_vr_launch_flag(launch_options):
+        target_wrapper = "vr-run"
+    is_vr_target = target_wrapper in VR_WRAPPERS
+
+    has_command = "%command%" in tokens
+    command_at = tokens.index("%command%") if has_command else len(tokens)
     before = tokens[:command_at]
-    after = tokens[command_at + 1:] if command_at < len(tokens) else []
+    after = tokens[command_at + 1:] if has_command else []
 
     profile = {}
     wayland_enabled = False
     wayland_disabled = False
     xwayland_explicit = False
+    before_game_args = []
     for token in before:
-        if token.lower() in ("-vulkan", "--vulkan"):
+        if token.lower() in ("-vulkan", "--vulkan") and not is_vr_target:
             profile["USE_VULKAN"] = "1"
         if "=" not in token:
+            if not has_command and Path(token).name not in WRAPPERS and Path(token).name not in VR_WRAPPERS:
+                before_game_args.append(token)
             continue
         key, value = token.split("=", 1)
         key = key.upper()
@@ -564,7 +591,7 @@ def sanitize_launch_option(appid, launch_options, profile_dir, dry_run=False, wr
     elif xwayland_explicit or wayland_disabled:
         profile["USE_XWAYLAND"] = "1"
 
-    preserved_after = []
+    preserved_after = list(before_game_args)
     for token in after:
         if token in WRAPPERS or token.startswith("%"):
             continue
@@ -574,17 +601,22 @@ def sanitize_launch_option(appid, launch_options, profile_dir, dry_run=False, wr
                 continue
         preserved_after.append(token)
 
-    replacement = "steam-auto-run %command%"
+    replacement = f"{target_wrapper} %command%"
     if preserved_after:
-        replacement += " " + " ".join(preserved_after)
+        replacement += " " + " ".join(
+            shlex.quote(tok) if any(ch.isspace() for ch in tok) else tok
+            for tok in preserved_after
+        )
 
-    has_command = "%command%" in tokens
     env_only = bool(before) and all(
         "=" in token or token in WRAPPERS
         for token in before
     )
-    if not has_command and env_only:
+    if not has_command and env_only and not is_vr_target:
         replacement = ""
+
+    if is_vr_target:
+        return replacement, {}
 
     should_clean_existing = False
     if write_profile and not dry_run and not profile:
@@ -964,6 +996,8 @@ def main():
                         continue
 
                     current, start, end = app_launch[appid]
+                    if not args.remove and args.wrapper == "steam-auto-run" and has_vr_launch_flag(current):
+                        effective_wrapper = "vr-run"
                     if args.remove:
                         if args.wrapper not in current:
                             continue
@@ -980,23 +1014,49 @@ def main():
                         else:
                             profile_dir = cfg_home / "steam-auto-profiler/profiles"
                             replacement, extracted_profile = sanitize_launch_option(
-                                appid, current, profile_dir, dry_run=args.dry_run
+                                appid,
+                                current,
+                                profile_dir,
+                                dry_run=args.dry_run,
+                                wrapper=effective_wrapper,
                             )
                         if replacement == current:
                             continue
                     else:
                         if uses_vr_wrapper(current) and args.wrapper not in VR_WRAPPERS:
                             continue
-                        if args.wrapper in current:
-                            continue
-                        if "%command%" in current:
-                            replacement = current.replace(
-                                "%command%", f"{effective_wrapper} %command%", 1
-                            )
-                        elif current.strip():
-                            replacement = f"{effective_wrapper} %command% {current.strip()}"
+                        if effective_wrapper in VR_WRAPPERS:
+                            if uses_vr_wrapper(current):
+                                continue
+                            if any(w in current.split() for w in WRAPPERS):
+                                profile_dir = cfg_home / "steam-auto-profiler/profiles"
+                                replacement, _ = sanitize_launch_option(
+                                    appid,
+                                    current,
+                                    profile_dir,
+                                    dry_run=args.dry_run,
+                                    write_profile=False,
+                                    wrapper="vr-run",
+                                )
+                            elif "%command%" in current:
+                                replacement = current.replace(
+                                    "%command%", f"{effective_wrapper} %command%", 1
+                                )
+                            elif current.strip():
+                                replacement = f"{effective_wrapper} %command% {current.strip()}"
+                            else:
+                                replacement = f"{effective_wrapper} %command%"
                         else:
-                            replacement = f"{effective_wrapper} %command%"
+                            if args.wrapper in current:
+                                continue
+                            if "%command%" in current:
+                                replacement = current.replace(
+                                    "%command%", f"{effective_wrapper} %command%", 1
+                                )
+                            elif current.strip():
+                                replacement = f"{effective_wrapper} %command% {current.strip()}"
+                            else:
+                                replacement = f"{effective_wrapper} %command%"
 
                     escaped = replacement.replace("\\", "\\\\").replace('"', '\\"')
                     edits.append((start, end, f'"{escaped}"'))

@@ -842,6 +842,61 @@ class DetectTests(unittest.TestCase):
         self.assertIn("Unreal Engine:", insp)
         self.assertIn("Stage 2 (CONSERVATIVE_XWAYLAND; crashes=2)", insp)
 
+    def test_vr_detection_shortcut_openvr_flag_localconfig_vr_and_extra_dlls(self):
+        import struct
+
+        def pack_str(k: str, v: str) -> bytes:
+            return b"\x01" + k.encode() + b"\x00" + v.encode() + b"\x00"
+
+        def pack_u32(k: str, v: int) -> bytes:
+            return b"\x02" + k.encode() + b"\x00" + struct.pack("<I", v)
+
+        # 1) Non-Steam shortcut marked OpenVR=1 with empty LaunchOptions
+        vdf_bytes = (
+            b"\x00shortcuts\x00"
+            + b"\x000\x00"
+            + pack_u32("appid", 3777777777)
+            + pack_str("AppName", "OpenVR Flag Shortcut")
+            + pack_str("Exe", '"/opt/vr/game.exe"')
+            + pack_str("StartDir", '"/opt/vr"')
+            + pack_str("LaunchOptions", "")
+            + pack_u32("OpenVR", 1)
+            + b"\x08"
+            + b"\x08"
+        )
+        cfg_dir = self.steam / "userdata" / "100" / "config"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "shortcuts.vdf").write_bytes(vdf_bytes)
+
+        rep_sc = self.classify("3777777777")
+        self.assertTrue(rep_sc["is_vr"])
+        self.assertEqual(rep_sc["class"], "vr")
+
+        # 2) Steam title with -vr in localconfig.vdf after nested cloud block
+        self.create_game("8201", "Hybrid VR Sim", files=("sim.exe",))
+        (cfg_dir / "localconfig.vdf").write_text(
+            '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n'
+            '\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"apps"\n\t\t\t\t{\n'
+            '\t\t\t\t\t"8201"\n\t\t\t\t\t{\n'
+            '\t\t\t\t\t\t"cloud"\n\t\t\t\t\t\t{\n\t\t\t\t\t\t\t"last_sync_state"\t\t"synchronized"\n\t\t\t\t\t\t}\n'
+            '\t\t\t\t\t\t"LaunchOptions"\t\t"%command% -vr -vulkan"\n'
+            '\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n',
+            encoding="utf-8",
+        )
+        rep_lc = self.classify("8201")
+        self.assertTrue(rep_lc["is_vr"])
+        self.assertEqual(rep_lc["class"], "vr")
+
+        # 3) Additional VR client DLLs (vrclient_x64.dll, openvr_api64.dll)
+        for aid, name, dll in (
+            ("8202", "VRClient Title", "bin/vrclient_x64.dll"),
+            ("8203", "OpenVR64 Title", "openvr_api64.dll"),
+        ):
+            self.create_game(aid, name, files=("game.exe", dll))
+            rep_dll = self.classify(aid)
+            self.assertTrue(rep_dll["is_vr"], f"Expected is_vr=True for {dll}")
+            self.assertEqual(rep_dll["class"], "vr")
+
 
 if __name__ == "__main__":
     unittest.main()

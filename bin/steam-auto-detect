@@ -433,6 +433,7 @@ def parse_shortcuts_vdf(data: bytes):
         exe = str(lower_map.get("exe") or "").strip().strip('"')
         start_dir = str(lower_map.get("startdir") or "").strip().strip('"')
         launch_opts = str(lower_map.get("launchoptions") or "").strip()
+        openvr_flag = "1" if (isinstance(lower_map.get("openvr"), int) and lower_map.get("openvr") != 0) else "0"
         raw_id = lower_map.get("appid")
         if isinstance(raw_id, int):
             aid = str(raw_id & 0xFFFFFFFF)
@@ -455,7 +456,7 @@ def parse_shortcuts_vdf(data: bytes):
             parent = str(Path(exe).parent)
             if os.path.isdir(parent):
                 start_dir = parent
-        entries.append((aid, name or aid, start_dir, launch_opts))
+        entries.append((aid, name or aid, start_dir, launch_opts, openvr_flag))
     return entries
 
 
@@ -468,24 +469,123 @@ for root in roots:
             raw = vdf.read_bytes()
         except OSError:
             continue
-        for aid, name, start_dir, launch_opts in parse_shortcuts_vdf(raw):
+        for aid, name, start_dir, launch_opts, openvr_flag in parse_shortcuts_vdf(raw):
             if aid == target_appid:
-                print(f"{name}\x1f{start_dir}\x1f{launch_opts}")
+                print(f"{name}\x1f{start_dir}\x1f{launch_opts}\x1f{openvr_flag}")
                 sys.exit(0)
 PY
         )"
         if [[ -n "$shortcut_info" ]]; then
-            IFS=$'\x1f' read -r sc_name sc_dir sc_opts <<<"$shortcut_info"
+            IFS=$'\x1f' read -r sc_name sc_dir sc_opts sc_openvr <<<"$shortcut_info"
             AUTO_SOURCE="shortcut"
             [[ -n "$sc_name" ]] && GAME_NAME="$sc_name"
             if [[ -n "$sc_dir" ]] && is_safe_game_dir "$sc_dir"; then
                 GAME_DIR="$sc_dir"
             fi
             SHORTCUT_LAUNCH_OPTS="${sc_opts:-}"
-            if [[ "$SHORTCUT_LAUNCH_OPTS" =~ (^|[[:space:]])([^[:space:]]*/)?vr-run([[:space:]]|$) ||
+            if [[ "${sc_openvr:-0}" == "1" ||
+                  "$SHORTCUT_LAUNCH_OPTS" =~ (^|[[:space:]])([^[:space:]]*/)?vr-run([[:space:]]|$) ||
                   "$SHORTCUT_LAUNCH_OPTS" =~ (^|[[:space:]])--?vr([[:space:]]|$) ]]; then
                 AUTO_IS_VR=1
             fi
+        fi
+    fi
+
+    # Detect VR intent from Steam localconfig.vdf LaunchOptions (-vr / --vr / vr-run).
+    if [[ "$AUTO_IS_VR" -eq 0 && "$AUTO_SOURCE" == "steam" && -n "$APPID" && "${#libs[@]}" -gt 0 ]]; then
+        steam_launch_vr="$(
+            python3 - "$APPID" "${libs[@]}" <<'PY' 2>/dev/null || true
+import shlex
+import sys
+from pathlib import Path
+
+target_appid = sys.argv[1]
+roots = [Path(p) for p in sys.argv[2:]]
+
+
+def find_app_launch_options(text: str, appid: str):
+    i, n = 0, len(text)
+    stack = []
+    pending_key = None
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+        elif ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl + 1
+        elif ch == "{":
+            stack.append((pending_key or "").lower())
+            pending_key = None
+            i += 1
+        elif ch == "}":
+            if stack:
+                stack.pop()
+            pending_key = None
+            i += 1
+        elif ch == '"':
+            j = i + 1
+            parts = []
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    parts.append(text[j + 1])
+                    j += 2
+                elif text[j] == '"':
+                    break
+                else:
+                    parts.append(text[j])
+                    j += 1
+            val = "".join(parts)
+            i = j + 1
+            if pending_key is None:
+                pending_key = val
+            else:
+                if (
+                    len(stack) == 6
+                    and stack[:5] == ["userlocalconfigstore", "software", "valve", "steam", "apps"]
+                    and stack[5] == appid
+                    and pending_key.lower() == "launchoptions"
+                ):
+                    return val
+                pending_key = None
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in '{}"':
+                j += 1
+            val = text[i:j]
+            i = j
+            if pending_key is None:
+                pending_key = val
+            else:
+                pending_key = None
+    return ""
+
+
+for root in roots:
+    userdata = root / "userdata"
+    if not userdata.is_dir():
+        continue
+    for vdf in userdata.glob("*/config/localconfig.vdf"):
+        try:
+            text = vdf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        opts = find_app_launch_options(text, target_appid)
+        if not opts:
+            continue
+        try:
+            tokens = shlex.split(opts)
+        except ValueError:
+            tokens = opts.split()
+        for tok in tokens:
+            base = Path(tok).name.lower() if "/" in tok else tok.lower()
+            if base == "vr-run" or tok.lower() in ("-vr", "--vr"):
+                print("1")
+                sys.exit(0)
+PY
+        )"
+        if [[ "$steam_launch_vr" == "1" ]]; then
+            AUTO_IS_VR=1
         fi
     fi
 
@@ -541,7 +641,7 @@ PY
                     ;;
             esac
             case "$lower" in
-                openvr_api.dll|openvr_api.so|openxr_loader.dll|libopenxr_loader.so*|*.vrmanifest|*steamvr*manifest*)
+                openvr_api.dll|openvr_api64.dll|openvr_api.so|libopenvr_api.so*|openxr_loader.dll|openxr_loader64.dll|libopenxr_loader.so*|vrclient.dll|vrclient_x64.dll|*.vrmanifest|*steamvr*manifest*)
                     AUTO_IS_VR=1
                     [[ -n "$VR_MATCH" ]] || VR_MATCH="$asset"
                     ;;

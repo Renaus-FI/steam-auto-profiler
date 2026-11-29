@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # Portable, hardware-agnostic VR launch orchestrator for Steam on Linux.
+# Performs OpenVR/OpenXR pre-flight validation, WiVRn SLR library sync,
+# openvrpaths.vrpath self-healing, pressure-vessel mount injection, and
+# ref-counted vr-mode lifecycle management.
 
 set -euo pipefail
 
@@ -19,12 +22,16 @@ Usage:
   vr-run [--dry-run] [--] <command> [args...]
 
 Options:
-  --dry-run       Resolve and print the VR launch environment without launching
-  --help, -h      Show this help message
+  --dry-run            Resolve and print the VR launch environment without launching
+  --help, -h           Show this help message
 
 Environment:
-  VR_AUTO_MODE=1  Automatically call 'vr-mode on/off' with session ref-counting
-                  when 'vr-mode' is installed (default: 1; set 0 to disable)
+  VR_AUTO_MODE=1       Automatically call 'vr-mode on/off' with session ref-counting
+                       when 'vr-mode' is installed (default: 1; set 0 to disable)
+  VR_BACKEND=auto      Force VR backend: auto | wivrn | steamvr (default: auto)
+  VR_READY_TIMEOUT=3   Seconds to wait for VR server IPC socket readiness (default: 3)
+  VR_FORCE_LAUNCH=0    Continue launching even if VR server is unreachable (default: 0)
+  VR_NO_DIALOG=0       Disable kdialog/zenity warning dialogs (default: 0)
 EOF
 }
 
@@ -139,14 +146,46 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
 fi
 
-# Dynamically detect WiVRn + xrizer OpenXR/OpenVR runtime paths without clobbering user overrides.
+# Capture user-provided VR overrides before dynamic resolution.
+USER_XR_RUNTIME_JSON="${XR_RUNTIME_JSON:-}"
+USER_VR_OVERRIDE="${VR_OVERRIDE:-}"
+ORIG_PV_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:-}"
+ORIG_PV_RW="${PRESSURE_VESSEL_FILESYSTEMS_RW:-}"
+ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+
+# Dynamically resolve XDG and VR runtime paths without hardcoded personal paths.
 XDG_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
 XDG_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}"
+XDG_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 WIVRN_SLR_DIR="$XDG_DATA_DIR/wivrn-slr"
 OPENVR_CONFIG_DIR="$XDG_CONFIG_DIR/openvr"
+OPENVR_PATHS_FILE="$OPENVR_CONFIG_DIR/openvrpaths.vrpath"
 WIVRN_RUNTIME_DIR="$RUNTIME_DIR/wivrn"
+WIVRN_IPC_SOCKET="$WIVRN_RUNTIME_DIR/comp_ipc"
+WIVRN_LEGACY_SOCKET="$RUNTIME_DIR/wivrn_comp_ipc"
+SYSTEM_OPENXR_JSON="${VR_RUN_SYSTEM_OPENXR_JSON:-/usr/share/openxr/1/openxr_wivrn.json}"
+STEAM_DIR="${VR_RUN_STEAM_DIR:-$XDG_DATA_DIR/Steam}"
+
+WIVRN_LIB_DIR=""
+if [[ -n "${VR_RUN_WIVRN_LIB_DIR+x}" ]]; then
+    [[ -d "$VR_RUN_WIVRN_LIB_DIR" ]] && WIVRN_LIB_DIR="$VR_RUN_WIVRN_LIB_DIR"
+else
+    for candidate in /usr/lib/wivrn /usr/lib64/wivrn; do
+        if [[ -f "$candidate/libopenxr_wivrn.so" ]]; then
+            WIVRN_LIB_DIR="$candidate"
+            break
+        fi
+    done
+fi
+
+STEAMVR_DIR=""
+if [[ -d "$STEAM_DIR/steamapps/common/SteamVR" ]]; then
+    STEAMVR_DIR="$STEAM_DIR/steamapps/common/SteamVR"
+elif [[ -z "${VR_RUN_STEAM_DIR+x}" && -d "$HOME/.steam/steam/steamapps/common/SteamVR" ]]; then
+    STEAMVR_DIR="$HOME/.steam/steam/steamapps/common/SteamVR"
+fi
 
 XRIZER_DIR=""
 for candidate in "${VR_RUN_XRIZER_DIR:-/opt/xrizer}" "$XDG_DATA_DIR/xrizer"; do
@@ -156,43 +195,344 @@ for candidate in "${VR_RUN_XRIZER_DIR:-/opt/xrizer}" "$XDG_DATA_DIR/xrizer"; do
     fi
 done
 
-if [[ -z "${XR_RUNTIME_JSON:-}" ]]; then
-    for candidate in \
-        "$WIVRN_SLR_DIR/openxr_wivrn.json" \
-        "${VR_RUN_SYSTEM_OPENXR_JSON:-/usr/share/openxr/1/openxr_wivrn.json}"; do
-        if [[ -f "$candidate" ]]; then
-            export XR_RUNTIME_JSON="$candidate"
-            break
+detect_vr_backend() {
+    case "${VR_BACKEND:-auto}" in
+        wivrn|steamvr|none)
+            echo "$VR_BACKEND"
+            return
+            ;;
+    esac
+    case "${USER_XR_RUNTIME_JSON,,}" in
+        *steamvr*|*steamxr*)
+            echo "steamvr"
+            return
+            ;;
+    esac
+    case "${USER_VR_OVERRIDE,,}" in
+        *steamvr*)
+            echo "steamvr"
+            return
+            ;;
+    esac
+    if [[ -n "$XRIZER_DIR" ||
+          -d "$WIVRN_SLR_DIR" ||
+          ( -n "$WIVRN_LIB_DIR" && -f "$WIVRN_LIB_DIR/libopenxr_wivrn.so" ) ||
+          -f "$SYSTEM_OPENXR_JSON" ||
+          -S "$WIVRN_IPC_SOCKET" ||
+          -S "$WIVRN_LEGACY_SOCKET" ||
+          -f "$XDG_CONFIG_DIR/wivrn/config.json" ]]; then
+        echo "wivrn"
+        return
+    fi
+    if [[ -n "$STEAMVR_DIR" ]]; then
+        echo "steamvr"
+        return
+    fi
+    echo "none"
+}
+
+ACTIVE_VR_BACKEND="$(detect_vr_backend)"
+
+resolve_openvr_target_runtime() {
+    if [[ -n "$USER_VR_OVERRIDE" && -d "$USER_VR_OVERRIDE" ]]; then
+        echo "$USER_VR_OVERRIDE"
+    elif [[ "$ACTIVE_VR_BACKEND" == "wivrn" && -n "$XRIZER_DIR" ]]; then
+        echo "$XRIZER_DIR"
+    elif [[ "$ACTIVE_VR_BACKEND" == "steamvr" && -n "$STEAMVR_DIR" ]]; then
+        echo "$STEAMVR_DIR"
+    fi
+}
+
+OPENVR_TARGET_RUNTIME="$(resolve_openvr_target_runtime)"
+
+# Check if ~/.local/share/wivrn-slr needs to be created or synced from system /usr/lib/wivrn
+# to prevent Monado IPC client/server version mismatches (XR_ERROR_RUNTIME_UNAVAILABLE / Error 105).
+wivrn_slr_needs_sync() {
+    [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]] || return 1
+    [[ -n "$WIVRN_LIB_DIR" && -f "$WIVRN_LIB_DIR/libopenxr_wivrn.so" ]] || return 1
+    if [[ -n "$USER_XR_RUNTIME_JSON" && "$USER_XR_RUNTIME_JSON" != "$WIVRN_SLR_DIR/"* ]]; then
+        return 1
+    fi
+    if [[ ! -f "$WIVRN_SLR_DIR/libopenxr_wivrn.so" ]] ||
+       ! cmp -s "$WIVRN_LIB_DIR/libopenxr_wivrn.so" "$WIVRN_SLR_DIR/libopenxr_wivrn.so"; then
+        return 0
+    fi
+    if [[ -e "$WIVRN_LIB_DIR/libmonado_wivrn.so" ]]; then
+        if [[ ! -e "$WIVRN_SLR_DIR/libmonado_wivrn.so" ]] ||
+           ! cmp -s "$WIVRN_LIB_DIR/libmonado_wivrn.so" "$WIVRN_SLR_DIR/libmonado_wivrn.so"; then
+            return 0
+        fi
+    fi
+    if [[ ! -f "$WIVRN_SLR_DIR/openxr_wivrn.json" ]] ||
+       ! grep -Fq "$WIVRN_SLR_DIR/libopenxr_wivrn.so" "$WIVRN_SLR_DIR/openxr_wivrn.json" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+sync_wivrn_slr() {
+    local lib_entry manifest_tmp
+    mkdir -p "$WIVRN_SLR_DIR"
+    for lib_entry in "$WIVRN_LIB_DIR"/libopenxr_wivrn.so* "$WIVRN_LIB_DIR"/libmonado_wivrn.so*; do
+        if [[ -e "$lib_entry" || -L "$lib_entry" ]]; then
+            cp -af "$lib_entry" "$WIVRN_SLR_DIR/"
         fi
     done
-fi
+    manifest_tmp="$WIVRN_SLR_DIR/openxr_wivrn.json.tmp.$$"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$WIVRN_SLR_DIR" "$manifest_tmp" <<'PY'
+import json
+import os
+import sys
 
-if [[ -z "${VR_OVERRIDE:-}" && -n "$XRIZER_DIR" ]]; then
-    export VR_OVERRIDE="$XRIZER_DIR"
-fi
-
-PV_RO="${PRESSURE_VESSEL_FILESYSTEMS_RO:-}"
-for ro_dir in "$WIVRN_SLR_DIR" "$XRIZER_DIR" "$OPENVR_CONFIG_DIR"; do
-    if [[ -n "$ro_dir" && -d "$ro_dir" ]]; then
-        PV_RO="$(append_colon_entry "$PV_RO" "$ro_dir")"
+slr_dir, tmp_path = sys.argv[1], sys.argv[2]
+runtime = {
+    "name": "WiVRn",
+    "library_path": os.path.join(slr_dir, "libopenxr_wivrn.so"),
+}
+monado_path = os.path.join(slr_dir, "libmonado_wivrn.so")
+if os.path.exists(monado_path) or os.path.islink(monado_path):
+    runtime["MND_libmonado_path"] = monado_path
+payload = {
+    "file_format_version": "1.0.0",
+    "runtime": runtime,
+}
+with open(tmp_path, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=4)
+    fh.write("\n")
+PY
+    else
+        cat > "$manifest_tmp" <<EOF
+{
+    "file_format_version": "1.0.0",
+    "runtime": {
+        "name": "WiVRn",
+        "library_path": "${WIVRN_SLR_DIR}/libopenxr_wivrn.so",
+        "MND_libmonado_path": "${WIVRN_SLR_DIR}/libmonado_wivrn.so"
+    }
+}
+EOF
     fi
-done
-if [[ -n "$PV_RO" ]]; then
-    export PRESSURE_VESSEL_FILESYSTEMS_RO="$PV_RO"
-fi
+    mv -f "$manifest_tmp" "$WIVRN_SLR_DIR/openxr_wivrn.json"
+    echo "[vr-run] Synced WiVRn SLR OpenXR libraries from ${WIVRN_LIB_DIR} -> ${WIVRN_SLR_DIR}" >&2
+}
 
-PV_RW="${PRESSURE_VESSEL_FILESYSTEMS_RW:-}"
-if [[ -d "$WIVRN_RUNTIME_DIR" ]]; then
-    PV_RW="$(append_colon_entry "$PV_RW" "$WIVRN_RUNTIME_DIR")"
-fi
-if [[ -n "$PV_RW" ]]; then
-    export PRESSURE_VESSEL_FILESYSTEMS_RW="$PV_RW"
-fi
+# Validate and optionally self-heal ~/.config/openvr/openvrpaths.vrpath (creating .bak on change).
+check_or_heal_openvrpaths() {
+    local mode="$1"
+    if [[ -z "$OPENVR_TARGET_RUNTIME" ]]; then
+        echo "skipped"
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "unavailable (python3 missing)"
+        return 0
+    fi
+    python3 - "$mode" "$OPENVR_PATHS_FILE" "$OPENVR_TARGET_RUNTIME" "$STEAM_DIR" "$OPENVR_CONFIG_DIR" "$XDG_STATE_DIR" <<'PY'
+import json
+import os
+import shutil
+import sys
 
-if [[ -d "$WIVRN_SLR_DIR" ]]; then
-    LD_LIBRARY_PATH="$(prepend_colon_entry "${LD_LIBRARY_PATH:-}" "$WIVRN_SLR_DIR")"
-    export LD_LIBRARY_PATH
-fi
+mode, paths_file, target_runtime, steam_dir, openvr_cfg_dir, state_dir = sys.argv[1:7]
+target_real = os.path.realpath(target_runtime)
+
+existing = None
+reasons = []
+if not os.path.isfile(paths_file):
+    reasons.append("missing")
+else:
+    try:
+        with open(paths_file, "r", encoding="utf-8") as fh:
+            parsed = json.load(fh)
+        if isinstance(parsed, dict):
+            existing = parsed
+        else:
+            reasons.append("non-object JSON")
+    except (OSError, ValueError):
+        reasons.append("malformed JSON")
+
+if existing is not None:
+    if existing.get("version") != 1:
+        reasons.append("invalid version")
+    runtime = existing.get("runtime")
+    if not isinstance(runtime, list) or not runtime or not isinstance(runtime[0], str):
+        reasons.append("missing runtime entry")
+    elif not os.path.isdir(runtime[0]):
+        reasons.append(f"non-existent runtime path ({runtime[0]})")
+    elif os.path.realpath(runtime[0]) != target_real:
+        reasons.append(f"runtime mismatch ({runtime[0]} != {target_runtime})")
+
+    for key in ("config", "log"):
+        if key in existing and existing[key] is not None:
+            val = existing.get(key)
+            if not isinstance(val, list) or not val or not isinstance(val[0], str):
+                reasons.append(f"invalid {key} array")
+            elif not os.path.isdir(val[0]):
+                reasons.append(f"non-existent {key} path ({val[0]})")
+
+if not reasons:
+    print("ok")
+    sys.exit(0)
+
+reason_str = ", ".join(reasons)
+if mode == "check":
+    print(f"needs-repair ({reason_str})")
+    sys.exit(0)
+
+os.makedirs(openvr_cfg_dir, exist_ok=True)
+if os.path.exists(paths_file):
+    shutil.copy2(paths_file, paths_file + ".bak")
+
+def pick_valid_dirs(key, fallbacks):
+    if isinstance(existing, dict):
+        cur = existing.get(key)
+        if isinstance(cur, list):
+            valid = [p for p in cur if isinstance(p, str) and os.path.isdir(p)]
+            if valid:
+                return valid
+    for fb in fallbacks:
+        if fb and os.path.isdir(fb):
+            return [fb]
+    last = fallbacks[-1]
+    os.makedirs(last, exist_ok=True)
+    return [last]
+
+config_dirs = pick_valid_dirs("config", [os.path.join(steam_dir, "config"), openvr_cfg_dir])
+log_dirs = pick_valid_dirs("log", [os.path.join(steam_dir, "logs"), os.path.join(state_dir, "openvr")])
+ext_drivers = None
+if isinstance(existing, dict) and (existing.get("external_drivers") is None or isinstance(existing.get("external_drivers"), list)):
+    ext_drivers = existing.get("external_drivers")
+
+repaired = {
+    "config": config_dirs,
+    "external_drivers": ext_drivers,
+    "jsonid": "vrpathreg",
+    "log": log_dirs,
+    "runtime": [target_runtime],
+    "version": 1,
+}
+
+tmp_file = f"{paths_file}.tmp.{os.getpid()}"
+with open(tmp_file, "w", encoding="utf-8") as fh:
+    json.dump(repaired, fh, indent=3)
+    fh.write("\n")
+os.replace(tmp_file, paths_file)
+print(f"repaired ({reason_str})")
+PY
+}
+
+export_vr_env() {
+    local pv_ro="$ORIG_PV_RO"
+    local pv_rw="$ORIG_PV_RW"
+    local ld_path="$ORIG_LD_LIBRARY_PATH"
+    local ro_dir candidate
+
+    if [[ -n "$USER_XR_RUNTIME_JSON" ]]; then
+        export XR_RUNTIME_JSON="$USER_XR_RUNTIME_JSON"
+    elif [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]]; then
+        unset XR_RUNTIME_JSON
+        for candidate in "$WIVRN_SLR_DIR/openxr_wivrn.json" "$SYSTEM_OPENXR_JSON"; do
+            if [[ -f "$candidate" ]]; then
+                export XR_RUNTIME_JSON="$candidate"
+                break
+            fi
+        done
+    elif [[ "$ACTIVE_VR_BACKEND" == "steamvr" && -f "$STEAMVR_DIR/steamxr_linux64.json" ]]; then
+        export XR_RUNTIME_JSON="$STEAMVR_DIR/steamxr_linux64.json"
+    fi
+
+    if [[ -n "$USER_VR_OVERRIDE" ]]; then
+        export VR_OVERRIDE="$USER_VR_OVERRIDE"
+    elif [[ "$ACTIVE_VR_BACKEND" == "wivrn" && -n "$XRIZER_DIR" ]]; then
+        export VR_OVERRIDE="$XRIZER_DIR"
+    fi
+
+    for ro_dir in "$WIVRN_SLR_DIR" "$XRIZER_DIR" "$OPENVR_CONFIG_DIR"; do
+        if [[ -n "$ro_dir" && -d "$ro_dir" ]]; then
+            pv_ro="$(append_colon_entry "$pv_ro" "$ro_dir")"
+        fi
+    done
+    if [[ -n "$USER_VR_OVERRIDE" && -d "$USER_VR_OVERRIDE" ]]; then
+        pv_ro="$(append_colon_entry "$pv_ro" "$USER_VR_OVERRIDE")"
+    fi
+    if [[ -n "$pv_ro" ]]; then
+        export PRESSURE_VESSEL_FILESYSTEMS_RO="$pv_ro"
+    fi
+
+    if [[ -d "$WIVRN_RUNTIME_DIR" ]]; then
+        pv_rw="$(append_colon_entry "$pv_rw" "$WIVRN_RUNTIME_DIR")"
+    fi
+    if [[ -n "$pv_rw" ]]; then
+        export PRESSURE_VESSEL_FILESYSTEMS_RW="$pv_rw"
+    fi
+
+    if [[ -d "$WIVRN_SLR_DIR" ]]; then
+        ld_path="$(prepend_colon_entry "$ld_path" "$WIVRN_SLR_DIR")"
+        export LD_LIBRARY_PATH="$ld_path"
+    fi
+}
+
+is_vr_runtime_ready() {
+    case "$ACTIVE_VR_BACKEND" in
+        wivrn)
+            [[ -S "$WIVRN_IPC_SOCKET" || -S "$WIVRN_LEGACY_SOCKET" ]]
+            ;;
+        steamvr)
+            [[ -n "$STEAMVR_DIR" && ( -f "$STEAMVR_DIR/bin/linux64/vrclient.so" || -f "$STEAMVR_DIR/bin/vrclient.so" ) ]]
+            ;;
+        *)
+            return 0
+            ;;
+    esac
+}
+
+wait_for_vr_runtime() {
+    local timeout="${VR_READY_TIMEOUT:-3}"
+    local ticks=0 max_ticks=0
+    if is_vr_runtime_ready; then
+        return 0
+    fi
+    [[ "$timeout" =~ ^[0-9]+$ ]] || timeout=3
+    max_ticks=$((timeout * 4))
+    while (( ticks < max_ticks )); do
+        sleep 0.25
+        if is_vr_runtime_ready; then
+            return 0
+        fi
+        ticks=$((ticks + 1))
+    done
+    return 1
+}
+
+show_vr_not_ready_warning() {
+    local msg
+    if [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]]; then
+        msg="WiVRn VR server is not reachable (missing IPC socket at ${WIVRN_IPC_SOCKET}).
+
+Start WiVRn before launching your VR game:
+  • systemctl --user start wivrn.service   (or open WiVRn Dashboard)
+  • Connect your headset in WiVRn
+
+Launching aborted to prevent SteamVR VRInitError_Init_InterfaceNotFound (105).
+Set VR_FORCE_LAUNCH=1 to bypass this check."
+    else
+        msg="No active VR runtime was found (${ACTIVE_VR_BACKEND}).
+
+Verify SteamVR or WiVRn + xrizer is installed and running before launching.
+Launching aborted to prevent SteamVR VRInitError_Init_InterfaceNotFound (105).
+Set VR_FORCE_LAUNCH=1 to bypass this check."
+    fi
+
+    printf '[vr-run] ERROR: %s\n' "$msg" >&2
+    if [[ "${VR_NO_DIALOG:-0}" != "1" && ( -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ) ]]; then
+        if command -v kdialog >/dev/null 2>&1; then
+            kdialog --title "Steam Auto-Profiler — VR Runtime Not Ready" --sorry "$msg" >/dev/null 2>&1 || true
+        elif command -v zenity >/dev/null 2>&1; then
+            zenity --warning --title="Steam Auto-Profiler — VR Runtime Not Ready" --text="$msg" >/dev/null 2>&1 || true
+        fi
+    fi
+}
 
 detect_scheduler() {
     if command -v game-performance >/dev/null 2>&1; then
@@ -226,8 +566,26 @@ vr_mode_status_label() {
 }
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+    export_vr_env
+    slr_status="n/a"
+    if [[ "$ACTIVE_VR_BACKEND" == "wivrn" && -n "$WIVRN_LIB_DIR" && -f "$WIVRN_LIB_DIR/libopenxr_wivrn.so" ]]; then
+        if wivrn_slr_needs_sync; then
+            slr_status="stale (would sync from ${WIVRN_LIB_DIR})"
+        else
+            slr_status="up-to-date"
+        fi
+    fi
+    openvr_status="$(check_or_heal_openvrpaths check)"
+    ready_status="ready"
+    if [[ "$ACTIVE_VR_BACKEND" != "none" ]] && ! is_vr_runtime_ready; then
+        ready_status="not-ready"
+    fi
     echo "Steam Auto-Profiler VR dry run"
     echo "GPU: ${GPU_VENDOR}"
+    echo "VR backend: ${ACTIVE_VR_BACKEND}"
+    echo "VR runtime ready: ${ready_status}"
+    echo "OpenVR config: ${openvr_status}"
+    echo "WiVRn SLR sync: ${slr_status}"
     echo "Scheduler: ${SCHEDULER}"
     echo "Auto vr-mode: $(vr_mode_status_label)"
     echo "Exported VR variables:"
@@ -312,6 +670,29 @@ if [[ "$VR_AUTO_MODE" == "1" && -n "$VR_MODE_BIN" ]]; then
     trap cleanup_vr_mode EXIT INT TERM
     with_vr_lock vr_sessions_acquire
 fi
+
+# Pre-flight VR runtime readiness, WiVRn SLR library sync, and OpenVR config self-healing.
+if [[ "$ACTIVE_VR_BACKEND" != "none" ]]; then
+    if ! wait_for_vr_runtime; then
+        show_vr_not_ready_warning
+        if [[ "${VR_FORCE_LAUNCH:-0}" != "1" ]]; then
+            exit 1
+        fi
+    fi
+
+    if wivrn_slr_needs_sync; then
+        sync_wivrn_slr
+    fi
+
+    heal_result="$(check_or_heal_openvrpaths heal)"
+    if [[ "$heal_result" == repaired* ]]; then
+        echo "[vr-run] Repaired ${OPENVR_PATHS_FILE}: ${heal_result}" >&2
+    fi
+fi
+
+# Finalize exported VR environment after vr-mode startup, SLR sync, and config repair
+# so pressure-vessel mounts always include newly created runtime/config directories.
+export_vr_env
 
 run_vr_command() {
     case "$SCHEDULER" in

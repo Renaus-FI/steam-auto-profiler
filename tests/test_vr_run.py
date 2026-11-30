@@ -29,6 +29,9 @@ class VrRunTests(unittest.TestCase):
             "MLFG_UPGRADE",
             "AMD_VULKAN_ICD",
             "RADV_PERFTEST",
+            "RADV_EXPERIMENTAL",
+            "VR_KEEP_RADV_VIDEO_FLAGS",
+            "VR_AMD_POWER_PROFILE",
             "MESA_VK_DEVICE_SELECT",
             "XR_RUNTIME_JSON",
             "VR_OVERRIDE",
@@ -604,6 +607,170 @@ if len(sys.argv) > 1 and sys.argv[1] == "on":
             openvr_file = tmp_path / ".config" / "openvr" / "openvrpaths.vrpath"
             data = json.loads(openvr_file.read_text(encoding="utf-8"))
             self.assertEqual(data["runtime"], [str(steamvr)])
+
+    def test_amd_radv_perftest_scrubs_lowlatency_video_flags_and_preserves_custom_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            dgpu = tmp_path / "drm" / "card1" / "device"
+            dgpu.mkdir(parents=True)
+            (dgpu / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dgpu / "device").write_text("0x7550\n", encoding="utf-8")
+            (dgpu / "mem_info_vram_total").write_text("17179869184\n", encoding="utf-8")
+            (dgpu / "boot_vga").write_text("0\n", encoding="utf-8")
+
+            # Global lowlatencydec,lowlatencyenc + RADV_EXPERIMENTAL must be scrubbed to sam
+            env_ll = {
+                **env,
+                "RADV_PERFTEST": "lowlatencydec,lowlatencyenc",
+                "RADV_EXPERIMENTAL": "video_decode,video_encode",
+            }
+            res_ll = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_ll,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_ll.returncode, 0, res_ll.stderr)
+            self.assertIn("RADV_PERFTEST=sam", res_ll.stdout)
+            self.assertNotIn("lowlatency", res_ll.stdout)
+            self.assertNotIn("RADV_EXPERIMENTAL=", res_ll.stdout)
+
+            # Non-video custom tokens are preserved alongside sam
+            env_custom = {
+                **env,
+                "RADV_PERFTEST": "gpl,lowlatencyenc,nggc",
+            }
+            res_custom = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_custom,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_custom.returncode, 0, res_custom.stderr)
+            self.assertIn("RADV_PERFTEST=gpl,nggc,sam", res_custom.stdout)
+
+            # Opt-out escape hatch preserves inherited video flags verbatim
+            env_keep = {**env_ll, "VR_KEEP_RADV_VIDEO_FLAGS": "1"}
+            res_keep = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_keep,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_keep.returncode, 0, res_keep.stderr)
+            self.assertIn("RADV_PERFTEST=lowlatencydec,lowlatencyenc", res_keep.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode", res_keep.stdout)
+
+    def test_amd_vr_power_profile_lifecycle_via_lact_and_sysfs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+
+            dgpu = tmp_path / "drm" / "card1" / "device"
+            dgpu.mkdir(parents=True)
+            (dgpu / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dgpu / "device").write_text("0x7550\n", encoding="utf-8")
+            (dgpu / "mem_info_vram_total").write_text("17179869184\n", encoding="utf-8")
+            (dgpu / "boot_vga").write_text("0\n", encoding="utf-8")
+            (dgpu / "power_dpm_force_performance_level").write_text("auto\n", encoding="utf-8")
+            (dgpu / "pp_power_profile_mode").write_text(
+                "PROFILE_INDEX(NAME) CLOCK_TYPE(NAME)\n"
+                " 0 BOOTUP_DEFAULT*:\n"
+                " 4 VR :\n",
+                encoding="utf-8",
+            )
+
+            # 1) Direct writable sysfs mode (no usable LACT 'VR' profile): switches to manual + 4,
+            # restores on exit. A stub 'lact' that lists no profiles shadows any host-installed LACT
+            # (/usr/bin/lact) so this branch is deterministic on machines that have a real VR profile.
+            stub_bin = tmp_path / "no-vr-profile-bin"
+            stub_bin.mkdir()
+            _write_exe(
+                stub_bin / "lact",
+                '''#!/bin/sh
+case "$1 $2 $3" in
+  "cli profile list")
+    printf "Default\\n"
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+''',
+            )
+            env_sysfs = {**env, "PATH": f"{stub_bin}:/usr/bin:/bin"}
+            res_dry_sysfs = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_sysfs,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry_sysfs.returncode, 0, res_dry_sysfs.stderr)
+            self.assertIn("AMD VR power profile: enabled (sysfs VR index 4)", res_dry_sysfs.stdout)
+
+            # Verify mid-run sysfs state is 'manual' + '4', and restored to 'auto' + '0' on exit
+            check_script = (
+                f"cat {dgpu / 'power_dpm_force_performance_level'}; "
+                f"cat {dgpu / 'pp_power_profile_mode'}"
+            )
+            res_sysfs = subprocess.run(
+                [str(VR_RUN), "/bin/sh", "-c", check_script],
+                env=env_sysfs,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_sysfs.returncode, 0, res_sysfs.stderr)
+            self.assertEqual(res_sysfs.stdout.splitlines(), ["manual", "4"])
+            self.assertEqual((dgpu / "power_dpm_force_performance_level").read_text(encoding="utf-8").strip(), "auto")
+            self.assertEqual((dgpu / "pp_power_profile_mode").read_text(encoding="utf-8").strip(), "0")
+
+            # 2) Mock LACT with a 'VR' profile takes precedence and restores previous profile on exit
+            mock_bin = tmp_path / "mock-bin"
+            mock_bin.mkdir()
+            lact_log = tmp_path / "lact.log"
+            _write_exe(
+                mock_bin / "lact",
+                f'''#!/bin/sh
+case "$1 $2 $3" in
+  "cli profile list")
+    printf "Default\\nVR\\n"
+    ;;
+  "cli profile get")
+    printf "Default\\n"
+    ;;
+  "cli profile set")
+    printf "set:%s\\n" "$4" >> "{lact_log}"
+    ;;
+esac
+''',
+            )
+            env_lact = {**env, "PATH": f"{mock_bin}:/usr/bin:/bin"}
+            res_dry_lact = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_lact,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry_lact.returncode, 0, res_dry_lact.stderr)
+            self.assertIn("AMD VR power profile: enabled (lact VR profile)", res_dry_lact.stdout)
+
+            res_lact = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env_lact,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_lact.returncode, 0, res_lact.stderr)
+            self.assertEqual(lact_log.read_text(encoding="utf-8").splitlines(), ["set:VR", "set:Default"])
 
 
 if __name__ == "__main__":

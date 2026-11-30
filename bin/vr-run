@@ -28,6 +28,13 @@ Options:
 Environment:
   VR_AUTO_MODE=1       Automatically call 'vr-mode on/off' with session ref-counting
                        when 'vr-mode' is installed (default: 1; set 0 to disable)
+  VR_AMD_POWER_PROFILE=1
+                       Automatically switch discrete AMD GPUs to the VR DPM power
+                       profile via LACT ('VR' profile) or writable sysfs on launch
+                       and restore on exit (default: 1; set 0 to disable)
+  VR_KEEP_RADV_VIDEO_FLAGS=0
+                       Keep inherited RADV_EXPERIMENTAL and RADV_PERFTEST video
+                       flags (lowlatencydec/lowlatencyenc) on AMD GPUs (default: 0)
   VR_BACKEND=auto      Force VR backend: auto | wivrn | steamvr (default: auto)
   VR_READY_TIMEOUT=3   Seconds to wait for VR server IPC socket readiness (default: 3)
   VR_FORCE_LAUNCH=0    Continue launching even if VR server is unreachable (default: 0)
@@ -132,6 +139,57 @@ prepend_colon_entry() {
     esac
 }
 
+detect_amd_dgpu_sysfs() {
+    local card_dir vendor vram boot_vga best_dir=""
+    local best_vram=0
+    for card_dir in "$DRM_SYSFS_DIR"/card*/device; do
+        [[ -d "$card_dir" ]] || continue
+        [[ -r "$card_dir/vendor" ]] || continue
+        vendor="$(cat "$card_dir/vendor" 2>/dev/null)"
+        [[ "$vendor" == "0x1002" ]] || continue
+        vram=0
+        if [[ -r "$card_dir/mem_info_vram_total" ]]; then
+            vram="$(cat "$card_dir/mem_info_vram_total" 2>/dev/null || echo 0)"
+        fi
+        boot_vga=0
+        [[ -r "$card_dir/boot_vga" ]] && boot_vga="$(cat "$card_dir/boot_vga" 2>/dev/null || echo 0)"
+        if (( vram > 2147483648 && vram >= best_vram )) || { [[ "$boot_vga" == "0" ]] && (( vram >= best_vram )); }; then
+            best_vram="$vram"
+            best_dir="$card_dir"
+        fi
+    done
+    if [[ -n "$best_dir" ]]; then
+        echo "$best_dir"
+    fi
+    return 0
+}
+
+sanitize_amd_radv_perftest() {
+    local raw="${1:-}" token out="" has_sam=0
+    local -a tokens=()
+    IFS=',' read -r -a tokens <<< "$raw"
+    for token in "${tokens[@]}"; do
+        token="${token//[[:space:]]/}"
+        [[ -n "$token" ]] || continue
+        case "$token" in
+            lowlatencydec|lowlatencyenc)
+                continue
+                ;;
+            sam)
+                has_sam=1
+                ;;
+        esac
+        case ",${out}," in
+            *",${token},"*) ;;
+            *) out="${out:+${out},}${token}" ;;
+        esac
+    done
+    if [[ "$has_sam" -eq 0 ]]; then
+        out="${out:+${out},}sam"
+    fi
+    printf '%s' "$out"
+}
+
 GPU_VENDOR="$(detect_gpu_vendor)"
 
 if [[ -z "${MESA_VK_DEVICE_SELECT:-}" ]]; then
@@ -143,7 +201,13 @@ fi
 
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     export AMD_VULKAN_ICD="${AMD_VULKAN_ICD:-RADV}"
-    export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
+    if [[ "${VR_KEEP_RADV_VIDEO_FLAGS:-0}" == "1" ]]; then
+        export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
+    else
+        unset RADV_EXPERIMENTAL
+        RADV_PERFTEST="$(sanitize_amd_radv_perftest "${RADV_PERFTEST:-}")"
+        export RADV_PERFTEST
+    fi
 fi
 
 # Capture user-provided VR overrides before dynamic resolution.
@@ -551,9 +615,114 @@ detect_scheduler() {
 
 SCHEDULER="$(detect_scheduler)"
 VR_AUTO_MODE="${VR_AUTO_MODE:-1}"
+VR_AMD_POWER_PROFILE="${VR_AMD_POWER_PROFILE:-1}"
 VR_MODE_BIN="$(command -v vr-mode 2>/dev/null || true)"
+LACT_BIN="$(command -v lact 2>/dev/null || true)"
 VR_SESSIONS_FILE="${XDG_RUNTIME_DIR:-/tmp}/vr-run.sessions"
 VR_SESSIONS_LOCK="${VR_SESSIONS_FILE}.lock"
+VR_GPU_PROFILE_STATE="${XDG_RUNTIME_DIR:-/tmp}/vr-run.gpu-profile"
+
+AMD_DGPU_SYSFS=""
+AMD_VR_PROFILE_INDEX=""
+if [[ "$GPU_VENDOR" == "amd" ]]; then
+    AMD_DGPU_SYSFS="$(detect_amd_dgpu_sysfs)"
+    if [[ -n "$AMD_DGPU_SYSFS" && -r "$AMD_DGPU_SYSFS/pp_power_profile_mode" ]]; then
+        AMD_VR_PROFILE_INDEX="$(awk '$2 ~ /^VR\*?$/ {print $1; exit}' "$AMD_DGPU_SYSFS/pp_power_profile_mode" 2>/dev/null || true)"
+    fi
+fi
+
+detect_amd_vr_profile_method() {
+    if [[ "$GPU_VENDOR" != "amd" ]]; then
+        echo "n/a"
+        return
+    fi
+    if [[ "$VR_AMD_POWER_PROFILE" != "1" ]]; then
+        echo "disabled"
+        return
+    fi
+    if [[ -n "$LACT_BIN" ]] && "$LACT_BIN" cli profile list 2>/dev/null | grep -qx 'VR'; then
+        echo "lact"
+        return
+    fi
+    if [[ -n "$AMD_DGPU_SYSFS" && -n "$AMD_VR_PROFILE_INDEX" &&
+          -w "$AMD_DGPU_SYSFS/power_dpm_force_performance_level" &&
+          -w "$AMD_DGPU_SYSFS/pp_power_profile_mode" ]]; then
+        echo "sysfs"
+        return
+    fi
+    echo "manual"
+}
+
+AMD_VR_PROFILE_METHOD="$(detect_amd_vr_profile_method)"
+
+amd_vr_profile_status_label() {
+    case "$AMD_VR_PROFILE_METHOD" in
+        lact)
+            echo "enabled (lact VR profile)"
+            ;;
+        sysfs)
+            echo "enabled (sysfs VR index ${AMD_VR_PROFILE_INDEX})"
+            ;;
+        manual)
+            echo "unavailable (create LACT 'VR' profile or grant sysfs write access)"
+            ;;
+        *)
+            echo "$AMD_VR_PROFILE_METHOD"
+            ;;
+    esac
+}
+
+apply_amd_vr_power_profile() {
+    local prev_profile prev_level prev_mode
+    case "$AMD_VR_PROFILE_METHOD" in
+        lact)
+            prev_profile="$("$LACT_BIN" cli profile get 2>/dev/null | head -n 1 || true)"
+            mkdir -p "$(dirname "$VR_GPU_PROFILE_STATE")"
+            printf 'METHOD=lact\nPREV_PROFILE=%s\n' "${prev_profile:-Default}" > "$VR_GPU_PROFILE_STATE"
+            "$LACT_BIN" cli profile set VR >/dev/null 2>&1 || true
+            ;;
+        sysfs)
+            prev_level="$(cat "$AMD_DGPU_SYSFS/power_dpm_force_performance_level" 2>/dev/null || echo auto)"
+            prev_mode="$(awk '/\*/{print $1; exit}' "$AMD_DGPU_SYSFS/pp_power_profile_mode" 2>/dev/null || echo 0)"
+            mkdir -p "$(dirname "$VR_GPU_PROFILE_STATE")"
+            printf 'METHOD=sysfs\nSYSFS_DIR=%s\nPREV_LEVEL=%s\nPREV_MODE=%s\n' \
+                "$AMD_DGPU_SYSFS" "$prev_level" "$prev_mode" > "$VR_GPU_PROFILE_STATE"
+            printf '%s\n' "manual" > "$AMD_DGPU_SYSFS/power_dpm_force_performance_level" 2>/dev/null || true
+            printf '%s\n' "$AMD_VR_PROFILE_INDEX" > "$AMD_DGPU_SYSFS/pp_power_profile_mode" 2>/dev/null || true
+            ;;
+    esac
+}
+
+restore_amd_vr_power_profile() {
+    [[ -f "$VR_GPU_PROFILE_STATE" ]] || return 0
+    local method="" prev_profile="" sysfs_dir="" prev_level="" prev_mode="" key val
+    while IFS='=' read -r key val; do
+        case "$key" in
+            METHOD) method="$val" ;;
+            PREV_PROFILE) prev_profile="$val" ;;
+            SYSFS_DIR) sysfs_dir="$val" ;;
+            PREV_LEVEL) prev_level="$val" ;;
+            PREV_MODE) prev_mode="$val" ;;
+        esac
+    done < "$VR_GPU_PROFILE_STATE"
+    rm -f "$VR_GPU_PROFILE_STATE"
+
+    case "$method" in
+        lact)
+            if [[ -n "$LACT_BIN" && -n "$prev_profile" ]]; then
+                "$LACT_BIN" cli profile set "$prev_profile" >/dev/null 2>&1 || true
+            fi
+            ;;
+        sysfs)
+            if [[ -n "$sysfs_dir" && -w "$sysfs_dir/pp_power_profile_mode" && -n "$prev_mode" ]]; then
+                printf '%s\n' "$prev_mode" > "$sysfs_dir/pp_power_profile_mode" 2>/dev/null || true
+            fi
+            if [[ -n "$sysfs_dir" && -w "$sysfs_dir/power_dpm_force_performance_level" && -n "$prev_level" ]]; then
+                printf '%s\n' "$prev_level" > "$sysfs_dir/power_dpm_force_performance_level" 2>/dev/null || true
+            fi
+            ;;
+    esac
+}
 
 vr_mode_status_label() {
     if [[ "$VR_AUTO_MODE" != "1" ]]; then
@@ -588,16 +757,17 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "WiVRn SLR sync: ${slr_status}"
     echo "Scheduler: ${SCHEDULER}"
     echo "Auto vr-mode: $(vr_mode_status_label)"
+    echo "AMD VR power profile: $(amd_vr_profile_status_label)"
     echo "Exported VR variables:"
     env | LC_ALL=C sort | awk -F= '
-        $1 ~ /^(AMD_VULKAN_ICD|RADV_PERFTEST|MESA_VK_DEVICE_SELECT|XR_RUNTIME_JSON|VR_OVERRIDE|PRESSURE_VESSEL_FILESYSTEMS_RO|PRESSURE_VESSEL_FILESYSTEMS_RW|LD_LIBRARY_PATH)$/ ||
+        $1 ~ /^(AMD_VULKAN_ICD|RADV_PERFTEST|RADV_EXPERIMENTAL|MESA_VK_DEVICE_SELECT|XR_RUNTIME_JSON|VR_OVERRIDE|PRESSURE_VESSEL_FILESYSTEMS_RO|PRESSURE_VESSEL_FILESYSTEMS_RW|LD_LIBRARY_PATH)$/ ||
         $1 ~ /^(DXVK_|VKD3D_|PROTON_|ENABLE_LAYER_MESA_ANTI_LAG|ENABLE_VKBASALT|MLFG_UPGRADE|AFMF_|DISABLE_AFMF)$/ {
             print
         }'
     exit 0
 fi
 
-# Ref-counted vr-mode lifecycle management so switching VR games does not toggle off prematurely.
+# Ref-counted vr-mode & GPU power profile lifecycle so switching VR games does not toggle off prematurely.
 VR_MODE_ACTIVE=0
 VR_MODE_CLEANED=0
 
@@ -618,7 +788,12 @@ vr_sessions_acquire() {
     printf '%s\n' "$$" >> "$tmp_file"
     mv -f "$tmp_file" "$VR_SESSIONS_FILE"
     if (( live_count == 0 )); then
-        "$VR_MODE_BIN" on >/dev/null 2>&1 || true
+        if [[ "$VR_AUTO_MODE" == "1" && -n "$VR_MODE_BIN" ]]; then
+            "$VR_MODE_BIN" on >/dev/null 2>&1 || true
+        fi
+        if [[ "$AMD_VR_PROFILE_METHOD" == "lact" || "$AMD_VR_PROFILE_METHOD" == "sysfs" ]]; then
+            apply_amd_vr_power_profile
+        fi
     fi
 }
 
@@ -638,7 +813,10 @@ vr_sessions_release() {
     fi
     if (( live_count == 0 )); then
         rm -f "$tmp_file" "$VR_SESSIONS_FILE"
-        "$VR_MODE_BIN" off >/dev/null 2>&1 || true
+        restore_amd_vr_power_profile
+        if [[ "$VR_AUTO_MODE" == "1" && -n "$VR_MODE_BIN" ]]; then
+            "$VR_MODE_BIN" off >/dev/null 2>&1 || true
+        fi
     else
         mv -f "$tmp_file" "$VR_SESSIONS_FILE"
     fi
@@ -665,7 +843,8 @@ cleanup_vr_mode() {
     with_vr_lock vr_sessions_release
 }
 
-if [[ "$VR_AUTO_MODE" == "1" && -n "$VR_MODE_BIN" ]]; then
+if { [[ "$VR_AUTO_MODE" == "1" && -n "$VR_MODE_BIN" ]]; } ||
+   [[ "$AMD_VR_PROFILE_METHOD" == "lact" || "$AMD_VR_PROFILE_METHOD" == "sysfs" ]]; then
     VR_MODE_ACTIVE=1
     trap cleanup_vr_mode EXIT INT TERM
     with_vr_lock vr_sessions_acquire

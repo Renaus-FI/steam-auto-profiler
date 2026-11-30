@@ -152,23 +152,28 @@ class RunTests(unittest.TestCase):
         self.assertIn("FSR_WATERMARK=1", result.stdout)
 
     def test_fsr_hud_and_mlfg_export_frame_generation_watermark(self):
-        env = os.environ.copy()
-        env.update({
-            "NO_GUI": "1",
-            "GAMEID": "361420",
-            "USE_FSR_HUD": "1",
-            "USE_MLFG": "1",
-        })
-        result = subprocess.run(
-            [str(RUN), "/usr/bin/env"],
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("FSR_WATERMARK=1", result.stdout)
-        self.assertIn("FSR_FG_WATERMARK=1", result.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(root),
+                "XDG_CONFIG_HOME": str(root / ".config"),
+                "XDG_STATE_HOME": str(root / ".local" / "state"),
+                "NO_GUI": "1",
+                "GAMEID": "361420",
+                "USE_FSR_HUD": "1",
+                "USE_MLFG": "1",
+            })
+            result = subprocess.run(
+                [str(RUN), "/usr/bin/env"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("FSR_WATERMARK=1", result.stdout)
+            self.assertIn("FSR_FG_WATERMARK=1", result.stdout)
 
     def test_competitive_profile_keeps_wayland_shortcuts_and_decorations(self):
         env = os.environ.copy()
@@ -2592,6 +2597,71 @@ class RunTests(unittest.TestCase):
             self.assertFalse((state_dir / "recovery-8301.state").exists(), "Consecutive crash counter must reset on healthy >=120s run")
             self.assertTrue((profile_dir / "8301.env").is_file(), "Working recovery profile must be preserved after healthy run")
             self.assertIn("USE_SAFE_BASELINE=1", (profile_dir / "8301.env").read_text(encoding="utf-8"))
+
+
+    def test_aurora_overlay_preserved_while_stripping_valve_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir(parents=True)
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "SAP_SKIP_JOURNAL_CHECK": "1",
+                "SAP_SKIP_COREDUMP_CHECK": "1",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "GAMEID": "999991",
+                "AURORA_VK_OVERLAY": "1",
+                "LD_PRELOAD": "/opt/aurora/libaurora_overlay.so:/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+            })
+            res = subprocess.run(
+                [str(RUN), "/usr/bin/env"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("AURORA_VK_OVERLAY=1", res.stdout)
+            self.assertIn("LD_PRELOAD=/opt/aurora/libaurora_overlay.so", res.stdout)
+            self.assertNotIn("gameoverlayrenderer.so", res.stdout)
+
+    def test_sigterm_143_without_crash_signals_does_not_escalate_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            profile_dir = home / ".config" / "steam-auto-profiler" / "profiles"
+            state_dir = home / ".local" / "state" / "steam-auto-profiler"
+            mock_bin = root / "bin"
+            mock_bin.mkdir(parents=True)
+            term_cmd = mock_bin / "term143.sh"
+            term_cmd.write_text("#!/usr/bin/env bash\nexit 143\n", encoding="utf-8")
+            term_cmd.chmod(0o755)
+
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "SAP_SKIP_JOURNAL_CHECK": "1",
+                "SAP_SKIP_COREDUMP_CHECK": "1",
+                "SAP_FORCE_LAUNCH_DURATION": "13",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "GAMEID": "2357570",
+                "PATH": f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}",
+            })
+            res = subprocess.run(
+                [str(RUN), str(term_cmd)],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 143)
+            self.assertFalse((profile_dir / "2357570.env").exists(), "SIGTERM 143 must not write Stage 1/2 lockout profile")
+            self.assertFalse((state_dir / "recovery-2357570.state").exists(), "SIGTERM 143 must not create recovery state")
 
 
 if __name__ == "__main__":

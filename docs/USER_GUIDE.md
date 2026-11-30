@@ -235,3 +235,5 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 - **Network QoS check:** Run `steam-net-boost status` (unprivileged read-only). Install the root helper with `./install.sh --with-net-boost` if you want automatic session QoS.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for design internals and [i18n/README.md](i18n/README.md) for all 27 localized guides.
+
+- **Aurora Client & Multi-Stage Launcher Compatibility:** When launched from Aurora (`AURORA_VK_OVERLAY=1`), `steam-auto-run` keeps Aurora's overlay active while filtering out Valve's `gameoverlayrenderer.so`. Graceful `SIGTERM` (`exit_code=143`) transitions from multi-stage launchers (such as Battle.net for Overwatch 2) no longer trigger false Stage 1/2 safe-mode lockouts.

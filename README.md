@@ -174,3 +174,5 @@ All guides are complete, up-to-date practical references covering Steam Auto-Pro
 ## License
 
 MIT — see [LICENSE](LICENSE). Security disclosures follow [SECURITY.md](SECURITY.md).
+
+- **Aurora Client & Multi-Stage Launcher Compatibility:** Preserves Aurora's `AURORA_VK_OVERLAY=1` / overlay hook (`Shift+Tab`) while stripping Valve's `gameoverlayrenderer.so`, and prevents graceful `SIGTERM` (`143`) launcher handoffs (such as Battle.net in Overwatch 2) from triggering false crash-recovery lockouts.

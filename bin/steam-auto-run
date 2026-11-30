@@ -2668,6 +2668,22 @@ if [[ "$USE_KEEP_OVERLAY" -eq 1 ]]; then
     else
         unset LD_PRELOAD
     fi
+elif [[ "${AURORA_VK_OVERLAY:-0}" == "1" && "${DISABLE_AURORA_OVERLAY:-0}" != "1" ]]; then
+    # Preserve Aurora client overlay hooks while stripping bloated Valve gameoverlayrenderer.so
+    aurora_ld=""
+    IFS=':' read -r -a _sap_ld_items <<<"$ORIG_LD_PRELOAD"
+    for _sap_ld_entry in "${_sap_ld_items[@]}"; do
+        [[ -n "$_sap_ld_entry" ]] || continue
+        case "$_sap_ld_entry" in
+            *gameoverlayrenderer.so*) continue ;;
+        esac
+        aurora_ld="${aurora_ld:+${aurora_ld}:}${_sap_ld_entry}"
+    done
+    if [[ -n "$aurora_ld" ]]; then
+        export LD_PRELOAD="$aurora_ld"
+    else
+        export LD_PRELOAD=""
+    fi
 else
     export LD_PRELOAD=""
 fi
@@ -2703,6 +2719,9 @@ CRASH_REASON=""
 if [[ -n "$CRASH_SIG" ]]; then
     CRASH_DETECTED=1
     CRASH_REASON="$CRASH_SIG"
+elif [[ "$launch_exit" -eq 143 ]]; then
+    # Exit 143 (SIGTERM) without kernel/coredump/log crash signatures is a graceful stop or launcher handoff
+    CRASH_DETECTED=0
 elif [[ "$launch_exit" -ne 0 && "$LAUNCH_DURATION" -lt "$CRASH_THRESHOLD_SEC" ]]; then
     CRASH_DETECTED=1
     CRASH_REASON="fast_exit(${launch_exit})"

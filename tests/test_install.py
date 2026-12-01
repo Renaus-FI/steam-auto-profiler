@@ -188,6 +188,53 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(hook_file.exists(), "Failed to uninstall Mesa pacman hook")
             self.assertFalse((sys_bin / "steam-auto-clean-shaders").exists())
 
+    def test_with_aurora_wayland_installs_and_uninstalls_managed_desktop_entry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            mock_bin = tmp_path / "mock-bin"
+            home.mkdir()
+            mock_bin.mkdir()
+            fake_aurora = mock_bin / "aurora"
+            fake_aurora.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_aurora.chmod(0o755)
+            vk_lib = home / ".local" / "lib" / "aurora" / "libVkLayer_aurora_overlay.so"
+            vk_lib.parent.mkdir(parents=True)
+            vk_lib.write_bytes(b"\x7fELF")
+
+            data_home = home / ".local" / "share"
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "PATH": f"{mock_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(data_home),
+                "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(tmp_path / "sys-bin"),
+                "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
+                "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
+                "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
+            }
+            res = subprocess.run([str(ROOT / "install.sh"), "--with-aurora-wayland"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            aurora_desktop = data_home / "applications" / "aurora.desktop"
+            self.assertTrue(aurora_desktop.is_file())
+            text = aurora_desktop.read_text(encoding="utf-8")
+            self.assertIn("# Managed by steam-auto-profiler", text)
+            self.assertIn("SDL_VIDEODRIVER=wayland", text)
+            self.assertIn("SDL_AUDIO_DRIVER=pipewire", text)
+            self.assertIn(f"STEAMINRUST_VK_OVERLAY_LIB={vk_lib}", text)
+
+            res_un = subprocess.run([str(ROOT / "install.sh"), "--uninstall"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_un.returncode, 0, res_un.stderr)
+            self.assertFalse(aurora_desktop.exists(), "Failed to uninstall managed aurora.desktop")
+
+            # Custom user-authored aurora.desktop lacking the marker must NOT be deleted
+            aurora_desktop.parent.mkdir(parents=True, exist_ok=True)
+            aurora_desktop.write_text("[Desktop Entry]\nName=Aurora\nExec=/usr/bin/aurora %U\n", encoding="utf-8")
+            res_un2 = subprocess.run([str(ROOT / "install.sh"), "--uninstall"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_un2.returncode, 0, res_un2.stderr)
+            self.assertTrue(aurora_desktop.exists(), "Uninstall must preserve unmanaged user aurora.desktop")
+
 
 if __name__ == "__main__":
     unittest.main()

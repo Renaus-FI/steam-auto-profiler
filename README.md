@@ -2,16 +2,21 @@
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
-[![Release](https://img.shields.io/badge/Release-v2.4.3-brightgreen.svg)](https://github.com/Renaus-FI/steam-auto-profiler/releases/tag/v2.4.3)
+[![Release](https://img.shields.io/badge/Release-v2.4.5-brightgreen.svg)](https://github.com/Renaus-FI/steam-auto-profiler/releases/tag/v2.4.5)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Context-aware heuristic game classifier, VR/flatscreen pre-launch orchestrator, and unified Qt6/TUI control center for Steam on Linux.**
+**Context-aware heuristic game classifier, VR/flatscreen pre-launch orchestrator, and unified Qt6/TUI control center for Steam & Aurora on Linux.**
 
-Steam Auto-Profiler inspects your local Steam libraries and Non-Steam `shortcuts.vdf` entries, classifies each title with deterministic priority rules, enforces driver/upscaler/anti-cheat mutual-exclusion guardrails, and launches flatscreen and VR games cleanly without hand-maintained launch option strings.
+Steam Auto-Profiler inspects your local Steam libraries, Aurora (`steaminrust`) libraries, and Non-Steam `shortcuts.vdf` entries, classifies each title with deterministic priority rules, enforces driver/upscaler/anti-cheat mutual-exclusion guardrails, and launches flatscreen and VR games cleanly without hand-maintained launch option strings.
 
 ---
 
 ## Highlights
+
+- **Dual-Mode In-Game Overlay & Aurora Integration (`v2.4.5`):**
+  - **Mode 1 — Aurora Native Wayland + Vulkan Overlay (`VK_LAYER_AURORA_overlay`):** Automatically detects Aurora (`AURORA_VK_OVERLAY=1`, `steaminrust` paths, or parent process tree), keeps native `winewayland.drv` + PipeWire active (`PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_PIPEWIRE=1`, `SDL_AUDIO_DRIVER=pipewire`, `ALSOFT_DRIVERS=pipewire`), preserves Aurora's overlay/HTML hooks, strips Valve's `gameoverlayrenderer.so` and `VK_LAYER_VALVE_steam_overlay_1`, and includes upstream patch [docs/patches/aurora-wayland-overlay.patch](docs/patches/aurora-wayland-overlay.patch) adding pure `wl_seat` + `zwp_relative_pointer_v1` `Shift+Tab` input capture and software cursor rendering to Aurora's Vulkan overlay layer.
+  - **Mode 2 — Official Steam XWayland Overlay Bridge (`KEEP_OVERLAY=1`):** Loads safe keys from `$XDG_CONFIG_HOME/environment.d/*.conf` (`KEEP_OVERLAY`, `NO_OVERLAY`, `FORCE_WAYLAND_OVERLAY`, `PROTON_ENABLE_WAYLAND`, `PROTON_USE_PIPEWIRE`, `PROTON_USE_NTSYNC`) live at launch time. When launched via official Steam (including Aurora anti-cheat delegations like *Overwatch 2* or *The Finals*) with `KEEP_OVERLAY=1`, automatically enables XWayland (`PROTON_ENABLE_WAYLAND=0`, `SDL_VIDEODRIVER=x11`, preserving Valve `gameoverlayrenderer.so`; opt-out via `FORCE_WAYLAND_OVERLAY=1`) while keeping native PipeWire audio active.
+  - **Aurora Library & Config Sync:** `steam-auto-detect`, `steam-auto-sync`, and `steam-auto-ui` natively discover Aurora `libraries.txt` roots and perform lossless round-trip synchronization of `app.ron` (`ext_data['library']` JSON) alongside Steam `localconfig.vdf`. Prevents graceful `SIGTERM` (`143`) launcher handoffs (e.g., Battle.net in Overwatch 2) from triggering false crash-recovery lockouts.
 
 - **100% Zero-Touch Smart Automatic AFMF Routing (`v2.4.0`, `afmf-linux`):** Automatically activates user-space `VK_LAYER_AFMF` (`AFMF_ENABLE=1`, `AFMF_PACING=1`, `AFMF_PRESENT_MODE=auto`, `AFMF_GAMESCOPE=1` under Gamescope) ONLY when `afmf-linux` is installed on the host and the title is a 3D non-anticheat, non-VR game without built-in native Frame Generation (`AUTO_HAS_NATIVE_FG=0`, `AUTO_IS_TOOL_OR_2D=0`). Automatically halves `DXVK_FRAME_RATE` / `VKD3D_FRAME_RATE` (`floor(VRR_CAP / 2)`, e.g. `120 FPS` base -> `240 FPS` output on 240 Hz VRR), keeps native RADV Anti-Lag low-latency active, mutually excludes `MLFG=1`, hard-locks off (`DISABLE_AFMF=1`) on `competitive-anticheat`, `AppID 594650`, `vr`, and `vr-run`, and auto-disables permanently in Stage 1 `< 20s` crash self-healing.
 - **100% Zero-Touch Silent Flatscreen Orchestration (`steam-auto-run`):** Click Play & Forget — silent launches by default (`NO_GUI=1`, zero interrupting `kdialog`/`zenity` popups; interactive dialogs on demand via `FORCE_GUI=1` or `--configure <APPID>`), native Wine Wayland + HDR (`DXVK_HDR=1`, `WAYLANDDRV_SHORTCUT_INHIBIT=0`), XWayland `SDL_VIDEODRIVER=x11` + `SDL_VIDEO_DRIVER=x11` isolation, automatic monitor-refresh VRR capping (`240 FPS` 1:1 on 240 Hz, `120 FPS` half-cap when AFMF active, optional `-6%` headroom `225 FPS` / `112 FPS` via `VRR_MINUS_MARGIN=1`, automatic Gamescope bypass), `PROTON_ADD_CONFIG` / `STEAM_COMPAT_CONFIG` token mapping, and `ananicy-cpp`-aware scheduler chaining.
@@ -53,7 +58,7 @@ cd steam-auto-profiler
 Optional installer flags can be combined:
 
 ```bash
-./install.sh --with-net-boost --compat-cachy-run --with-auto-sync --with-steam-controller --with-mesa-hook
+./install.sh --with-net-boost --compat-cachy-run --with-auto-sync --with-steam-controller --with-mesa-hook --with-aurora-wayland
 ```
 
 - `--with-net-boost`: installs `/usr/local/bin/steam-net-boost` + scoped passwordless sudoers rule.
@@ -61,7 +66,8 @@ Optional installer flags can be combined:
 - `--with-auto-sync`: installs and enables the systemd user `steam-auto-profiler-sync.path` watcher.
 - `--with-steam-controller`: installs `/etc/udev/rules.d/61-steam-controller-2026.rules` for Steam Controller 2026 (`Triton`/`Proteus`) and Wireless Steam Puck (`28de:{1302,1304,1005,1007}`) with `uaccess`/`uucp` `hidraw` + `ttyACM*` permissions, `ModemManager` ignore, and zero-latency disabled USB selective suspend.
 - `--with-mesa-hook`: installs `/usr/local/bin/steam-auto-clean-shaders` and `/etc/pacman.d/hooks/95-steam-auto-profiler-mesa-shaders.hook` to automatically wipe stale Mesa/RADV/Steam shader caches on `mesa` / `mesa-git` / `lib32-mesa` / `lib32-mesa-git` upgrades.
-- `--uninstall`: cleanly removes all installed binaries, desktop entry, shim, sudoers rule, udev rules, Mesa pacman hook, and user units.
+- `--with-aurora-wayland`: installs a user-space `~/.local/share/applications/aurora.desktop` override (`# Managed by steam-auto-profiler`) enforcing native Wayland + PipeWire (`SDL_VIDEODRIVER=wayland`, `SDL_AUDIO_DRIVER=pipewire`, `ALSOFT_DRIVERS=pipewire`) and binding `STEAMINRUST_VK_OVERLAY_LIB` when `~/.local/lib/aurora/libVkLayer_aurora_overlay.so` is present.
+- `--uninstall`: cleanly removes all installed binaries, desktop entry, managed `aurora.desktop` override, shim, sudoers rule, udev rules, Mesa pacman hook, and user units.
 
 ### 2. Audit & Launch Templates
 
@@ -108,12 +114,12 @@ CONSERVATIVE=1 steam-auto-run %command%
 GAMEID=umu-2357570 steam-auto-run %command%
 ```
 
-### 3. Batch Library Sync (Close Steam First)
+### 3. Batch Library Sync (Close Steam & Aurora First)
 
 ```bash
-steam-auto-sync --report              # Read-only table (Steam + Non-Steam shortcuts)
-steam-auto-sync --dry-run             # Preview launch option updates
-steam-auto-sync                       # Apply steam-auto-run / vr-run across libraries
+steam-auto-sync --report              # Read-only table (Steam + Aurora + Non-Steam shortcuts)
+steam-auto-sync --dry-run             # Preview launch option updates across localconfig.vdf & app.ron
+steam-auto-sync                       # Apply steam-auto-run / vr-run across Steam & Aurora libraries
 steam-auto-sync --sanitize --dry-run  # Preview cleanup of legacy/orphan flags
 steam-auto-sync --sanitize            # Clean messy launch strings (alias: --clean)
 steam-auto-sync --migrate-cachy-run   # Migrate ~/.config/cachy-run/profiles/*.env
@@ -127,11 +133,11 @@ Steam Auto-Profiler consists of seven focused tools in `bin/`:
 
 | Tool | Role |
 | --- | --- |
-| `steam-auto-run` | Zero-touch silent flatscreen orchestrator, `--doctor`, `--ui`, `--last-log`, `--list-profiles`, `BENCH=1`, `AUTO_HDR_SWITCH=1` (default on Wayland), two-stage silent self-healing |
+| `steam-auto-run` | Zero-touch silent flatscreen orchestrator, `environment.d` live config loader, Dual-Mode Aurora/Steam overlay & PipeWire router, `--doctor`, `--ui`, `--last-log`, `--list-profiles`, `BENCH=1`, `AUTO_HDR_SWITCH=1`, smart 3-stage self-healing |
 | `vr-run` | Dedicated VR orchestrator, flatscreen override scrubbing, dGPU selection, WiVRn/xrizer probing, ref-counted `vr-mode` |
-| `steam-auto-ui` | Unified PyQt6/PySide6 GUI & stdlib `curses` TUI control center with 27-language live i18n and live stack/GPU/QoS telemetry |
-| `steam-auto-detect` | Single-pass game directory & `shortcuts.vdf` heuristic classifier (`AUTO_CLASS`, `AUTO_OPTISCALER`, `AUTO_IS_VR`, `AUTO_UPSCALER_INFO`, `--json`) |
-| `steam-auto-sync` | `flock`-protected VDF span editor for `localconfig.vdf`, VR auto-assignment, `--sanitize`, `--migrate-cachy-run`, `--keep-backups N` |
+| `steam-auto-ui` | Unified PyQt6/PySide6 GUI & stdlib `curses` TUI control center with 27-language live i18n, Aurora running guard & stack watchdog telemetry |
+| `steam-auto-detect` | Single-pass game directory, Aurora `libraries.txt`, & `shortcuts.vdf` heuristic classifier (`AUTO_CLASS`, `AUTO_LAUNCHER_CLIENT`, `AUTO_OVERLAY_MODE`, `AUTO_OPTISCALER`, `AUTO_IS_VR`, `--json`) |
+| `steam-auto-sync` | `flock`-protected VDF & Aurora `app.ron` lossless span/JSON editor, VR auto-assignment, `--sanitize`, `--migrate-cachy-run`, `--keep-backups N` |
 | `steam-net-boost` | Optional `flock`-protected session QoS helper (`on`/`off`/`status`) preserving static root CAKE and HTB + CAKE hierarchies |
 | `steam-auto-clean-shaders` | Safe Mesa/RADV/Vulkan/Qt/Steam/DXVK/VKD3D/Unreal shader cache cleaner (`--dry-run`, `--user`, `--hook`) preserving `PrismLauncher` shaderpacks |
 
@@ -174,5 +180,3 @@ All guides are complete, up-to-date practical references covering Steam Auto-Pro
 ## License
 
 MIT — see [LICENSE](LICENSE). Security disclosures follow [SECURITY.md](SECURITY.md).
-
-- **Aurora Client & Multi-Stage Launcher Compatibility:** Preserves Aurora's `AURORA_VK_OVERLAY=1` / overlay hook (`Shift+Tab`) while stripping Valve's `gameoverlayrenderer.so`, and prevents graceful `SIGTERM` (`143`) launcher handoffs (such as Battle.net in Overwatch 2) from triggering false crash-recovery lockouts.

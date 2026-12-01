@@ -16,6 +16,7 @@ COMPAT_CACHY_RUN=0
 WITH_AUTO_SYNC=0
 WITH_STEAM_CONTROLLER=0
 WITH_MESA_HOOK=0
+WITH_AURORA_WAYLAND=0
 UNINSTALL=0
 
 for arg in "$@"; do
@@ -35,11 +36,14 @@ for arg in "$@"; do
         --with-mesa-hook)
             WITH_MESA_HOOK=1
             ;;
+        --with-aurora-wayland)
+            WITH_AURORA_WAYLAND=1
+            ;;
         --uninstall)
             UNINSTALL=1
             ;;
         --help|-h)
-            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--uninstall]"
+            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-aurora-wayland] [--uninstall]"
             exit 0
             ;;
         *)
@@ -66,6 +70,11 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ -e "$APPLICATIONS_DIR/steam-auto-profiler.desktop" ]]; then
         rm -f "$APPLICATIONS_DIR/steam-auto-profiler.desktop"
         echo "Removed $APPLICATIONS_DIR/steam-auto-profiler.desktop"
+    fi
+    if [[ -f "$APPLICATIONS_DIR/aurora.desktop" ]] &&
+       grep -q '# Managed by steam-auto-profiler' "$APPLICATIONS_DIR/aurora.desktop" 2>/dev/null; then
+        rm -f "$APPLICATIONS_DIR/aurora.desktop"
+        echo "Removed $APPLICATIONS_DIR/aurora.desktop"
     fi
     if [[ -e "$SYSTEM_BIN_DIR/steam-net-boost" ]]; then
         sudo rm -f "$SYSTEM_BIN_DIR/steam-net-boost"
@@ -170,7 +179,7 @@ Exec=$TARGET_DIR/steam-auto-ui --gui
 Icon=steam
 Terminal=false
 Categories=Game;Settings;System;Utility;
-Keywords=Steam;Proton;FSR4;Wayland;VR;Gaming;
+Keywords=Steam;Aurora;Proton;FSR4;Wayland;PipeWire;VR;Gaming;
 StartupNotify=true
 EOF
 echo "Installed $APPLICATIONS_DIR/steam-auto-profiler.desktop"
@@ -310,6 +319,30 @@ Exec = ${SYSTEM_BIN_DIR}/steam-auto-clean-shaders --hook"
     fi
     echo "Installed Mesa shader-cleanup helper at $SYSTEM_BIN_DIR/steam-auto-clean-shaders"
     echo "Installed Mesa shader-cleanup pacman hook at $MESA_HOOK_FILE"
+fi
+
+if [[ "$WITH_AURORA_WAYLAND" -eq 1 ]]; then
+    AURORA_EXEC="$(command -v aurora 2>/dev/null || printf '/usr/bin/aurora')"
+    AURORA_LOCAL_VK_LIB="${XDG_DATA_HOME:-$HOME/.local/share}/../lib/aurora/libVkLayer_aurora_overlay.so"
+    [[ -f "$HOME/.local/lib/aurora/libVkLayer_aurora_overlay.so" ]] && AURORA_LOCAL_VK_LIB="$HOME/.local/lib/aurora/libVkLayer_aurora_overlay.so"
+    AURORA_VK_ENV=""
+    if [[ -f "$AURORA_LOCAL_VK_LIB" ]]; then
+        AURORA_VK_ENV="STEAMINRUST_VK_OVERLAY_LIB=${AURORA_LOCAL_VK_LIB} "
+    fi
+    cat >"$APPLICATIONS_DIR/aurora.desktop" <<EOF
+# Managed by steam-auto-profiler (--with-aurora-wayland)
+[Desktop Entry]
+Type=Application
+Name=Aurora
+GenericName=Steam client
+Comment=Unofficial Steam client written in Rust
+Exec=env SDL_VIDEO_DRIVER=wayland SDL_VIDEODRIVER=wayland SDL_AUDIO_DRIVER=pipewire ALSOFT_DRIVERS=pipewire ${AURORA_VK_ENV}${AURORA_EXEC} %U
+Icon=aurora
+Terminal=false
+Categories=Game;
+StartupWMClass=SteamInRust
+EOF
+    echo "Installed Wayland+PipeWire Aurora override at $APPLICATIONS_DIR/aurora.desktop"
 fi
 
 echo "Done! Test with: $TARGET_DIR/steam-auto-run --help"

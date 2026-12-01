@@ -982,6 +982,68 @@ class UiTests(unittest.TestCase):
                     f"Hardcoded personal path found in {p}",
                 )
 
+    def test_v245_aurora_stack_libraries_and_running_guard(self):
+        from unittest import mock as _mock
+        ui = _load_ui_module()
+        self.assertIn("aurora-bin", ui.STACK_PACKAGES)
+        self.assertIn("aurora", ui.STACK_PACKAGES)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cfg_home = home / ".config"
+            data_home = home / ".local" / "share"
+            aurora_lib = home / "aurora-lib"
+            (aurora_lib / "steamapps").mkdir(parents=True)
+            (cfg_home / "steaminrust").mkdir(parents=True)
+            (data_home / "steaminrust").mkdir(parents=True)
+            (cfg_home / "steaminrust" / "libraries.txt").write_text(f"{aurora_lib}\n", encoding="utf-8")
+
+            lib_payload = json.dumps({"games": {"551234": {"args": "steam-auto-run %command%"}}})
+            prefs_payload = json.dumps({"library": lib_payload})
+            app_ron = data_home / "steaminrust" / "app.ron"
+            app_ron.write_text(
+                f'(\n  storage: {{\n    "prefs": {json.dumps(prefs_payload)},\n  }},\n)\n',
+                encoding="utf-8",
+            )
+            fake_aurora = home / "aurora"
+            fake_aurora.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_aurora.chmod(0o755)
+
+            orig_env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "SAP_AURORA_BIN")}
+            os.environ["XDG_CONFIG_HOME"] = str(cfg_home)
+            os.environ["XDG_DATA_HOME"] = str(data_home)
+            os.environ["SAP_AURORA_BIN"] = str(fake_aurora)
+            try:
+                backend = ui.ProfilerBackend(home=home)
+                libs = backend.discover_steam_libraries()
+                self.assertIn(aurora_lib.resolve(), [p.resolve() for p in libs])
+                synced = backend._read_synced_map(libs)
+                self.assertEqual(synced.get("551234"), "Yes")
+
+                with _mock.patch.object(backend, "_run_cmd", return_value=(0, "12345")):
+                    self.assertTrue(backend.is_aurora_running())
+                with _mock.patch.object(backend, "_run_cmd", return_value=(1, "")):
+                    self.assertFalse(backend.is_aurora_running())
+
+                mock_bin = home / "mock-bin"
+                mock_bin.mkdir()
+                pacman_mock = mock_bin / "pacman"
+                pacman_mock.write_text("#!/bin/sh\necho 'mesa-git 27.0.0-1'\nexit 1\n", encoding="utf-8")
+                pacman_mock.chmod(0o755)
+                orig_path = os.environ.get("PATH", "")
+                os.environ["PATH"] = f"{mock_bin}:{orig_path}"
+                try:
+                    versions = dict(backend.collect_stack_versions())
+                    self.assertEqual(versions.get("aurora"), "custom")
+                finally:
+                    os.environ["PATH"] = orig_path
+            finally:
+                for k, val in orig_env.items():
+                    if val is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = val
+
 
 if __name__ == "__main__":
     unittest.main()

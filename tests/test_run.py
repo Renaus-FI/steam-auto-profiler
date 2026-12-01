@@ -2663,6 +2663,273 @@ class RunTests(unittest.TestCase):
             self.assertFalse((profile_dir / "2357570.env").exists(), "SIGTERM 143 must not write Stage 1/2 lockout profile")
             self.assertFalse((state_dir / "recovery-2357570.state").exists(), "SIGTERM 143 must not create recovery state")
 
+    def test_v245_environment_d_loading_and_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cfg = home / ".config"
+            env_d = cfg / "environment.d"
+            prof_dir = cfg / "steam-auto-profiler" / "profiles"
+            env_d.mkdir(parents=True)
+            prof_dir.mkdir(parents=True)
+            (env_d / "gaming.conf").write_text(
+                "KEEP_OVERLAY=1\n"
+                "PROTON_ENABLE_WAYLAND=1\n"
+                "PROTON_USE_PIPEWIRE=1\n"
+                "PROTON_USE_NTSYNC=1\n"
+                "SDL_AUDIO_DRIVER=pipewire\n"
+                "ALSOFT_DRIVERS=pipewire\n",
+                encoding="utf-8",
+            )
+            base_env = os.environ.copy()
+            for key in (
+                "KEEP_OVERLAY", "NO_OVERLAY", "FORCE_WAYLAND_OVERLAY", "AURORA_VK_OVERLAY",
+                "DISABLE_AURORA_OVERLAY", "SAP_LAUNCHER_CLIENT", "PROTON_ENABLE_WAYLAND",
+                "PROTON_USE_PIPEWIRE", "PROTON_USE_NTSYNC", "SDL_AUDIO_DRIVER", "ALSOFT_DRIVERS",
+            ):
+                base_env.pop(key, None)
+            base_env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(cfg),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "SAP_LAUNCHER_CLIENT": "steam",
+                "SAP_SKIP_JOURNAL_CHECK": "1",
+                "SAP_SKIP_COREDUMP_CHECK": "1",
+                "NO_GUI": "1",
+                "GAMEID": "999992",
+                "LD_PRELOAD": "/tmp/mock_gameoverlayrenderer.so",
+            })
+
+            # 1) environment.d sets KEEP_OVERLAY=1 -> steam-xwayland-bridge
+            res_envd = subprocess.run([str(RUN), "--dry-run", "999992"], env=base_env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_envd.returncode, 0, res_envd.stderr)
+            self.assertIn("Overlay mode: steam-xwayland-bridge", res_envd.stdout)
+            self.assertIn("PROTON_USE_PIPEWIRE=1", res_envd.stdout)
+            self.assertIn("ALSOFT_DRIVERS=pipewire", res_envd.stdout)
+
+            # 2) Per-game .env USE_KEEP_OVERLAY=0 overrides environment.d KEEP_OVERLAY=1
+            (prof_dir / "999992.env").write_text("USE_KEEP_OVERLAY=0\n", encoding="utf-8")
+            res_prof = subprocess.run([str(RUN), "--dry-run", "999992"], env=base_env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
+            self.assertIn("Overlay mode: disabled", res_prof.stdout)
+
+            # 3) Caller KEEP_OVERLAY=0 overrides both environment.d and .env USE_KEEP_OVERLAY=1
+            (prof_dir / "999992.env").write_text("USE_KEEP_OVERLAY=1\n", encoding="utf-8")
+            res_caller = subprocess.run(
+                [str(RUN), "--dry-run", "999992"],
+                env={**base_env, "KEEP_OVERLAY": "0"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_caller.returncode, 0, res_caller.stderr)
+            self.assertIn("Overlay mode: disabled", res_caller.stdout)
+
+    def test_v245_dual_mode_overlay_aurora_vs_steam_bridge_and_pipewire(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cfg = home / ".config"
+            env_d = cfg / "environment.d"
+            usb_dir = root / "usb-sc2026"
+            dev_dir = usb_dir / "3-2"
+            env_d.mkdir(parents=True)
+            (dev_dir / "power").mkdir(parents=True)
+            (dev_dir / "idVendor").write_text("28de\n", encoding="utf-8")
+            (dev_dir / "idProduct").write_text("1304\n", encoding="utf-8")
+            (dev_dir / "power" / "control").write_text("on\n", encoding="utf-8")
+            (env_d / "gaming.conf").write_text(
+                "KEEP_OVERLAY=1\nPROTON_ENABLE_WAYLAND=1\nPROTON_USE_PIPEWIRE=1\nPROTON_USE_NTSYNC=1\n",
+                encoding="utf-8",
+            )
+            base_env = os.environ.copy()
+            for key in (
+                "KEEP_OVERLAY", "NO_OVERLAY", "FORCE_WAYLAND_OVERLAY", "AURORA_VK_OVERLAY",
+                "DISABLE_AURORA_OVERLAY", "SAP_LAUNCHER_CLIENT", "PROTON_ENABLE_WAYLAND",
+                "PROTON_USE_PIPEWIRE", "PROTON_USE_NTSYNC", "SDL_AUDIO_DRIVER", "ALSOFT_DRIVERS",
+            ):
+                base_env.pop(key, None)
+            base_env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(cfg),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+                "SAP_USB_DIR": str(usb_dir),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "SAP_SKIP_JOURNAL_CHECK": "1",
+                "SAP_SKIP_COREDUMP_CHECK": "1",
+                "NO_GUI": "1",
+            })
+
+            # Mode 1: Aurora native Wayland overlay stays on Wayland even with KEEP_OVERLAY=1 + SC2026
+            res_aurora = subprocess.run(
+                [str(RUN), "--dry-run", "548430"],
+                env={
+                    **base_env,
+                    "AURORA_VK_OVERLAY": "1",
+                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so:/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_aurora.returncode, 0, res_aurora.stderr)
+            self.assertIn("Launcher client: aurora", res_aurora.stdout)
+            self.assertIn("Overlay mode: aurora-native-wayland", res_aurora.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_aurora.stdout)
+            self.assertIn("PROTON_USE_PIPEWIRE=1", res_aurora.stdout)
+            self.assertIn("ALSOFT_DRIVERS=pipewire", res_aurora.stdout)
+            self.assertIn("SDL_AUDIO_DRIVER=pipewire", res_aurora.stdout)
+            self.assertIn("AURORA_VK_OVERLAY=1", res_aurora.stdout)
+            self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_aurora.stdout)
+            self.assertIn("LD_PRELOAD=/opt/aurora/libaurora_htmlsurface.so", res_aurora.stdout)
+            self.assertNotIn("gameoverlayrenderer.so", res_aurora.stdout)
+
+            # DISABLE_AURORA_OVERLAY=1 with KEEP_OVERLAY=0 -> disabled; NO_OVERLAY=1 even with KEEP_OVERLAY=1 -> disabled
+            res_aurora_off = subprocess.run(
+                [str(RUN), "--dry-run", "548430"],
+                env={
+                    **base_env,
+                    "AURORA_VK_OVERLAY": "1",
+                    "DISABLE_AURORA_OVERLAY": "1",
+                    "KEEP_OVERLAY": "0",
+                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_aurora_off.returncode, 0, res_aurora_off.stderr)
+            self.assertIn("Overlay mode: disabled", res_aurora_off.stdout)
+
+            res_no_overlay = subprocess.run(
+                [str(RUN), "--dry-run", "548430"],
+                env={
+                    **base_env,
+                    "AURORA_VK_OVERLAY": "1",
+                    "NO_OVERLAY": "1",
+                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_no_overlay.returncode, 0, res_no_overlay.stderr)
+            self.assertIn("Overlay mode: disabled", res_no_overlay.stdout)
+            self.assertIn("DISABLE_AURORA_OVERLAY=1", res_no_overlay.stdout)
+            self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_no_overlay.stdout)
+
+            # Mode 2: Official Steam XWayland Overlay Bridge overrides Steam Controller wayland-hdr to xwayland
+            res_steam = subprocess.run(
+                [str(RUN), "--dry-run", "2357570"],
+                env={
+                    **base_env,
+                    "SAP_LAUNCHER_CLIENT": "steam",
+                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_steam.returncode, 0, res_steam.stderr)
+            self.assertIn("Launcher client: steam", res_steam.stdout)
+            self.assertIn("Overlay mode: steam-xwayland-bridge", res_steam.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0", res_steam.stdout)
+            self.assertIn("SDL_VIDEODRIVER=x11", res_steam.stdout)
+            self.assertIn("DISABLE_AURORA_OVERLAY=1", res_steam.stdout)
+            self.assertIn("PROTON_USE_PIPEWIRE=1", res_steam.stdout)
+            self.assertIn("LD_PRELOAD=/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so", res_steam.stdout)
+            self.assertNotIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_steam.stdout)
+
+            # FORCE_WAYLAND_OVERLAY=1 keeps native Wayland even under Steam KEEP_OVERLAY=1
+            res_forced = subprocess.run(
+                [str(RUN), "--dry-run", "2357570"],
+                env={
+                    **base_env,
+                    "SAP_LAUNCHER_CLIENT": "steam",
+                    "FORCE_WAYLAND_OVERLAY": "1",
+                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_forced.returncode, 0, res_forced.stderr)
+            self.assertIn("Overlay mode: steam-wayland-forced", res_forced.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_forced.stdout)
+
+    def test_v245_smart_stage1_to_stage2_crash_skip_and_aurora_doctor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cfg = home / ".config"
+            state_dir = home / ".local" / "state" / "steam-auto-profiler"
+            profile_dir = cfg / "steam-auto-profiler" / "profiles"
+            steam_lib = home / ".local" / "share" / "Steam"
+            mesa_cache = steam_lib / "steamapps" / "shadercache" / "999993" / "mesa_shader_cache_sf"
+            mock_bin = root / "bin"
+            layer_dir = root / "layers"
+            mock_bin.mkdir(parents=True)
+            layer_dir.mkdir(parents=True)
+            (steam_lib / "steamapps").mkdir(parents=True)
+            mesa_cache.mkdir(parents=True)
+            (mesa_cache / "foz.bin").write_bytes(b"stale")
+
+            crash_cmd = mock_bin / "crash.sh"
+            crash_cmd.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
+            crash_cmd.chmod(0o755)
+
+            mock_aurora = mock_bin / "aurora"
+            mock_aurora.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+            mock_aurora.chmod(0o755)
+
+            mock_so = root / "libVkLayer_aurora_overlay.so"
+            mock_so.write_bytes(b"\x7fELFwl_display_create_queue")
+            (layer_dir / "VkLayer_aurora_overlay.json").write_text(
+                f'{{"file_format_version":"1.0.0","layer":{{"name":"VK_LAYER_AURORA_overlay","library_path":"{mock_so}"}}}}',
+                encoding="utf-8",
+            )
+
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(cfg),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_CACHE_HOME": str(home / ".cache"),
+                "SAP_SKIP_JOURNAL_CHECK": "1",
+                "SAP_SKIP_COREDUMP_CHECK": "1",
+                "SAP_FORCE_LAUNCH_DURATION": "5",
+                "SAP_STEAM_LIBRARIES": str(steam_lib),
+                "SAP_AURORA_BIN": str(mock_aurora),
+                "SAP_AURORA_LAYER_DIRS": str(layer_dir),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "GAMEID": "999993",
+                "AFMF": "0",
+                "OPTISCALER": "0",
+                "BLEEDING_EDGE": "0",
+                "TRANSFER_QUEUE": "0",
+                "VK_VIDEO_DECODE": "0",
+                "REFLEX_LAYER": "0",
+            })
+
+            res_crash = subprocess.run([str(RUN), str(crash_cmd)], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_crash.returncode, 1)
+            rec_state = (state_dir / "recovery-999993.state").read_text(encoding="utf-8")
+            self.assertIn("STAGE=2", rec_state)
+            self.assertIn("MODE=CONSERVATIVE_XWAYLAND", rec_state)
+            prof_text = (profile_dir / "999993.env").read_text(encoding="utf-8")
+            self.assertIn("USE_XWAYLAND=1", prof_text)
+            self.assertIn("USE_CONSERVATIVE=1", prof_text)
+            self.assertFalse((mesa_cache / "foz.bin").exists())
+
+            res_doc = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_doc.returncode, 0, res_doc.stderr)
+            self.assertIn("Aurora client detected", res_doc.stdout)
+            self.assertIn("VK_LAYER_AURORA_overlay (native-wayland+x11)", res_doc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -2678,12 +2945,29 @@ def setUpModule():
     import os as _os
     import tempfile as _tempfile
     global _SAP_TEST_STATE_DIR, _SAP_TEST_CONFIG_DIR, _SAP_TEST_USB_DIR, _SAP_ORIG_XDG_ENV
-    _SAP_ORIG_XDG_ENV = {
-        k: _os.environ.get(k)
-        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SAP_USB_DIR")
-    }
-    _os.environ.pop("XDG_CONFIG_HOME", None)
-    _os.environ.pop("XDG_DATA_HOME", None)
+    _scrub_keys = (
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "SAP_USB_DIR",
+        "KEEP_OVERLAY",
+        "NO_OVERLAY",
+        "FORCE_WAYLAND_OVERLAY",
+        "AURORA_VK_OVERLAY",
+        "DISABLE_AURORA_OVERLAY",
+        "STEAMINRUST_VK_OVERLAY_LIB",
+        "SAP_LAUNCHER_CLIENT",
+        "SAP_AURORA_BIN",
+        "SAP_AURORA_LAYER_DIRS",
+        "PROTON_ENABLE_WAYLAND",
+        "PROTON_USE_PIPEWIRE",
+        "PROTON_USE_NTSYNC",
+        "SDL_AUDIO_DRIVER",
+        "ALSOFT_DRIVERS",
+    )
+    _SAP_ORIG_XDG_ENV = {k: _os.environ.get(k) for k in _scrub_keys}
+    for k in _scrub_keys:
+        _os.environ.pop(k, None)
     _SAP_TEST_STATE_DIR = _tempfile.TemporaryDirectory(prefix="sap-test-state-")
     _SAP_TEST_CONFIG_DIR = _tempfile.TemporaryDirectory(prefix="sap-test-config-")
     _SAP_TEST_USB_DIR = _tempfile.TemporaryDirectory(prefix="sap-test-usb-")

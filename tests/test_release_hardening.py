@@ -29,6 +29,20 @@ class ReleaseHardeningTests(unittest.TestCase):
             "RADV_PERFTEST",
             "RADV_EXPERIMENTAL",
             "VRR_MINUS_MARGIN",
+            "KEEP_OVERLAY",
+            "NO_OVERLAY",
+            "FORCE_WAYLAND_OVERLAY",
+            "AURORA_VK_OVERLAY",
+            "DISABLE_AURORA_OVERLAY",
+            "STEAMINRUST_VK_OVERLAY_LIB",
+            "SAP_LAUNCHER_CLIENT",
+            "SAP_AURORA_BIN",
+            "SAP_AURORA_LAYER_DIRS",
+            "PROTON_ENABLE_WAYLAND",
+            "PROTON_USE_PIPEWIRE",
+            "PROTON_USE_NTSYNC",
+            "SDL_AUDIO_DRIVER",
+            "ALSOFT_DRIVERS",
         ):
             env.pop(key, None)
         usb_empty = tmp_path / "usb-empty"

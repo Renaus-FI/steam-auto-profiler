@@ -42,6 +42,8 @@ STACK_PACKAGES = (
     "xrizer-git",
     "xrizer",
     "mangohud",
+    "aurora-bin",
+    "aurora",
 )
 
 PROFILE_TOGGLES = (
@@ -1614,11 +1616,24 @@ class ProfilerBackend:
         return rc, out.strip()
 
     def discover_steam_libraries(self) -> list[Path]:
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+        d_home = Path(xdg_data) if xdg_data else (self.home / ".local/share")
+        c_home = Path(xdg_cfg) if xdg_cfg else (self.home / ".config")
         candidates = [
+            d_home / "Steam" if xdg_data else self.home / ".local/share/Steam",
             self.home / ".local/share/Steam",
             self.home / ".steam/steam",
             self.home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+            d_home / "steaminrust/Steam",
+            d_home / "aurora/Steam",
         ]
+        for libs_file in (c_home / "steaminrust/libraries.txt", c_home / "aurora/libraries.txt"):
+            if libs_file.is_file():
+                for raw_line in libs_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    p = Path(raw_line.strip())
+                    if str(p):
+                        candidates.append(p)
         roots: list[Path] = []
         seen: set[Path] = set()
         for candidate in candidates:
@@ -1629,16 +1644,16 @@ class ProfilerBackend:
                 continue
             seen.add(resolved)
             roots.append(candidate)
-            vdf = candidate / "steamapps/libraryfolders.vdf"
-            if vdf.exists():
-                text = vdf.read_text(encoding="utf-8", errors="ignore")
-                for match in re.finditer(r'"path"\s+"([^"]+)"', text):
-                    lib = Path(match.group(1))
-                    if (lib / "steamapps").is_dir():
-                        lib_res = lib.resolve()
-                        if lib_res not in seen:
-                            seen.add(lib_res)
-                            roots.append(lib)
+            for vdf in (candidate / "steamapps/libraryfolders.vdf", candidate / "config/libraryfolders.vdf"):
+                if vdf.exists():
+                    text = vdf.read_text(encoding="utf-8", errors="ignore")
+                    for match in re.finditer(r'"path"\s+"([^"]+)"', text):
+                        lib = Path(match.group(1))
+                        if (lib / "steamapps").is_dir():
+                            lib_res = lib.resolve()
+                            if lib_res not in seen:
+                                seen.add(lib_res)
+                                roots.append(lib)
         return roots
 
     def _read_synced_map(self, roots: list[Path]) -> dict[str, str]:
@@ -1656,6 +1671,34 @@ class ProfilerBackend:
                         synced[appid] = "VR"
                     elif "steam-auto-run" in opts:
                         synced[appid] = "Yes"
+        xdg_data = os.environ.get("XDG_DATA_HOME")
+        d_home = Path(xdg_data) if xdg_data else (self.home / ".local/share")
+        for rel in ("steaminrust/app.ron", "aurora/app.ron"):
+            app_ron = d_home / rel
+            if not app_ron.is_file():
+                continue
+            try:
+                txt = app_ron.read_text(encoding="utf-8", errors="ignore")
+                m_prefs = re.search(r'"prefs"\s*:\s*"((?:[^"\\]|\\.)*)"', txt)
+                if not m_prefs:
+                    continue
+                prefs_val = bytes(m_prefs.group(1), "utf-8").decode("unicode_escape", errors="ignore")
+                m_lib = re.search(r'"library"\s*:\s*"((?:[^"\\]|\\.)*)"', prefs_val)
+                if not m_lib:
+                    continue
+                lib_val = bytes(m_lib.group(1), "utf-8").decode("unicode_escape", errors="ignore")
+                agames = (json.loads(lib_val) or {}).get("games") or {}
+                if isinstance(agames, dict):
+                    for appid, gset in agames.items():
+                        if not isinstance(gset, dict):
+                            continue
+                        a_args = str(gset.get("args") or "")
+                        if re.search(r"(?:^|\s)(?:\S*/)?vr-run(?:\s|$)", a_args):
+                            synced[str(appid)] = "VR"
+                        elif "steam-auto-run" in a_args and synced.get(str(appid)) != "VR":
+                            synced[str(appid)] = "Yes"
+            except (OSError, ValueError, json.JSONDecodeError):
+                continue
         return synced
 
     def discover_shortcuts(self, roots: list[Path] | None = None) -> dict[str, dict[str, str]]:
@@ -2246,6 +2289,10 @@ class ProfilerBackend:
             if len(parts) == 2 and parts[0] not in seen:
                 seen.add(parts[0])
                 found.append((parts[0], parts[1]))
+        if "aurora-bin" not in seen and "aurora" not in seen:
+            sap_aurora = os.environ.get("SAP_AURORA_BIN", "")
+            if sap_aurora and Path(sap_aurora).is_file():
+                found.append(("aurora", "custom"))
         return found
 
     def measure_shader_cache(self, cache_root: Path | None = None) -> dict[str, Any]:
@@ -2478,6 +2525,13 @@ class ProfilerBackend:
         rc, _ = self._run_cmd([pgrep, "-x", "steam"], timeout=5)
         return rc == 0
 
+    def is_aurora_running(self) -> bool:
+        pgrep = shutil.which("pgrep")
+        if not pgrep:
+            return False
+        rc, _ = self._run_cmd([pgrep, "-x", "aurora"], timeout=5)
+        return rc == 0
+
     def run_sync(self, mode: str) -> tuple[int, str]:
         sync_bin = self.find_tool("steam-auto-sync")
         if not sync_bin:
@@ -2504,13 +2558,15 @@ class ProfilerBackend:
         for line in text.splitlines():
             if "=" in line and not line.startswith(" "):
                 k, v = line.split("=", 1)
-                if k in ("appid", "class", "exit_code", "duration_sec", "crash_hint", "crash_recovery"):
+                if k in ("appid", "launcher_client", "overlay_mode", "class", "exit_code", "duration_sec", "crash_hint", "crash_recovery"):
                     meta[k] = v.strip()
         return {
             "path": str(path),
             "name": path.name,
             "text": text,
             "appid": meta.get("appid", ""),
+            "launcher_client": meta.get("launcher_client", ""),
+            "overlay_mode": meta.get("overlay_mode", ""),
             "exit_code": meta.get("exit_code", ""),
             "duration_sec": meta.get("duration_sec", ""),
             "crash_hint": meta.get("crash_hint", ""),
@@ -3112,7 +3168,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     sync_layout.addWidget(sync_out, 1)
 
     def update_steam_banner() -> bool:
-        running = backend.is_steam_running()
+        running = backend.is_steam_running() or backend.is_aurora_running()
         if running:
             steam_banner.setText(t("steam_running_warn"))
             steam_banner.setStyleSheet("color: #dc2626; font-weight: bold;")
@@ -3561,7 +3617,11 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                     stdscr.addnstr(1 + row_i, 0, telemetry_lines[idx], max_x - 1)
 
             elif active_tab == 2:
-                steam_warn = "WARNING: Steam is running!" if backend.is_steam_running() else "Steam is closed (safe to sync)."
+                steam_warn = (
+                    "WARNING: Steam/Aurora is running!"
+                    if (backend.is_steam_running() or backend.is_aurora_running())
+                    else "Steam/Aurora are closed (safe to sync)."
+                )
                 stdscr.addnstr(1, 0, f"{steam_warn}  [a]Report [d]Sanitize Dry [s]Apply Sanitize [m]Migrate", max_x - 1, curses.A_BOLD)
                 for row_i in range(body_h - 1):
                     idx = scroll + row_i
@@ -3718,8 +3778,8 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                     sync_lines = out.splitlines() or ["(no output)"]
                     scroll = 0
                 elif ch == ord("s"):
-                    if backend.is_steam_running():
-                        status_msg = "Refused: close Steam before running --sanitize."
+                    if backend.is_steam_running() or backend.is_aurora_running():
+                        status_msg = "Refused: close Steam and Aurora before running --sanitize."
                     else:
                         _, out = backend.run_sync("sanitize")
                         sync_lines = out.splitlines() or ["(no output)"]

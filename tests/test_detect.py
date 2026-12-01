@@ -897,6 +897,80 @@ class DetectTests(unittest.TestCase):
             self.assertTrue(rep_dll["is_vr"], f"Expected is_vr=True for {dll}")
             self.assertEqual(rep_dll["class"], "vr")
 
+    def test_v245_aurora_library_discovery_overlay_mode_and_pipewire(self):
+        aurora_lib = self.home / "aurora-library"
+        game_dir = aurora_lib / "steamapps" / "common" / "Aurora_Direct"
+        game_dir.mkdir(parents=True)
+        (game_dir / "game.exe").touch()
+        (aurora_lib / "steamapps" / "appmanifest_551234.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t\t"551234"\n\t"installdir"\t\t"Aurora_Direct"\n\t"name"\t\t"Aurora Direct Title"\n}\n',
+            encoding="utf-8",
+        )
+        cfg_dir = self.home / ".config" / "steaminrust"
+        cfg_dir.mkdir(parents=True)
+        (cfg_dir / "libraries.txt").write_text(f"{aurora_lib}\n", encoding="utf-8")
+
+        aurora_bin = self.home / "aurora"
+        aurora_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        aurora_bin.chmod(0o755)
+        layer_dir = self.home / "layers"
+        layer_dir.mkdir(parents=True)
+        layer_so = self.home / "libVkLayer_aurora_overlay.so"
+        layer_so.write_bytes(b"\x7fELF")
+        (layer_dir / "VkLayer_aurora_overlay.json").write_text(
+            f'{{"file_format_version":"1.0.0","layer":{{"name":"VK_LAYER_AURORA_overlay","library_path":"{layer_so}"}}}}',
+            encoding="utf-8",
+        )
+
+        env = os.environ.copy()
+        for key in (
+            "KEEP_OVERLAY", "NO_OVERLAY", "FORCE_WAYLAND_OVERLAY", "AURORA_VK_OVERLAY",
+            "DISABLE_AURORA_OVERLAY", "SAP_LAUNCHER_CLIENT", "PROTON_ENABLE_WAYLAND", "PROTON_USE_PIPEWIRE",
+        ):
+            env.pop(key, None)
+        env.update({
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_DATA_HOME": str(self.home / ".local" / "share"),
+            "WAYLAND_DISPLAY": "wayland-0",
+            "SAP_AURORA_BIN": str(aurora_bin),
+            "SAP_AURORA_LAYER_DIRS": str(layer_dir),
+            "KEEP_OVERLAY": "1",
+            "AURORA_VK_OVERLAY": "1",
+        })
+
+        res_aurora = subprocess.run([str(DETECT), "--json", "551234"], env=env, text=True, capture_output=True, check=True)
+        rep_aurora = json.loads(res_aurora.stdout)
+        self.assertEqual(rep_aurora["launcher_client"], "aurora")
+        self.assertTrue(rep_aurora["aurora_installed"])
+        self.assertTrue(rep_aurora["aurora_overlay_layer"])
+        self.assertEqual(rep_aurora["overlay_mode"], "aurora-native-wayland")
+        self.assertTrue(rep_aurora["pipewire_audio"])
+        self.assertIn("pipewire", rep_aurora["proton_add_config"].split(","))
+        self.assertIn("wayland", rep_aurora["proton_add_config"].split(","))
+
+        # Steam + KEEP_OVERLAY=1 switches to steam-xwayland-bridge, keeping pipewire and dropping wayland
+        steam_env = {**env, "SAP_LAUNCHER_CLIENT": "steam"}
+        steam_env.pop("AURORA_VK_OVERLAY", None)
+        res_steam = subprocess.run([str(DETECT), "--inspect", "--json", "551234"], env=steam_env, text=True, capture_output=True, check=True)
+        rep_steam = json.loads(res_steam.stdout)
+        self.assertEqual(rep_steam["launcher_client"], "steam")
+        self.assertEqual(rep_steam["overlay_mode"], "steam-xwayland-bridge")
+        self.assertIn("pipewire", rep_steam["proton_add_config"].split(","))
+        self.assertNotIn("wayland", rep_steam["proton_add_config"].split(","))
+
+        # Explicit PROTON_USE_PIPEWIRE=0 disables pipewire token
+        res_nopw = subprocess.run(
+            [str(DETECT), "--json", "551234"],
+            env={**steam_env, "PROTON_USE_PIPEWIRE": "0"},
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        rep_nopw = json.loads(res_nopw.stdout)
+        self.assertFalse(rep_nopw["pipewire_audio"])
+        self.assertNotIn("pipewire", rep_nopw["proton_add_config"].split(","))
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -911,12 +985,29 @@ def setUpModule():
     import os as _os
     import tempfile as _tempfile
     global _SAP_TEST_STATE_DIR, _SAP_TEST_USB_DIR, _SAP_ORIG_XDG_ENV
-    _SAP_ORIG_XDG_ENV = {
-        k: _os.environ.get(k)
-        for k in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "SAP_USB_DIR")
-    }
-    _os.environ.pop("XDG_CONFIG_HOME", None)
-    _os.environ.pop("XDG_DATA_HOME", None)
+    _scrub_keys = (
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "SAP_USB_DIR",
+        "KEEP_OVERLAY",
+        "NO_OVERLAY",
+        "FORCE_WAYLAND_OVERLAY",
+        "AURORA_VK_OVERLAY",
+        "DISABLE_AURORA_OVERLAY",
+        "STEAMINRUST_VK_OVERLAY_LIB",
+        "SAP_LAUNCHER_CLIENT",
+        "SAP_AURORA_BIN",
+        "SAP_AURORA_LAYER_DIRS",
+        "PROTON_ENABLE_WAYLAND",
+        "PROTON_USE_PIPEWIRE",
+        "PROTON_USE_NTSYNC",
+        "SDL_AUDIO_DRIVER",
+        "ALSOFT_DRIVERS",
+    )
+    _SAP_ORIG_XDG_ENV = {k: _os.environ.get(k) for k in _scrub_keys}
+    for k in _scrub_keys:
+        _os.environ.pop(k, None)
     _SAP_TEST_STATE_DIR = _tempfile.TemporaryDirectory(prefix="sap-test-state-")
     _SAP_TEST_USB_DIR = _tempfile.TemporaryDirectory(prefix="sap-test-usb-")
     _os.environ["XDG_STATE_HOME"] = _SAP_TEST_STATE_DIR.name

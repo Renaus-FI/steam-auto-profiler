@@ -676,6 +676,8 @@ class DetectTests(unittest.TestCase):
             [str(DETECT), "--json", "2483190"], env=env, text=True, capture_output=True, check=True
         ).stdout)
         self.assertEqual(rep["class"], "native-fsr4")
+        self.assertTrue(rep["safedx12"])
+        self.assertEqual(rep["smart_defaults"]["USE_SAFEDX12"], "1")
         self.assertFalse(rep["bleeding_edge"])
         self.assertFalse(rep["transfer_queue"])
         self.assertFalse(rep["reflex_layer"])
@@ -687,6 +689,9 @@ class DetectTests(unittest.TestCase):
         tokens = rep["proton_add_config"].split(",")
         self.assertIn("wayland", tokens)
         self.assertIn("fsr4", tokens)
+        self.assertIn("dxvklowlatency", tokens)
+        self.assertNotIn("vkd3dbindlesstb", tokens)
+        self.assertNotIn("vkd3dlowlatency", tokens)
         self.assertNotIn("wow64", tokens)
         self.assertNotIn("lowlatencylayer", tokens)
 

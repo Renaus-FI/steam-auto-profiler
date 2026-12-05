@@ -362,6 +362,7 @@ send_steam_force_input_appid() {
     local target_appid="$1"
     [[ "$target_appid" =~ ^[0-9]+$ ]] || return 1
     command -v steam >/dev/null 2>&1 || return 1
+    pgrep -x steam >/dev/null 2>&1 || return 0
     env -u LD_PRELOAD -u LD_LIBRARY_PATH steam "steam://forceinputappid/${target_appid}" >/dev/null 2>&1 || true
 }
 
@@ -1873,20 +1874,25 @@ if [[ "$APPID" == "594650" ]]; then
 fi
 
 # Built-in Per-AppID Compatibility Rule: Forza Horizon 6 (AppID 2483190)
-# Prevents RDNA 4 / Mesa 27 AMDGPU compute ring (comp_1.x.x) hangs in vkd3d_queue on Splash
-# while preserving native Wayland, HDR, VRR, and native FidelityFX FSR 4 upgrade.
+# Prevents RDNA 4 / Mesa 27 AMDGPU gfx_0.0.0 & comp_1.x.x ring timeouts (FHC20 / 0x102) in vkd3d_queue:
+# enforces SafeDX12 (unsets VKD3D_CONFIG=descriptor_heap,dxr12 so vkd3d-proton preserves DESCRIPTOR_HEAP_ROBUSTNESS,
+# avoid_image_buffer_aliasing, no_staggered_submit, and RADV 64-byte sampled-image workarounds) plus upstream
+# vkd3d-proton (PROTON_VKD3D_LOWLATENCY=0) while keeping native Wayland, HDR, VRR, and native FSR 4 upgrade.
 if [[ "$APPID" == "2483190" ]]; then
+    USE_SAFEDX12=1
     USE_BLEEDING_EDGE=0
     USE_TRANSFER_QUEUE=0
     USE_REFLEX_LAYER=0
     USE_VK_VIDEO_DECODE=0
     USE_AFMF=0
     USE_OPTISCALER=0
+    export PROTON_VKD3D_LOWLATENCY=0
+    export PROTON_USE_OPTISCALER=0
     export LOW_LATENCY_LAYER=0
     export LOW_LATENCY_LAYER_REFLEX=0
     unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
     export DISABLE_AFMF=1
-    unset PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL WAYLANDDRV_RAWINPUT
+    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
 fi
 
 # Built-in Per-AppID Compatibility Rule: Deep Rock Galactic (AppID 548430)
@@ -1991,13 +1997,18 @@ elif [[ "$USE_KEEP_OVERLAY" -eq 1 ]]; then
     unset DISABLE_VK_LAYER_VALVE_steam_overlay_1
     export DISABLE_AURORA_OVERLAY=1
     if [[ "$LAUNCHER_CLIENT" == "steam" && "$GAMESCOPE_SESSION" -eq 0 && "$USE_FORCE_WAYLAND_OVERLAY" -ne 1 ]]; then
-        USE_XWAYLAND=1
-        if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
-            case "${USE_STEAM_CONTROLLER,,}" in
-                auto|"") STEAM_CONTROLLER_MODE="xwayland" ;;
-            esac
-        fi
-        OVERLAY_MODE="steam-xwayland-bridge"
+        case "${USE_STEAM_CONTROLLER,,}" in
+            wayland-hdr|wayland_hdr|waylandhdr)
+                OVERLAY_MODE="steam-wayland-forced"
+                ;;
+            *)
+                USE_XWAYLAND=1
+                if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
+                    STEAM_CONTROLLER_MODE="xwayland"
+                fi
+                OVERLAY_MODE="steam-xwayland-bridge"
+                ;;
+        esac
     elif [[ "$USE_FORCE_WAYLAND_OVERLAY" -eq 1 ]]; then
         OVERLAY_MODE="steam-wayland-forced"
     else
@@ -2297,6 +2308,14 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "sdlinput")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "sdlinput")"
     fi
+    if [[ "$USE_SAFEDX12" -eq 1 ]]; then
+        PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "vkd3dbindlesstb")"
+        STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "vkd3dbindlesstb")"
+    fi
+    if [[ "${PROTON_VKD3D_LOWLATENCY:-1}" == "0" ]]; then
+        PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "vkd3dlowlatency")"
+        STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "vkd3dlowlatency")"
+    fi
     export PROTON_ADD_CONFIG="${PROTON_ADD_CONFIG:-}"
     export STEAM_COMPAT_CONFIG="${STEAM_COMPAT_CONFIG:-}"
     for compat_token in "${COMPAT_TOKENS[@]}"; do
@@ -2405,6 +2424,11 @@ else
     export LD_PRELOAD="$RESOLVED_LD_PRELOAD"
 fi
 
+AURORA_DELEGATES_STEAM_INPUT=1
+if [[ "$LAUNCHER_CLIENT" == "aurora" && "${STEAMINRUST_STEAM_INPUT:-1}" != "0" && "${SAP_AURORA_FORCE_STEAM_INPUT:-0}" != "1" ]]; then
+    AURORA_DELEGATES_STEAM_INPUT=0
+fi
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "Steam Auto-Profiler dry run"
     echo "AppID: ${APPID:-unknown}"
@@ -2454,7 +2478,11 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "Steam Controller 2026: ${STEAM_CONTROLLER_MODE} (${DETECTED_STEAM_CONTROLLER:-forced})"
         if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]] &&
            [[ "$APPID" =~ ^[0-9]+$ ]] && (( APPID > 0 )); then
-            echo "Steam Input hook: steam://forceinputappid/${APPID} (auto-reconnect watcher; reset steam://forceinputappid/0 on exit)"
+            if [[ "$AURORA_DELEGATES_STEAM_INPUT" -eq 1 ]]; then
+                echo "Steam Input hook: steam://forceinputappid/${APPID} (auto-reconnect watcher; reset steam://forceinputappid/0 on exit)"
+            else
+                echo "Steam Input hook: aurora-sdl3-vpad (Aurora uinput Xbox 360 bridge; set controller=Disable in Aurora + run Steam for custom forceinputappid layouts)"
+            fi
         fi
     fi
     if [[ "${AUTO_HDR_SWITCH:-0}" -eq 1 && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 && "${DXVK_NO_HDR:-0}" != "1" ]]; then
@@ -2523,79 +2551,98 @@ clear_recovery_stage() {
     [[ -n "$state_file" ]] && rm -f "$state_file"
 }
 
+list_steam_library_paths() {
+    local -A seen_libs=()
+    local lib extra_lib vdf aurora_libs_file
+    if [[ -n "${SAP_STEAM_LIBRARIES:-}" ]]; then
+        local -a env_libs=()
+        IFS=':' read -r -a env_libs <<<"$SAP_STEAM_LIBRARIES"
+        for lib in "${env_libs[@]}"; do
+            [[ -n "$lib" && -d "$lib/steamapps" && -z "${seen_libs[$lib]:-}" ]] || continue
+            seen_libs["$lib"]=1
+            printf '%s\n' "$lib"
+        done
+        return 0
+    fi
+    local -a roots=(
+        "$HOME/.local/share/Steam"
+        "$HOME/.steam/steam"
+        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+        "${XDG_DATA_HOME:-$HOME/.local/share}/steaminrust/Steam"
+        "${XDG_DATA_HOME:-$HOME/.local/share}/aurora/Steam"
+    )
+    for lib in "${roots[@]}"; do
+        [[ -d "$lib/steamapps" ]] || continue
+        if [[ -z "${seen_libs[$lib]:-}" ]]; then
+            seen_libs["$lib"]=1
+            printf '%s\n' "$lib"
+        fi
+        for vdf in "$lib/steamapps/libraryfolders.vdf" "$lib/config/libraryfolders.vdf"; do
+            [[ -f "$vdf" ]] || continue
+            while IFS= read -r extra_lib; do
+                [[ -n "$extra_lib" && -d "$extra_lib/steamapps" && -z "${seen_libs[$extra_lib]:-}" ]] || continue
+                seen_libs["$extra_lib"]=1
+                printf '%s\n' "$extra_lib"
+            done < <(
+                grep -oE '"path"[[:space:]]+"[^"]+"' "$vdf" 2>/dev/null \
+                    | sed -E 's/"path"[[:space:]]+"([^"]+)"/\1/' || true
+            )
+        done
+    done
+    for aurora_libs_file in \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/steaminrust/libraries.txt" \
+        "${XDG_CONFIG_HOME:-$HOME/.config}/aurora/libraries.txt"; do
+        [[ -f "$aurora_libs_file" ]] || continue
+        while IFS= read -r extra_lib || [[ -n "$extra_lib" ]]; do
+            extra_lib="${extra_lib%$'\r'}"
+            [[ -n "$extra_lib" && -d "$extra_lib/steamapps" && -z "${seen_libs[$extra_lib]:-}" ]] || continue
+            seen_libs["$extra_lib"]=1
+            printf '%s\n' "$extra_lib"
+        done < "$aurora_libs_file"
+    done
+}
+
 purge_appid_shader_caches() {
     local appid="$1"
     local purged=0
     [[ -n "$appid" && "$appid" =~ ^[A-Za-z0-9_-]+$ ]] || { printf '0'; return 0; }
 
-    local -a libs=()
-    local -A seen_libs=()
-    local lib extra_lib vdf cache_sub cache_path
-
-    if [[ -n "${SAP_STEAM_LIBRARIES:-}" ]]; then
-        IFS=':' read -r -a libs <<<"$SAP_STEAM_LIBRARIES"
-    else
-        local -a roots=(
-            "$HOME/.local/share/Steam"
-            "$HOME/.steam/steam"
-            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
-            "${XDG_DATA_HOME:-$HOME/.local/share}/steaminrust/Steam"
-            "${XDG_DATA_HOME:-$HOME/.local/share}/aurora/Steam"
-        )
-        for lib in "${roots[@]}"; do
-            [[ -d "$lib/steamapps" ]] || continue
-            if [[ -z "${seen_libs[$lib]:-}" ]]; then
-                seen_libs["$lib"]=1
-                libs+=("$lib")
-            fi
-            for vdf in "$lib/steamapps/libraryfolders.vdf" "$lib/config/libraryfolders.vdf"; do
-                [[ -f "$vdf" ]] || continue
-                while IFS= read -r extra_lib; do
-                    [[ -n "$extra_lib" && -d "$extra_lib/steamapps" && -z "${seen_libs[$extra_lib]:-}" ]] || continue
-                    seen_libs["$extra_lib"]=1
-                    libs+=("$extra_lib")
-                done < <(
-                    grep -oE '"path"[[:space:]]+"[^"]+"' "$vdf" 2>/dev/null \
-                        | sed -E 's/"path"[[:space:]]+"([^"]+)"/\1/' || true
-                )
-            done
-        done
-        local aurora_libs_file=""
-        for aurora_libs_file in \
-            "${XDG_CONFIG_HOME:-$HOME/.config}/steaminrust/libraries.txt" \
-            "${XDG_CONFIG_HOME:-$HOME/.config}/aurora/libraries.txt"; do
-            [[ -f "$aurora_libs_file" ]] || continue
-            while IFS= read -r extra_lib || [[ -n "$extra_lib" ]]; do
-                extra_lib="${extra_lib%$'\r'}"
-                [[ -n "$extra_lib" && -d "$extra_lib/steamapps" && -z "${seen_libs[$extra_lib]:-}" ]] || continue
-                seen_libs["$extra_lib"]=1
-                libs+=("$extra_lib")
-            done < "$aurora_libs_file"
-        done
-    fi
-
-    for lib in "${libs[@]}"; do
+    local lib cache_sub cache_path amd_sub sc_file
+    local prev_nullglob=0
+    shopt -q nullglob && prev_nullglob=1
+    shopt -s nullglob
+    while IFS= read -r lib; do
         [[ -n "$lib" && -d "$lib/steamapps" ]] || continue
-        for cache_sub in mesa_shader_cache_sf VKD3D_shader_cache DXVK_state_cache radv_builtin_shaders; do
+        for cache_sub in mesa_shader_cache mesa_shader_cache_sf VKD3D_shader_cache DXVK_state_cache radv_builtin_shaders AMDv1; do
             cache_path="$lib/steamapps/shadercache/${appid}/${cache_sub}"
             if [[ -e "$cache_path" ]]; then
                 rm -rf -- "$cache_path" 2>/dev/null || true
                 purged=$((purged + 1))
             fi
         done
-        local d3d_cache="$lib/steamapps/compatdata/${appid}/pfx/drive_c/users/steamuser/AppData/Local/D3DSCache"
-        if [[ -d "$d3d_cache" ]]; then
-            rm -rf -- "$d3d_cache" 2>/dev/null || true
-            purged=$((purged + 1))
-        fi
-    done
+        for sc_file in "$lib/steamapps/shadercache/${appid}"/*.dxvk-cache "$lib/steamapps/shadercache/${appid}"/vkd3d-proton.cache*; do
+            if [[ -e "$sc_file" ]]; then
+                rm -rf -- "$sc_file" 2>/dev/null || true
+                purged=$((purged + 1))
+            fi
+        done
+        local local_appdata="$lib/steamapps/compatdata/${appid}/pfx/drive_c/users/steamuser/AppData/Local"
+        for amd_sub in D3DSCache AMD/DxCache AMD/DxcCache AMD/VkCache AMD/GLCache; do
+            cache_path="${local_appdata}/${amd_sub}"
+            if [[ -d "$cache_path" ]]; then
+                rm -rf -- "$cache_path" 2>/dev/null || true
+                purged=$((purged + 1))
+            fi
+        done
+    done < <(list_steam_library_paths)
+    (( prev_nullglob == 1 )) || shopt -u nullglob
     printf '%s' "$purged"
 }
 
 detect_crash_signals() {
     local start_epoch="$1" appid="$2" app_log="$3"
     local -a signals=()
-    local journal_out="" coredump_out="" log_text=""
+    local journal_out="" coredump_out="" log_text="" has_log_sig=0
 
     # 1. Kernel GPU hang / compute-ring timeout / device wedged during launch window
     if [[ -n "${SAP_CRASH_JOURNAL_FILE:-}" && -r "$SAP_CRASH_JOURNAL_FILE" ]]; then
@@ -2604,7 +2651,7 @@ detect_crash_signals() {
         journal_out="$(journalctl -k --since "@${start_epoch}" --no-pager 2>/dev/null || true)"
     fi
     if [[ -n "$journal_out" ]] &&
-       grep -qiE 'amdgpu.*(ring [^ ]+ timeout|reset compute queue|GPU reset|device wedged|AMDGPU device coredump)|vkd3d_queue|NVRM: Xid|i915.*GPU HANG|xe.*timed out' <<<"$journal_out"; then
+       grep -qiE 'amdgpu.*(ring [^ ]+ timeout|reset compute queue|GPU reset|MODE1 reset|VRAM is lost|device wedged|AMDGPU device coredump|failed to halt cp gfx|MES\([0-9]+\) failed to respond)|gfx_v[0-9_]+_hw_fini.*failed to halt cp gfx|vkd3d_queue|NVRM: Xid|i915.*GPU HANG|xe.*timed out' <<<"$journal_out"; then
         signals+=("gpu_hang")
     fi
 
@@ -2630,8 +2677,31 @@ detect_crash_signals() {
         fi
     fi
     if [[ -n "$log_text" ]] &&
-       grep -qiE 'CrashReportClient|VkResult|VK_ERROR_DEVICE_LOST|EXCEPTION_ACCESS_VIOLATION|Fatal error:|Unhandled exception|amdgpu.*timeout|GPU hang|device wedged' <<<"$log_text"; then
+       grep -qiE 'CrashReportClient|VkResult|VK_ERROR_DEVICE_LOST|DXGI_ERROR_DEVICE_(REMOVED|HUNG|RESET)|FHC20|Device removed:|REASON Value="Video card"|REASON Value="hang[0-9]+"|EXCEPTION_ACCESS_VIOLATION|ACCESS_VIOLATION_(READ|WRITE)|Fatal error:|Unhandled exception|amdgpu.*(timeout|GPU reset|MODE1 reset)|GPU hang|device wedged' <<<"$log_text"; then
         signals+=("log_signature")
+        has_log_sig=1
+    fi
+
+    # 4. In-prefix CrashReport.xml / HangReport.xml written during this run (e.g., Forza Horizon 6 FHC20 / 0x102)
+    if [[ "$has_log_sig" -eq 0 && "$appid" =~ ^[0-9]+$ && "${SAP_SKIP_COMPATDATA_CRASH_CHECK:-0}" != "1" ]]; then
+        local prev_nullglob=0
+        shopt -q nullglob && prev_nullglob=1
+        shopt -s nullglob
+        local lib xml_path xml_mtime
+        while IFS= read -r lib; do
+            for xml_path in "$lib/steamapps/compatdata/${appid}/pfx/drive_c/users/steamuser/AppData/Local"/*/{CrashReport.xml,HangReport.xml}; do
+                [[ -r "$xml_path" ]] || continue
+                xml_mtime="$(stat -c %Y "$xml_path" 2>/dev/null || echo 0)"
+                if [[ "$xml_mtime" =~ ^[0-9]+$ ]] && (( xml_mtime >= start_epoch )); then
+                    if grep -qiE 'FHC20|Device removed:|REASON Value="Video card"|REASON Value="hang[0-9]+"|VK_ERROR_DEVICE_LOST|DXGI_ERROR_DEVICE_(REMOVED|HUNG|RESET)|ACCESS_VIOLATION_(READ|WRITE)' "$xml_path" 2>/dev/null; then
+                        signals+=("log_signature")
+                        has_log_sig=1
+                        break 2
+                    fi
+                fi
+            done
+        done < <(list_steam_library_paths)
+        (( prev_nullglob == 1 )) || shopt -u nullglob
     fi
 
     if (( ${#signals[@]} > 0 )); then
@@ -2832,6 +2902,7 @@ start_steam_input_watcher() {
         debounce="$4"
 
         fire_force_input() {
+            pgrep -x steam >/dev/null 2>&1 || return 0
             env -u LD_PRELOAD -u LD_LIBRARY_PATH steam "steam://forceinputappid/${appid}" >/dev/null 2>&1 || true
         }
 
@@ -2919,6 +2990,7 @@ if [[ -n "$HDR_AUTO_TARGET" && "$HDR_AUTO_STATE" == "disabled" ]] && command -v 
 fi
 
 if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]] &&
+   [[ "$AURORA_DELEGATES_STEAM_INPUT" -eq 1 ]] &&
    [[ "$APPID" =~ ^[0-9]+$ ]] && (( APPID > 0 )) &&
    command -v steam >/dev/null 2>&1 &&
    pgrep -x steam >/dev/null 2>&1; then
@@ -3104,25 +3176,26 @@ elif [[ "$CRASH_DETECTED" -eq 1 && "${NATIVE_RUNTIME:-0}" -ne 1 ]]; then
             notify_recovery "AppID ${APPID}: Crash detected (${LAUNCH_DURATION}s, ${CRASH_REASON}). Stage 1 (SAFE_LAYERS) disabled experimental layers and purged ${PURGED_CACHES} shader cache(s) for the next launch."
         fi
     elif [[ "$CURRENT_RECOVERY_STAGE" -lt 2 ]]; then
+        PURGED_CACHES="$(purge_appid_shader_caches "${APPID:-}")"
         if [[ "$CURRENT_RECOVERY_STAGE" -lt 1 ]]; then
-            PURGED_CACHES="$(purge_appid_shader_caches "${APPID:-}")"
             CRASH_HINT="fast_crash_detected stage=2 mode=CONSERVATIVE_XWAYLAND skipped_stage1=1 duration=${LAUNCH_DURATION}s exit_code=${launch_exit} reason=${CRASH_REASON} shader_cache_purged=${PURGED_CACHES} applied=CONSERVATIVE=1,USE_SAFEDX12=1,USE_XWAYLAND=1,PROTON_ENABLE_WAYLAND=0,PROTON_USE_WOW64=0,PROTON_FSR4_UPGRADE=0,RADV_PERFTEST=sam"
         else
-            CRASH_HINT="fast_crash_detected stage=2 mode=CONSERVATIVE_XWAYLAND duration=${LAUNCH_DURATION}s exit_code=${launch_exit} reason=${CRASH_REASON} applied=CONSERVATIVE=1,USE_SAFEDX12=1,USE_XWAYLAND=1,PROTON_ENABLE_WAYLAND=0,PROTON_USE_WOW64=0,PROTON_FSR4_UPGRADE=0,RADV_PERFTEST=sam"
+            CRASH_HINT="fast_crash_detected stage=2 mode=CONSERVATIVE_XWAYLAND duration=${LAUNCH_DURATION}s exit_code=${launch_exit} reason=${CRASH_REASON} shader_cache_purged=${PURGED_CACHES} applied=CONSERVATIVE=1,USE_SAFEDX12=1,USE_XWAYLAND=1,PROTON_ENABLE_WAYLAND=0,PROTON_USE_WOW64=0,PROTON_FSR4_UPGRADE=0,RADV_PERFTEST=sam"
         fi
         if [[ -n "$PROFILE_FILE" ]]; then
             save_recovery_stage2_profile "$PROFILE_FILE"
             [[ -n "$RECOVERY_STATE_FILE" ]] && write_recovery_state "$RECOVERY_STATE_FILE" 2 "CONSERVATIVE_XWAYLAND" "$NEXT_CRASH_COUNT" "$CRASH_REASON"
             CRASH_RECOVERY="stage2_safe_mode_saved"
-            notify_recovery "AppID ${APPID}: Consecutive crash #${NEXT_CRASH_COUNT} (${LAUNCH_DURATION}s, ${CRASH_REASON}). Stage 2 (CONSERVATIVE_XWAYLAND) enabled XWayland + Conservative safe mode for the next launch."
+            notify_recovery "AppID ${APPID}: Consecutive crash #${NEXT_CRASH_COUNT} (${LAUNCH_DURATION}s, ${CRASH_REASON}). Stage 2 (CONSERVATIVE_XWAYLAND) enabled XWayland + Conservative safe mode and purged ${PURGED_CACHES} shader cache(s) for the next launch."
         fi
     else
-        CRASH_HINT="fast_crash_detected stage=3 mode=SAFE_BASELINE duration=${LAUNCH_DURATION}s exit_code=${launch_exit} reason=${CRASH_REASON} applied=USE_SAFE_BASELINE=1,CONSERVATIVE=1,PROTON_ENABLE_WAYLAND=0,PROTON_USE_WOW64=0,PROTON_FSR4_UPGRADE=0,RADV_PERFTEST=sam"
+        PURGED_CACHES="$(purge_appid_shader_caches "${APPID:-}")"
+        CRASH_HINT="fast_crash_detected stage=3 mode=SAFE_BASELINE duration=${LAUNCH_DURATION}s exit_code=${launch_exit} reason=${CRASH_REASON} shader_cache_purged=${PURGED_CACHES} applied=USE_SAFE_BASELINE=1,CONSERVATIVE=1,PROTON_ENABLE_WAYLAND=0,PROTON_USE_WOW64=0,PROTON_FSR4_UPGRADE=0,RADV_PERFTEST=sam"
         if [[ -n "$PROFILE_FILE" ]]; then
             save_recovery_stage3_profile "$PROFILE_FILE"
             [[ -n "$RECOVERY_STATE_FILE" ]] && write_recovery_state "$RECOVERY_STATE_FILE" 3 "SAFE_BASELINE" "$NEXT_CRASH_COUNT" "$CRASH_REASON"
             CRASH_RECOVERY="stage3_safe_baseline_saved"
-            notify_recovery "AppID ${APPID}: Consecutive crash #${NEXT_CRASH_COUNT} (${LAUNCH_DURATION}s, ${CRASH_REASON}). Stage 3 (SAFE_BASELINE) stripped optional Proton/DXVK/VKD3D overrides for minimal clean launch."
+            notify_recovery "AppID ${APPID}: Consecutive crash #${NEXT_CRASH_COUNT} (${LAUNCH_DURATION}s, ${CRASH_REASON}). Stage 3 (SAFE_BASELINE) stripped optional Proton/DXVK/VKD3D overrides and purged ${PURGED_CACHES} shader cache(s) for minimal clean launch."
         fi
     fi
 fi

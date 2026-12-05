@@ -53,6 +53,7 @@ class ReleaseHardeningTests(unittest.TestCase):
         env["SAP_USB_DIR"] = str(usb_empty)
         env["WAYLAND_DISPLAY"] = "wayland-0"
         env["NO_GUI"] = "1"
+        env["SAP_SKIP_CLIENT_RUNNING_CHECK"] = "1"
         if extra_path is not None:
             env["PATH"] = f"{extra_path}:{env.get('PATH', '/usr/bin:/bin')}"
         return env

@@ -1028,13 +1028,14 @@ if [[ "$GPU_VENDOR" == "amd" && "$AUTO_ENGINE_UE" -eq 1 ]]; then
     AUTO_BLEEDING_EDGE=0
 fi
 if [[ "$APPID" == "2483190" ]]; then
+    AUTO_SAFEDX12=1
     AUTO_BLEEDING_EDGE=0
     AUTO_TRANSFER_QUEUE=0
     AUTO_REFLEX_LAYER=0
     AUTO_VK_VIDEO_DECODE=0
     AUTO_AFMF=0
     AUTO_OPTISCALER=0
-    AUTO_REASON="Forza Horizon 6 (AppID 2483190) RDNA 4 / Mesa 27 compute-ring stability guard: Wayland + HDR + native FSR4 without bleeding-edge/transfer_queue/lowlatencylayer/video_decode"
+    AUTO_REASON="Forza Horizon 6 (AppID 2483190) RDNA 4 / Mesa 27 FHC20 gfx-ring stability guard: SafeDX12 (no descriptor_heap/dxr12/vkd3dlowlatency) + Wayland + HDR + native FSR4 without bleeding-edge/transfer_queue/lowlatencylayer/video_decode"
 fi
 if [[ "$APPID" == "548430" ]]; then
     AUTO_BLEEDING_EDGE=0
@@ -1253,7 +1254,14 @@ elif [[ "$AUTO_LAUNCHER_CLIENT" == "aurora" && "${DISABLE_AURORA_OVERLAY:-0}" !=
     fi
 elif [[ "${USE_KEEP_OVERLAY:-0}" -eq 1 ]]; then
     if [[ "$AUTO_LAUNCHER_CLIENT" == "steam" && "$_detect_gamescope" -eq 0 && "${USE_FORCE_WAYLAND_OVERLAY:-0}" -ne 1 ]]; then
-        AUTO_OVERLAY_MODE="steam-xwayland-bridge"
+        case "${USE_STEAM_CONTROLLER:-auto}" in
+            wayland-hdr|wayland_hdr|waylandhdr|WAYLAND-HDR)
+                AUTO_OVERLAY_MODE="steam-wayland-forced"
+                ;;
+            *)
+                AUTO_OVERLAY_MODE="steam-xwayland-bridge"
+                ;;
+        esac
     elif [[ "${USE_FORCE_WAYLAND_OVERLAY:-0}" -eq 1 ]]; then
         AUTO_OVERLAY_MODE="steam-wayland-forced"
     else
@@ -1371,6 +1379,10 @@ if [[ "$APPID" == "2483190" || "$APPID" == "548430" ]]; then
     AUTO_AFMF=0
     AUTO_OPTISCALER=0
 fi
+if [[ "$APPID" == "2483190" ]]; then
+    USE_SAFEDX12=1
+    AUTO_SAFEDX12=1
+fi
 
 RECOVERY_STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/recovery-${APPID}.state"
 if [[ -n "$APPID" && "$APPID" =~ ^[A-Za-z0-9_-]+$ && -f "$RECOVERY_STATE_FILE" ]]; then
@@ -1429,7 +1441,10 @@ if [[ "${USE_SAFEDX12:-0}" -eq 0 && "${AUTO_SAFEDX12:-0}" -eq 0 ]]; then
     COMPAT_TOKENS+=("vkd3dbindlesstb")
 fi
 if [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
-    COMPAT_TOKENS+=("dxvklowlatency" "vkd3dlowlatency")
+    COMPAT_TOKENS+=("dxvklowlatency")
+    if [[ "$APPID" != "2483190" ]]; then
+        COMPAT_TOKENS+=("vkd3dlowlatency")
+    fi
     if [[ "$GPU_VENDOR" == "nvidia" ]]; then
         COMPAT_TOKENS+=("vkreflex")
     fi

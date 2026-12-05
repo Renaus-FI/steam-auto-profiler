@@ -2194,6 +2194,7 @@ class RunTests(unittest.TestCase):
                 "LOW_LATENCY_LAYER", "LOW_LATENCY_LAYER_REFLEX", "AFMF", "USE_AFMF",
                 "BLEEDING_EDGE", "TRANSFER_QUEUE", "REFLEX_LAYER", "VK_VIDEO_DECODE",
                 "GAMESCOPE_WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XWAYLAND",
+                "PROTON_ADD_CONFIG", "STEAM_COMPAT_CONFIG", "PROTON_VKD3D_LOWLATENCY",
             ):
                 env.pop(key, None)
             env.update({
@@ -2211,7 +2212,13 @@ class RunTests(unittest.TestCase):
 
             res_fh6 = subprocess.run(
                 [str(RUN), "--dry-run", "2483190"],
-                env=env,
+                env={
+                    **env,
+                    "VKD3D_CONFIG": "descriptor_heap,dxr12,force_bindless_texel_buffer",
+                    "PROTON_ADD_CONFIG": "vkd3dbindlesstb,vkd3dlowlatency",
+                    "STEAM_COMPAT_CONFIG": "vkd3dbindlesstb,vkd3dlowlatency",
+                    "PROTON_VKD3D_LOWLATENCY": "1",
+                },
                 text=True,
                 capture_output=True,
                 check=False,
@@ -2222,9 +2229,13 @@ class RunTests(unittest.TestCase):
             self.assertIn("DXVK_HDR=1", res_fh6.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_fh6.stdout)
             self.assertIn("PROTON_NATIVE_AGS=1", res_fh6.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res_fh6.stdout)
             self.assertIn("RADV_PERFTEST=sam\n", res_fh6.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_fh6.stdout)
             self.assertIn("DISABLE_AFMF=1", res_fh6.stdout)
+            self.assertNotIn("VKD3D_CONFIG=", res_fh6.stdout)
+            self.assertNotIn("vkd3dbindlesstb", res_fh6.stdout)
+            self.assertNotIn("vkd3dlowlatency", res_fh6.stdout)
             self.assertNotIn("transfer_queue", res_fh6.stdout)
             self.assertNotIn("RADV_EXPERIMENTAL=", res_fh6.stdout)
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res_fh6.stdout)
@@ -2785,7 +2796,26 @@ class RunTests(unittest.TestCase):
             self.assertIn("AURORA_VK_OVERLAY=1", res_aurora.stdout)
             self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_aurora.stdout)
             self.assertIn("LD_PRELOAD=/opt/aurora/libaurora_htmlsurface.so", res_aurora.stdout)
+            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1304)", res_aurora.stdout)
+            self.assertIn("Steam Input hook: aurora-sdl3-vpad", res_aurora.stdout)
             self.assertNotIn("gameoverlayrenderer.so", res_aurora.stdout)
+
+            # Aurora with per-game Steam Input disabled delegates to Official Steam forceinputappid
+            res_aurora_delegate = subprocess.run(
+                [str(RUN), "--dry-run", "548430"],
+                env={
+                    **base_env,
+                    "AURORA_VK_OVERLAY": "1",
+                    "STEAMINRUST_STEAM_INPUT": "0",
+                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_aurora_delegate.returncode, 0, res_aurora_delegate.stderr)
+            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1304)", res_aurora_delegate.stdout)
+            self.assertIn("Steam Input hook: steam://forceinputappid/548430", res_aurora_delegate.stdout)
 
             # DISABLE_AURORA_OVERLAY=1 with KEEP_OVERLAY=0 -> disabled; NO_OVERLAY=1 even with KEEP_OVERLAY=1 -> disabled
             res_aurora_off = subprocess.run(
@@ -2860,6 +2890,26 @@ class RunTests(unittest.TestCase):
             self.assertIn("Overlay mode: steam-wayland-forced", res_forced.stdout)
             self.assertIn("PROTON_ENABLE_WAYLAND=1", res_forced.stdout)
 
+            # Explicit STEAM_CONTROLLER=wayland-hdr keeps native Wayland + HDR + forceinputappid even under Steam KEEP_OVERLAY=1
+            res_sc_explicit = subprocess.run(
+                [str(RUN), "--dry-run", "2357570"],
+                env={
+                    **base_env,
+                    "SAP_LAUNCHER_CLIENT": "steam",
+                    "STEAM_CONTROLLER": "wayland-hdr",
+                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_sc_explicit.returncode, 0, res_sc_explicit.stderr)
+            self.assertIn("Overlay mode: steam-wayland-forced", res_sc_explicit.stdout)
+            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1304)", res_sc_explicit.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_sc_explicit.stdout)
+            self.assertIn("DXVK_HDR=1", res_sc_explicit.stdout)
+            self.assertIn("Steam Input hook: steam://forceinputappid/2357570", res_sc_explicit.stdout)
+
     def test_v245_smart_stage1_to_stage2_crash_skip_and_aurora_doctor(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2929,6 +2979,192 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_doc.returncode, 0, res_doc.stderr)
             self.assertIn("Aurora client detected", res_doc.stdout)
             self.assertIn("VK_LAYER_AURORA_overlay (native-wayland+x11)", res_doc.stdout)
+
+    def test_fh6_2483190_fhc20_gfx_ring_hang_detection_and_recovery_escalation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cfg = home / ".config"
+            state_dir = home / ".local" / "state" / "steam-auto-profiler"
+            profile_dir = cfg / "steam-auto-profiler" / "profiles"
+            steam_lib = home / ".local" / "share" / "Steam"
+            steamapps = steam_lib / "steamapps"
+            fh_dir = steamapps / "common" / "ForzaHorizon6"
+            sc_root = steamapps / "shadercache" / "2483190"
+            local_appdata = steamapps / "compatdata" / "2483190" / "pfx" / "drive_c" / "users" / "steamuser" / "AppData" / "Local"
+            fh_appdata = local_appdata / "ForzaHorizon6"
+            rdna4_drm = self._make_mock_drm(root / "rdna4", "0x1002", "0x7550")
+            usb_dir = root / "usb-sc"
+            dev_dir = usb_dir / "3-2"
+            (dev_dir / "power").mkdir(parents=True)
+            (dev_dir / "idVendor").write_text("28de\n", encoding="utf-8")
+            (dev_dir / "idProduct").write_text("1304\n", encoding="utf-8")
+            (dev_dir / "power" / "control").write_text("on\n", encoding="utf-8")
+
+            fh_dir.mkdir(parents=True)
+            for dll in ("forzahorizon6.exe", "amd_fidelityfx_loader_dx12.dll", "amd_fidelityfx_upscaler_dx12.dll", "sl.reflex.dll"):
+                (fh_dir / dll).touch()
+            (steamapps / "appmanifest_2483190.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"2483190"\n\t"installdir"\t\t"ForzaHorizon6"\n\t"name"\t\t"Forza Horizon 6"\n}\n',
+                encoding="utf-8",
+            )
+            for sub in ("mesa_shader_cache_sf", "VKD3D_shader_cache", "DXVK_state_cache", "AMDv1"):
+                (sc_root / sub).mkdir(parents=True)
+                (sc_root / sub / "stale.bin").write_bytes(b"stale")
+            for amd_sub in ("D3DSCache", "AMD/VkCache"):
+                (local_appdata / amd_sub).mkdir(parents=True)
+                (local_appdata / amd_sub / "cache.bin").write_bytes(b"stale")
+            fh_appdata.mkdir(parents=True)
+
+            mock_bin = root / "bin"
+            mock_bin.mkdir(parents=True)
+            steam_log = root / "steam.log"
+            (mock_bin / "pgrep").write_text(
+                '#!/bin/sh\nif [ "$1" = "-x" ] && [ "$2" = "steam" ]; then exit 0; fi\nexit 1\n',
+                encoding="utf-8",
+            )
+            (mock_bin / "pgrep").chmod(0o755)
+            (mock_bin / "steam").write_text(f'#!/bin/sh\necho "$*" >> "{steam_log}"\n', encoding="utf-8")
+            (mock_bin / "steam").chmod(0o755)
+            (mock_bin / "udevadm").write_text("#!/bin/sh\nsleep 5\n", encoding="utf-8")
+            (mock_bin / "udevadm").chmod(0o755)
+
+            crash_cmd = mock_bin / "fh6-crash.sh"
+            crash_cmd.write_text(
+                "#!/bin/sh\n"
+                'if [ "${WRITE_CRASH_XML:-0}" = "1" ]; then\n'
+                f'  cat > "{fh_appdata / "CrashReport.xml"}" <<\'XML\'\n'
+                '<CrashReport>\n'
+                '  <REASON Value="Video card"/>\n'
+                '  <BUCKET Value="Device removed: Unknown error: 0x00000102"/>\n'
+                '  <EXCEPTION Value="ACCESS_VIOLATION_WRITE"/>\n'
+                '</CrashReport>\n'
+                'XML\n'
+                'fi\n'
+                'exit 5\n',
+                encoding="utf-8",
+            )
+            crash_cmd.chmod(0o755)
+
+            journal_hang = root / "journal-hang.log"
+            journal_hang.write_text(
+                "amdgpu 0000:03:00.0: ring gfx_0.0.0 timeout, signaled seq=2291813, emitted seq=2291815\n"
+                "amdgpu 0000:03:00.0:  Process forzahorizon6.e pid 6339 thread vkd3d_queue pid 6792\n"
+                "amdgpu 0000:03:00.0: MODE1 reset\n"
+                "amdgpu 0000:03:00.0: VRAM is lost due to GPU reset!\n",
+                encoding="utf-8",
+            )
+            fhc20_log = root / "fhc20.log"
+            fhc20_log.write_text("Forza Horizon 6 - Error Code: FHC20\n", encoding="utf-8")
+
+            env = os.environ.copy()
+            for key in (
+                "SAFEDX12", "XWAYLAND", "NO_GUI", "FORCE_GUI", "CONSERVATIVE", "SAFE_BASELINE",
+                "USE_SAFE_BASELINE", "BLEEDING_EDGE", "TRANSFER_QUEUE", "REFLEX_LAYER",
+                "VK_VIDEO_DECODE", "OPTISCALER", "AFMF", "USE_AFMF", "RADV_EXPERIMENTAL",
+                "USE_STEAM_CONTROLLER", "STEAM_CONTROLLER", "GAMESCOPE_WAYLAND_DISPLAY",
+                "XDG_CURRENT_DESKTOP", "PROTON_VKD3D_LOWLATENCY", "VKD3D_CONFIG",
+                "PROTON_ADD_CONFIG", "STEAM_COMPAT_CONFIG",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(cfg),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(usb_dir),
+                "SAP_STEAM_LIBRARIES": str(steam_lib),
+                "SAP_FORCE_INPUT_DELAY1": "0",
+                "SAP_FORCE_INPUT_DELAY2": "0",
+                "SAP_FORCE_INPUT_RESET_DELAY": "0",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "GAMEID": "2483190",
+                "PATH": f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}",
+            })
+
+            # Crash 1: 902s session hitting amdgpu gfx_0.0.0 ring timeout + MODE1 reset -> Stage 2 + full cache purge + SC restore
+            res1 = subprocess.run(
+                [str(RUN), str(crash_cmd)],
+                env={
+                    **env,
+                    "SAP_FORCE_LAUNCH_DURATION": "902",
+                    "SAP_CRASH_JOURNAL_FILE": str(journal_hang),
+                    "SAP_SKIP_COREDUMP_CHECK": "1",
+                    "SAP_SKIP_COMPATDATA_CRASH_CHECK": "1",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res1.returncode, 5)
+            state1 = (state_dir / "recovery-2483190.state").read_text(encoding="utf-8")
+            self.assertIn("RECOVERY_STAGE=2", state1)
+            self.assertIn("RECOVERY_MODE=CONSERVATIVE_XWAYLAND", state1)
+            self.assertIn("LAST_CRASH_REASON=gpu_hang", state1)
+            log1 = (state_dir / "last-2483190.log").read_text(encoding="utf-8")
+            self.assertIn("skipped_stage1=1", log1)
+            self.assertIn("reason=gpu_hang", log1)
+            for sub in ("mesa_shader_cache_sf", "VKD3D_shader_cache", "DXVK_state_cache", "AMDv1"):
+                self.assertFalse((sc_root / sub).exists(), f"{sub} should be purged on GPU hang")
+            for amd_sub in ("D3DSCache", "AMD/VkCache"):
+                self.assertFalse((local_appdata / amd_sub).exists(), f"{amd_sub} should be purged on GPU hang")
+            calls = steam_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(calls[-2:], ["steam://forceinputappid/413080", "steam://forceinputappid/0"], calls)
+
+            # Crash 2: 600s session with fresh compatdata CrashReport.xml / FHC20 and no journal access -> Stage 3 escalation
+            (sc_root / "AMDv1").mkdir(parents=True)
+            res2 = subprocess.run(
+                [str(RUN), str(crash_cmd)],
+                env={
+                    **env,
+                    "SAP_FORCE_LAUNCH_DURATION": "600",
+                    "SAP_SKIP_JOURNAL_CHECK": "1",
+                    "SAP_SKIP_COREDUMP_CHECK": "1",
+                    "SAP_CRASH_LOG_FILE": str(fhc20_log),
+                    "WRITE_CRASH_XML": "1",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res2.returncode, 5)
+            state2 = (state_dir / "recovery-2483190.state").read_text(encoding="utf-8")
+            self.assertIn("RECOVERY_STAGE=3", state2)
+            self.assertIn("RECOVERY_MODE=SAFE_BASELINE", state2)
+            self.assertIn("LAST_CRASH_REASON=log_signature", state2)
+            self.assertFalse((sc_root / "AMDv1").exists())
+
+            # Also verify compatdata CrashReport.xml alone triggers log_signature without SAP_CRASH_LOG_FILE
+            (state_dir / "recovery-2483190.state").unlink()
+            (profile_dir / "2483190.env").unlink()
+            res_xml = subprocess.run(
+                [str(RUN), str(crash_cmd)],
+                env={
+                    **env,
+                    "SAP_FORCE_LAUNCH_DURATION": "600",
+                    "SAP_SKIP_JOURNAL_CHECK": "1",
+                    "SAP_SKIP_COREDUMP_CHECK": "1",
+                    "WRITE_CRASH_XML": "1",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_xml.returncode, 5)
+            self.assertIn("LAST_CRASH_REASON=log_signature", (state_dir / "recovery-2483190.state").read_text(encoding="utf-8"))
+
+            # Reset restores clean Stage 0 FH6 SafeDX12 + Wayland + FSR4 launch parameters
+            res_reset = subprocess.run([str(RUN), "--reset", "2483190"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_reset.returncode, 0, res_reset.stderr)
+            self.assertFalse((state_dir / "recovery-2483190.state").exists())
+            res_dry = subprocess.run([str(RUN), "--dry-run", "2483190"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+            self.assertNotIn("Recovery state:", res_dry.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_dry.stdout)
+            self.assertIn("PROTON_FSR4_UPGRADE=1", res_dry.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res_dry.stdout)
+            self.assertNotIn("VKD3D_CONFIG=", res_dry.stdout)
 
 
 if __name__ == "__main__":

@@ -1388,6 +1388,9 @@ def validate_profile(
 
     if str(appid).strip() == "2483190":
         fh6_adjusted = False
+        if norm.get("USE_SAFEDX12") != "1":
+            norm["USE_SAFEDX12"] = "1"
+            fh6_adjusted = True
         for fh6_key in (
             "USE_BLEEDING_EDGE",
             "USE_TRANSFER_QUEUE",
@@ -1401,7 +1404,7 @@ def validate_profile(
                 fh6_adjusted = True
         if fh6_adjusted:
             warnings.append(
-                "Forza Horizon 6 (AppID 2483190) disables experimental bleeding-edge, transfer_queue, Reflex layer, and RADV video_decode to prevent RDNA 4 / Mesa 27 compute-ring hangs."
+                "Forza Horizon 6 (AppID 2483190) enforces Safe DX12 (no experimental VKD3D descriptor_heap/dxr12) and disables bleeding-edge, transfer_queue, Reflex layer, RADV video_decode, OptiScaler, and AFMF to prevent RDNA 4 / Mesa 27 FHC20 GPU hangs."
             )
 
     if str(appid).strip() == "548430":
@@ -2028,6 +2031,8 @@ class ProfilerBackend:
             profile["USE_XWAYLAND"] = "1"
             profile["USE_SAFEDX12"] = "1"
             profile["USE_NET_OPT"] = "1"
+        if is_fh6:
+            profile["USE_SAFEDX12"] = "1"
         is_wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
         dxvk_no_hdr = os.environ.get("DXVK_NO_HDR", "0") == "1"
         if is_wayland and not is_hunt and not is_native and not dxvk_no_hdr and profile.get("USE_XWAYLAND") != "1" and shutil.which("kscreen-doctor"):

@@ -406,8 +406,9 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(ow_prof["USE_NATIVE_ANTILAG"], "1")
                 self.assertEqual(ow_prof["USE_VK_VIDEO_DECODE"], "1")
 
-                # Forza Horizon 6 (2483190) RDNA 4 stability guard keeps Wayland/FSR4/Native Anti-Lag while disabling compute-ring hang flags
+                # Forza Horizon 6 (2483190) RDNA 4 stability guard keeps Wayland/FSR4/Native Anti-Lag while enforcing SafeDX12 & disabling compute/gfx-ring hang flags
                 fh6_prof = backend.load_profile("2483190")
+                self.assertEqual(fh6_prof["USE_SAFEDX12"], "1")
                 self.assertEqual(fh6_prof["USE_BLEEDING_EDGE"], "0")
                 self.assertEqual(fh6_prof["USE_TRANSFER_QUEUE"], "0")
                 self.assertEqual(fh6_prof["USE_REFLEX_LAYER"], "0")
@@ -416,10 +417,11 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(fh6_prof["USE_OPTISCALER"], "0")
                 self.assertEqual(fh6_prof["USE_NATIVE_ANTILAG"], "1")
                 fh6_norm, fh6_warns = ui.validate_profile(
-                    {"USE_BLEEDING_EDGE": "1", "USE_TRANSFER_QUEUE": "1", "USE_REFLEX_LAYER": "1", "USE_VK_VIDEO_DECODE": "1"},
+                    {"USE_SAFEDX12": "0", "USE_BLEEDING_EDGE": "1", "USE_TRANSFER_QUEUE": "1", "USE_REFLEX_LAYER": "1", "USE_VK_VIDEO_DECODE": "1"},
                     game_class="native-fsr4",
                     appid="2483190",
                 )
+                self.assertEqual(fh6_norm["USE_SAFEDX12"], "1")
                 self.assertEqual(fh6_norm["USE_BLEEDING_EDGE"], "0")
                 self.assertEqual(fh6_norm["USE_TRANSFER_QUEUE"], "0")
                 self.assertEqual(fh6_norm["USE_REFLEX_LAYER"], "0")

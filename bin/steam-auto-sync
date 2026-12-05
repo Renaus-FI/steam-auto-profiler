@@ -902,6 +902,8 @@ def prune_backups(config, keep, pattern="localconfig.vdf.bak.*"):
 
 
 def client_process_running(name):
+    if os.environ.get("SAP_SKIP_CLIENT_RUNNING_CHECK") == "1":
+        return False
     try:
         return subprocess.run(
             ["pgrep", "-x", name],

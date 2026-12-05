@@ -55,6 +55,7 @@ class SyncTests(unittest.TestCase):
         import os
         env = os.environ.copy()
         env["HOME"] = str(self.home)
+        env["SAP_SKIP_CLIENT_RUNNING_CHECK"] = "1"
         return subprocess.run(
             [str(SYNC), *args],
             env=env,

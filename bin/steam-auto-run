@@ -1895,6 +1895,32 @@ if [[ "$APPID" == "2483190" ]]; then
     unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
 fi
 
+# Built-in Per-AppID Compatibility Rule: Sea of Thieves (AppID 1172620)
+# Prevents RADV libvulkan_radeon.so 0xc0000005 crash in vkCreateGraphicsPipelines under
+# experimental VK_EXT_descriptor_heap / vkd3d-low-latency, keeps XWayland + CEF/WebView2
+# working for Xbox Live login, and strips Aurora overlay hooks for EasyAntiCheat.
+if [[ "$APPID" == "1172620" ]]; then
+    AUTO_CLASS="competitive-anticheat"
+    USE_XWAYLAND=1
+    USE_SAFEDX12=1
+    USE_CEF_FIX=1
+    USE_BLEEDING_EDGE=0
+    USE_TRANSFER_QUEUE=0
+    USE_REFLEX_LAYER=0
+    USE_VK_VIDEO_DECODE=0
+    USE_AFMF=0
+    USE_OPTISCALER=0
+    export PROTON_VKD3D_LOWLATENCY=0
+    export PROTON_USE_OPTISCALER=0
+    export LOW_LATENCY_LAYER=0
+    export LOW_LATENCY_LAYER_REFLEX=0
+    export DISABLE_AURORA_OVERLAY=1
+    unset AURORA_VK_OVERLAY STEAMINRUST_VK_OVERLAY_LIB
+    unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
+    export DISABLE_AFMF=1
+    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
+fi
+
 # Built-in Per-AppID Compatibility Rule: Deep Rock Galactic (AppID 548430)
 # Prevents RDNA 4 / Mesa 27 AMDGPU compute ring (comp_1.x.x) hangs in vkd3d_queue on UE4 DX12
 # while preserving native Wayland, HDR, VRR, and safe FSR 4 defaults.
@@ -1948,7 +1974,11 @@ if [[ "$AUTO_CLASS" == "competitive-anticheat" ]]; then
     export PROTON_NO_WM_DECORATION=0
     export WINE_NO_WM_DECORATION=0
     export PROTON_DXVK_LOWLATENCY=1
-    export PROTON_VKD3D_LOWLATENCY=1
+    if [[ "$APPID" != "1172620" && "$APPID" != "2483190" ]]; then
+        export PROTON_VKD3D_LOWLATENCY=1
+    else
+        export PROTON_VKD3D_LOWLATENCY=0
+    fi
 fi
 
 if [[ "$AUTO_CLASS" == "vr" || "${AUTO_IS_VR:-0}" -eq 1 ]]; then
@@ -2020,7 +2050,7 @@ else
 fi
 
 # Ultra Bleeding-Edge Experimental Mode (default on non-anticheat Proton titles; opt-out via BLEEDING_EDGE=0 or CONSERVATIVE=1)
-if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" ]]; then
+if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
     if [[ "$GPU_VENDOR" == "amd" ]]; then
         export PROTON_NATIVE_AGS=1
     fi
@@ -2326,7 +2356,16 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
             STEAM_COMPAT_CONFIG="${STEAM_COMPAT_CONFIG:+$STEAM_COMPAT_CONFIG,}${compat_token}"
         fi
     done
-    export PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG
+    if [[ "$APPID" == "1172620" || "$APPID" == "2483190" ]]; then
+    # strip stale vkd3dlowlatency token for 1172620
+    for _var in PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG; do
+        _val="${!_var:-}"
+        _val="$(printf '%s' "$_val" | tr ',' '\n' | grep -vxE 'vkd3dbindlesstb|vkd3dlowlatency' | paste -sd, -)"
+        printf -v "$_var" '%s' "$_val"
+    done
+    export PROTON_VKD3D_LOWLATENCY=0
+fi
+export PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG
 fi
 
 # Stage 3 Safe Baseline: strip optional Proton/DXVK/VKD3D overrides down to minimal clean defaults

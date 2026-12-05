@@ -1034,3 +1034,32 @@ def tearDownModule():
     if _SAP_TEST_USB_DIR is not None:
         _SAP_TEST_USB_DIR.cleanup()
         _SAP_TEST_USB_DIR = None
+
+
+    def test_sea_of_thieves_1172620_eac_xbox_radv_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            steamapps = home / ".local/share/Steam/steamapps"
+            game_dir = steamapps / "common/Sea of Thieves"
+            (game_dir / "EasyAntiCheat").mkdir(parents=True)
+            (game_dir / "Engine/Binaries/Win64").mkdir(parents=True)
+            (steamapps / "appmanifest_1172620.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"1172620"\n\t"name"\t\t"Sea of Thieves"\n\t"installdir"\t\t"Sea of Thieves"\n}\n',
+                encoding="utf-8",
+            )
+            env = self._base_env(home)
+            res = subprocess.run(
+                [str(DETECT_BIN), "--inspect", "--json", "1172620"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(res.stdout)
+            self.assertEqual(data["class"], "competitive-anticheat")
+            self.assertEqual(data["safedx12"], 1)
+            self.assertEqual(data["xwayland"], 1)
+            self.assertEqual(data["cef_fix"], 1)
+            self.assertEqual(data["vk_video_decode"], 0)
+            self.assertNotIn("vkd3dbindlesstb", data["compat_config"])
+            self.assertNotIn("vkd3dlowlatency", data["compat_config"])

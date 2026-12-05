@@ -1407,6 +1407,28 @@ def validate_profile(
                 "Forza Horizon 6 (AppID 2483190) enforces Safe DX12 (no experimental VKD3D descriptor_heap/dxr12) and disables bleeding-edge, transfer_queue, Reflex layer, RADV video_decode, OptiScaler, and AFMF to prevent RDNA 4 / Mesa 27 FHC20 GPU hangs."
             )
 
+    if str(appid).strip() == "1172620":
+        game_class = "competitive-anticheat"
+        sot_adjusted = False
+        for sot_key, sot_val in (
+            ("USE_XWAYLAND", "1"),
+            ("USE_SAFEDX12", "1"),
+            ("USE_CEF_FIX", "1"),
+            ("USE_BLEEDING_EDGE", "0"),
+            ("USE_TRANSFER_QUEUE", "0"),
+            ("USE_REFLEX_LAYER", "0"),
+            ("USE_VK_VIDEO_DECODE", "0"),
+            ("USE_AFMF", "0"),
+            ("USE_OPTISCALER", "0"),
+        ):
+            if norm.get(sot_key) != sot_val:
+                norm[sot_key] = sot_val
+                sot_adjusted = True
+        if sot_adjusted:
+            warnings.append(
+                "Sea of Thieves (AppID 1172620) enforces Safe DX12, XWayland, and CEF/WebView2 compatibility for EasyAntiCheat, Xbox Live, and RADV stability."
+            )
+
     if str(appid).strip() == "548430":
         drg_adjusted = False
         for drg_key in (
@@ -1984,15 +2006,16 @@ class ProfilerBackend:
         is_hunt = aid == "594650"
         is_fh6 = aid == "2483190"
         is_drg = aid == "548430"
-        is_guarded_rdna4 = is_fh6 or is_drg
+        is_sot = aid == "1172620"
+        is_guarded_rdna4 = is_fh6 or is_drg or is_sot
         if game is not None:
-            game_class = "competitive-anticheat" if is_hunt else str(game.get("class", "standard"))
+            game_class = "competitive-anticheat" if (is_hunt or is_sot) else str(game.get("class", "standard"))
             is_native = bool(game.get("native_linux")) or str(game.get("runtime", "proton")) == "native_linux"
             has_reflex = bool(game.get("has_reflex", False))
             is_vr = (bool(game.get("is_vr", False)) or game_class == "vr") and not is_drg
             has_native_fg = bool(game.get("has_native_fg", False))
             is_tool_or_2d = bool(game.get("is_tool_or_2d", False))
-            is_ue = bool(game.get("engine_ue", False)) or is_drg
+            is_ue = bool(game.get("engine_ue", False)) or is_drg or is_sot
         else:
             game_class = "competitive-anticheat" if aid in known_anticheat else "standard"
             is_native = False

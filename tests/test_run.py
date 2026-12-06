@@ -2842,9 +2842,16 @@ class RunTests(unittest.TestCase):
             self.assertIn("USE_CONSERVATIVE=1", prof_text)
             self.assertFalse((mesa_cache / "foz.bin").exists())
 
-            res_doc = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            mock_bin = profile_dir.parent / "mock_bin"
+            mock_bin.mkdir(parents=True, exist_ok=True)
+            mock_xdg = mock_bin / "xdg-mime"
+            mock_xdg.write_text("#!/usr/bin/env sh\necho steam.desktop\n", encoding="utf-8")
+            mock_xdg.chmod(0o755)
+            doc_env = dict(env)
+            doc_env["PATH"] = f"{mock_bin}:{env.get('PATH', '')}"
+            res_doc = subprocess.run([str(RUN), "--doctor"], env=doc_env, text=True, capture_output=True, check=False)
             self.assertEqual(res_doc.returncode, 0, res_doc.stderr)
-            self.assertIn("Official Steam launcher handler:", res_doc.stdout)
+            self.assertIn("[OK] Official Steam launcher handler: steam.desktop", res_doc.stdout)
 
     def test_fh6_2483190_fhc20_gfx_ring_hang_detection_and_recovery_escalation(self):
         with tempfile.TemporaryDirectory() as tmp:

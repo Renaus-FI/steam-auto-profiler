@@ -59,7 +59,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE)
+            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -260,12 +260,24 @@ strip_csv_token() {
     printf '%s' "$out"
 }
 
+is_steam_ipc_ready() {
+    local steam_bin
+    steam_bin="$(command -v steam 2>/dev/null || true)"
+    [[ -n "$steam_bin" ]] || return 1
+    pgrep -x steam >/dev/null 2>&1 || return 1
+    if [[ "$steam_bin" == /usr/* || "$steam_bin" == /bin/* || "$steam_bin" == /opt/* ]] &&
+       [[ ! -e "$HOME/.steam/steam.pipe" && ! -e "$HOME/.var/app/com.valvesoftware.Steam/.steam/steam.pipe" ]]; then
+        return 1
+    fi
+    return 0
+}
+
 send_steam_force_input_appid() {
     local target_appid="$1"
     [[ "$target_appid" =~ ^[0-9]+$ ]] || return 1
     command -v steam >/dev/null 2>&1 || return 1
-    pgrep -x steam >/dev/null 2>&1 || return 0
-    env -u LD_PRELOAD -u LD_LIBRARY_PATH steam "steam://forceinputappid/${target_appid}" >/dev/null 2>&1 || true
+    is_steam_ipc_ready || return 0
+    env -u LD_PRELOAD -u LD_LIBRARY_PATH steam "steam://forceinputappid/${target_appid}" </dev/null >/dev/null 2>&1 || true
 }
 
 detect_steam_controller_2026_path() {
@@ -1850,6 +1862,45 @@ if [[ "$APPID" == "548430" ]]; then
     unset PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL WAYLANDDRV_RAWINPUT
 fi
 
+# Built-in Per-AppID Compatibility Rule: Red Dead Redemption (2668510) & RDR 2 (1174180)
+# Prevents RADV GFX1201 / Mesa 27 descriptor_heap crashes, OptiScaler/fakenvapi dxgi.dll injection
+# into Rockstar Games Launcher, Wayland/WoW64/overlay CEF failures, and HVV upload stalls.
+if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+    USE_XWAYLAND=1
+    if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
+        STEAM_CONTROLLER_MODE="xwayland"
+    fi
+    USE_SAFEDX12=1
+    USE_CEF_FIX=1
+    USE_OPTISCALER=0
+    USE_FSR4=0
+    FSR4=0
+    USE_NO_OVERLAY=1
+    USE_KEEP_OVERLAY=0
+    USE_BLEEDING_EDGE=0
+    USE_TRANSFER_QUEUE=0
+    USE_REFLEX_LAYER=0
+    USE_VK_VIDEO_DECODE=0
+    USE_AFMF=0
+    USE_MLFG=0
+    USE_SHARPEN=0
+    AUTO_HDR_SWITCH=0
+    PROFILE_PROTON_USE_WOW64_ZERO=1
+    export PROTON_VKD3D_LOWLATENCY=0
+    export PROTON_USE_OPTISCALER=0
+    export PROTON_FSR4_UPGRADE=0
+    export PROTON_USE_WOW64=0
+    export LOW_LATENCY_LAYER=0
+    export LOW_LATENCY_LAYER_REFLEX=0
+    export DISABLE_AFMF=1
+    export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
+    unset ENABLE_VK_LAYER_VALVE_steam_overlay_1
+    unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
+    unset PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG
+    unset PROTON_FSR4_RDNA3_UPGRADE PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE
+    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
+fi
+
 # Mutual exclusion: never stack OptiScaler + VK_LAYER_AFMF simultaneously (swapchain/DXGI conflict)
 if [[ "$USE_OPTISCALER" -eq 1 && "$USE_AFMF" -eq 1 ]]; then
     if [[ ( "$ORIG_USE_AFMF_SET" -eq 1 || -n "${AFMF+x}" ) && "$ORIG_USE_OPTISCALER_SET" -eq 0 && -z "${OPTISCALER+x}" ]]; then
@@ -1907,6 +1958,7 @@ fi
 # Official Steam Overlay Routing (clean LD_PRELOAD by default; KEEP_OVERLAY=1 preserves Steam Overlay on native Wayland)
 if [[ "$USE_NO_OVERLAY" -eq 1 ]]; then
     USE_KEEP_OVERLAY=0
+    unset ENABLE_VK_LAYER_VALVE_steam_overlay_1
     export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
     RESOLVED_LD_PRELOAD=""
     OVERLAY_MODE="disabled"
@@ -1920,7 +1972,7 @@ else
 fi
 
 # Ultra Bleeding-Edge Experimental Mode (default on non-anticheat Proton titles; opt-out via BLEEDING_EDGE=0 or CONSERVATIVE=1)
-if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
+if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
     if [[ "$GPU_VENDOR" == "amd" ]]; then
         export PROTON_NATIVE_AGS=1
     fi
@@ -2123,7 +2175,7 @@ else
     unset PROTON_FSR4_RDNA3_UPGRADE
 fi
 
-if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$USE_OPTISCALER" -eq 0 ]]; then
+if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$USE_OPTISCALER" -eq 0 && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
     [[ "${AUTO_HAS_DLSS:-0}" -eq 1 ]] && export PROTON_DLSS_UPGRADE="${PROTON_DLSS_UPGRADE:-1}"
     [[ "${AUTO_HAS_XESS:-0}" -eq 1 ]] && export PROTON_XESS_UPGRADE="${PROTON_XESS_UPGRADE:-1}"
     [[ "${AUTO_HAS_FSR:-0}" -eq 1 ]] && export PROTON_FFX3_UPGRADE="${PROTON_FFX3_UPGRADE:-1}"
@@ -2184,7 +2236,7 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
         RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "video_decode")"
         RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "video_encode")"
     fi
-    if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_RDNA4" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
+    if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_RDNA4" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
         RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL:+${RADV_EXPERIMENTAL},}hic,bfloat16,msrtss"
     else
         RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "hic")"
@@ -2205,7 +2257,11 @@ if [[ "$USE_SAFEDX12" -eq 0 ]]; then
         export VKD3D_SHADER_MODEL="${VKD3D_SHADER_MODEL:-6_8}"
     fi
 else
-    export VKD3D_CONFIG=dxr12
+    if [[ "$APPID" == "2668510" ]]; then
+        export VKD3D_CONFIG=no_upload_hvv,dxr12
+    else
+        export VKD3D_CONFIG=dxr12
+    fi
     unset VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL
 fi
 
@@ -2251,6 +2307,14 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "vkd3dlowlatency")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "vkd3dlowlatency")"
     fi
+    if [[ "${PROTON_USE_WOW64:-}" == "0" ]]; then
+        PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "wow64")"
+        STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "wow64")"
+    fi
+    if [[ "${PROTON_FSR4_UPGRADE:-1}" == "0" && "${PROTON_FSR4_RDNA3_UPGRADE:-0}" != "1" ]]; then
+        PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "fsr4")"
+        STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "fsr4")"
+    fi
     export PROTON_ADD_CONFIG="${PROTON_ADD_CONFIG:-}"
     export STEAM_COMPAT_CONFIG="${STEAM_COMPAT_CONFIG:-}"
     for compat_token in "${COMPAT_TOKENS[@]}"; do
@@ -2261,15 +2325,19 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
             STEAM_COMPAT_CONFIG="${STEAM_COMPAT_CONFIG:+$STEAM_COMPAT_CONFIG,}${compat_token}"
         fi
     done
-    if [[ "$APPID" == "1172620" || "$APPID" == "2483190" ]]; then
-    # strip stale vkd3dlowlatency token for 1172620
-    for _var in PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG; do
-        _val="${!_var:-}"
-        _val="$(printf '%s' "$_val" | tr ',' '\n' | grep -vxE 'vkd3dbindlesstb|vkd3dlowlatency' | paste -sd, -)"
-        printf -v "$_var" '%s' "$_val"
-    done
-    export PROTON_VKD3D_LOWLATENCY=0
-fi
+    if [[ "$APPID" == "1172620" || "$APPID" == "2483190" || "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+        if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+            _strip_re='wayland|noopwr|vkd3dbindlesstb|vkd3dlowlatency|lowlatencylayer|fsr4|wow64|optiscaler'
+        else
+            _strip_re='vkd3dbindlesstb|vkd3dlowlatency'
+        fi
+        for _var in PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG; do
+            _val="${!_var:-}"
+            _val="$(printf '%s' "$_val" | tr ',' '\n' | grep -vxE "$_strip_re" | paste -sd, -)"
+            printf -v "$_var" '%s' "$_val"
+        done
+        export PROTON_VKD3D_LOWLATENCY=0
+    fi
 export PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG
 fi
 
@@ -2564,6 +2632,107 @@ purge_appid_shader_caches() {
     printf '%s' "$purged"
 }
 
+cleanup_stale_prefix_optiscaler() {
+    local appid="$1"
+    [[ "$USE_OPTISCALER" -eq 0 ]] || return 0
+    [[ -n "$appid" && "$appid" =~ ^[0-9]+$ ]] || return 0
+
+    local lib umu_dir upscaler_file
+    local prev_nullglob=0
+    shopt -q nullglob && prev_nullglob=1
+    shopt -s nullglob
+    while IFS= read -r lib; do
+        [[ -n "$lib" && -d "$lib/steamapps/compatdata/${appid}" ]] || continue
+        umu_dir="$lib/steamapps/compatdata/${appid}/pfx/drive_c/windows/system32/umu"
+        if [[ -d "$umu_dir" ]] && [[ -e "$umu_dir/OptiScaler.dll" || -e "$umu_dir/fakenvapi.dll" ]]; then
+            rm -rf -- \
+                "$umu_dir/OptiScaler.dll" \
+                "$umu_dir"/OptiScaler.ini* \
+                "$umu_dir/OptiScaler.log" \
+                "$umu_dir"/fakenvapi* \
+                "$umu_dir"/dlssg_to_fsr3* \
+                "$umu_dir/dxgi.dll" \
+                "$umu_dir/d3d12.dll" \
+                "$umu_dir/winmm.dll" \
+                "$umu_dir/dbghelp.dll" \
+                "$umu_dir/streamline" 2>/dev/null || true
+        fi
+        upscaler_file="$lib/steamapps/compatdata/${appid}/upscaler_files"
+        if [[ -f "$upscaler_file" ]] && command -v python3 >/dev/null 2>&1; then
+            python3 - "$upscaler_file" <<'PY' 2>/dev/null || true
+import json
+import pathlib
+import sys
+
+p = pathlib.Path(sys.argv[1])
+try:
+    data = json.loads(p.read_text(encoding="utf-8"))
+except (OSError, ValueError):
+    sys.exit(0)
+if isinstance(data, dict):
+    changed = False
+    for key in ("opti_files", "nvsl_files"):
+        if key in data:
+            del data[key]
+            changed = True
+    if changed:
+        p.write_text(json.dumps(data), encoding="utf-8")
+PY
+        fi
+    done < <(list_steam_library_paths)
+    (( prev_nullglob == 1 )) || shopt -u nullglob
+}
+
+repair_prefix_vcruntime140() {
+    local appid="$1"
+    [[ -n "$appid" && "$appid" =~ ^[0-9]+$ ]] || return 0
+
+    local lib sys32 cab_path tmp_vc="" dll_name src_dir src_dll
+    local prev_nullglob=0
+    shopt -q nullglob && prev_nullglob=1
+    shopt -s nullglob
+    while IFS= read -r lib; do
+        [[ -n "$lib" ]] || continue
+        sys32="$lib/steamapps/compatdata/${appid}/pfx/drive_c/windows/system32"
+        [[ -d "$sys32" ]] || continue
+        if [[ -f "$sys32/msvcp140.dll" && -f "$sys32/vcruntime140.dll" && -f "$sys32/vcruntime140_1.dll" ]]; then
+            continue
+        fi
+        if command -v bsdtar >/dev/null 2>&1; then
+            for cab_path in "$lib/steamapps/compatdata/${appid}/pfx/drive_c/ProgramData/Package Cache"/*/packages/vcRuntimeMinimum_amd64/cab1.cab; do
+                [[ -f "$cab_path" ]] || continue
+                tmp_vc="$(mktemp -d)"
+                if bsdtar -xf "$cab_path" -C "$tmp_vc" msvcp140.dll_amd64 vcruntime140.dll_amd64 vcruntime140_1.dll_amd64 2>/dev/null; then
+                    for dll_name in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+                        if [[ ! -f "$sys32/$dll_name" && -f "$tmp_vc/${dll_name}_amd64" ]]; then
+                            install -m 644 "$tmp_vc/${dll_name}_amd64" "$sys32/$dll_name" 2>/dev/null || true
+                        fi
+                    done
+                fi
+                rm -rf -- "$tmp_vc"
+                break
+            done
+        fi
+        if [[ ! -f "$sys32/msvcp140.dll" || ! -f "$sys32/vcruntime140.dll" || ! -f "$sys32/vcruntime140_1.dll" ]]; then
+            for src_dir in \
+                "$lib/steamapps/common"/Proton*/files/lib/wine/x86_64-windows \
+                "$HOME/.local/share/Steam/compatibilitytools.d"/*/files/lib/wine/x86_64-windows; do
+                [[ -d "$src_dir" ]] || continue
+                for dll_name in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+                    src_dll="$src_dir/$dll_name"
+                    if [[ ! -f "$sys32/$dll_name" && -f "$src_dll" ]]; then
+                        install -m 644 "$src_dll" "$sys32/$dll_name" 2>/dev/null || true
+                    fi
+                done
+                if [[ -f "$sys32/msvcp140.dll" && -f "$sys32/vcruntime140.dll" && -f "$sys32/vcruntime140_1.dll" ]]; then
+                    break
+                fi
+            done
+        fi
+    done < <(list_steam_library_paths)
+    (( prev_nullglob == 1 )) || shopt -u nullglob
+}
+
 detect_crash_signals() {
     local start_epoch="$1" appid="$2" app_log="$3"
     local -a signals=()
@@ -2830,8 +2999,15 @@ start_steam_input_watcher() {
         debounce="$4"
 
         fire_force_input() {
+            local steam_bin
+            steam_bin="$(command -v steam 2>/dev/null || true)"
+            [[ -n "$steam_bin" ]] || return 0
             pgrep -x steam >/dev/null 2>&1 || return 0
-            env -u LD_PRELOAD -u LD_LIBRARY_PATH steam "steam://forceinputappid/${appid}" >/dev/null 2>&1 || true
+            if [[ "$steam_bin" == /usr/* || "$steam_bin" == /bin/* || "$steam_bin" == /opt/* ]] &&
+               [[ ! -e "$HOME/.steam/steam.pipe" && ! -e "$HOME/.var/app/com.valvesoftware.Steam/.steam/steam.pipe" ]]; then
+                return 0
+            fi
+            env -u LD_PRELOAD -u LD_LIBRARY_PATH steam "steam://forceinputappid/${appid}" </dev/null >/dev/null 2>&1 || true
         }
 
         if [[ "$delay1" != "0" ]]; then
@@ -2919,8 +3095,7 @@ fi
 
 if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]] &&
    [[ "$APPID" =~ ^[0-9]+$ ]] && (( APPID > 0 )) &&
-   command -v steam >/dev/null 2>&1 &&
-   pgrep -x steam >/dev/null 2>&1; then
+   is_steam_ipc_ready; then
     STEAM_INPUT_FORCE_ACTIVE=1
     trap cleanup_launch_hooks EXIT INT TERM
     start_steam_input_watcher "$APPID"
@@ -3041,6 +3216,11 @@ LAUNCH_HAD_STAGE1_EXPERIMENTAL=0
 if [[ "${USE_AFMF:-0}" -eq 1 || "${USE_OPTISCALER:-0}" -eq 1 || "${USE_BLEEDING_EDGE:-0}" -eq 1 ||
       "${USE_REFLEX_LAYER:-0}" -eq 1 || "${USE_TRANSFER_QUEUE:-0}" -eq 1 || "${USE_VK_VIDEO_DECODE:-0}" -eq 1 ]]; then
     LAUNCH_HAD_STAGE1_EXPERIMENTAL=1
+fi
+
+if [[ "$DRY_RUN" -eq 0 && "$CONFIGURE_ONLY" -eq 0 && "${NATIVE_RUNTIME:-0}" -ne 1 && "$APPID" =~ ^[0-9]+$ ]]; then
+    cleanup_stale_prefix_optiscaler "$APPID"
+    repair_prefix_vcruntime140 "$APPID"
 fi
 
 LAUNCH_START_SEC="$SECONDS"

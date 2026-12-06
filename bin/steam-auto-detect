@@ -23,7 +23,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE)
+            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -938,15 +938,15 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     AUTO_VK_VIDEO_DECODE=1
     if [[ "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ]]; then
         AUTO_TRANSFER_QUEUE=1
-        if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
+        if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
             AUTO_OPTISCALER=1
         fi
     fi
-    if [[ "$AUTO_HAS_REFLEX" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
+    if [[ "$AUTO_HAS_REFLEX" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
         AUTO_REFLEX_LAYER=1
     fi
 fi
-if [[ "$AUTO_CLASS" != "competitive-anticheat" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
+if [[ "$AUTO_CLASS" != "competitive-anticheat" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
     AUTO_BLEEDING_EDGE=1
 fi
 # Unreal Engine 4/5 on AMD RADV: default transfer_queue=0 and bleeding_edge=0 unless explicitly requested
@@ -986,12 +986,30 @@ if [[ "$APPID" == "1172620" ]]; then
     AUTO_OPTISCALER=0
     AUTO_REASON="Sea of Thieves (AppID 1172620) EAC + Xbox Live + RADV DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF/WebView2 fix + no video_decode"
 fi
+if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+    AUTO_XWAYLAND=1
+    AUTO_SAFEDX12=1
+    AUTO_CEF_FIX=1
+    AUTO_BLEEDING_EDGE=0
+    AUTO_TRANSFER_QUEUE=0
+    AUTO_REFLEX_LAYER=0
+    AUTO_VK_VIDEO_DECODE=0
+    AUTO_AFMF=0
+    AUTO_OPTISCALER=0
+    if [[ "$APPID" == "2668510" ]]; then
+        AUTO_REASON="Red Dead Redemption (AppID 2668510) Rockstar Launcher + RADV GFX1201 stability guard: SafeDX12 (no_upload_hvv,dxr12; no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + no OptiScaler"
+    else
+        AUTO_REASON="Red Dead Redemption 2 (AppID 1174180) Rockstar Launcher + RAGE Vulkan/DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + no OptiScaler"
+    fi
+fi
 if [[ "$AUTO_AFMF_INSTALLED" -eq 1 &&
       "$AUTO_CLASS" != "competitive-anticheat" &&
       "$APPID" != "594650" &&
       "$APPID" != "2483190" &&
       "$APPID" != "548430" &&
       "$APPID" != "1172620" &&
+      "$APPID" != "2668510" &&
+      "$APPID" != "1174180" &&
       "$AUTO_CLASS" != "vr" &&
       "$AUTO_IS_VR" -eq 0 &&
       "$AUTO_HAS_NATIVE_FG" -eq 0 &&
@@ -1311,6 +1329,32 @@ if [[ "$APPID" == "1172620" ]]; then
     USE_OPTISCALER=0
     AUTO_OPTISCALER=0
 fi
+if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+    USE_XWAYLAND=1
+    AUTO_XWAYLAND=1
+    USE_SAFEDX12=1
+    AUTO_SAFEDX12=1
+    AUTO_CEF_FIX=1
+    USE_FSR4=0
+    AUTO_HDR_SWITCH=0
+    AUTO_OVERLAY_MODE="disabled"
+    USE_BLEEDING_EDGE=0
+    AUTO_BLEEDING_EDGE=0
+    USE_TRANSFER_QUEUE=0
+    AUTO_TRANSFER_QUEUE=0
+    USE_REFLEX_LAYER=0
+    AUTO_REFLEX_LAYER=0
+    USE_VK_VIDEO_DECODE=0
+    AUTO_VK_VIDEO_DECODE=0
+    USE_AFMF=0
+    AUTO_AFMF=0
+    USE_OPTISCALER=0
+    AUTO_OPTISCALER=0
+    if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
+        AUTO_STEAM_CONTROLLER_MODE="xwayland"
+        SC_FORCE_XWAYLAND=1
+    fi
+fi
 
 RECOVERY_STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/recovery-${APPID}.state"
 if [[ -n "$APPID" && "$APPID" =~ ^[A-Za-z0-9_-]+$ && -f "$RECOVERY_STATE_FILE" ]]; then
@@ -1339,7 +1383,7 @@ COMPAT_TOKENS=()
 if [[ "$USE_SAFE_BASELINE" -eq 1 ]]; then
     AUTO_PROTON_ADD_CONFIG=""
 else
-if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$APPID" != "594650" && "$APPID" != "1172620" ]]; then
+if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$APPID" != "594650" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
     USE_XWAYLAND=0
     SC_FORCE_XWAYLAND=0
 fi
@@ -1359,7 +1403,7 @@ if [[ "${USE_SAFEDX12:-0}" -eq 0 && "${AUTO_SAFEDX12:-0}" -eq 0 ]]; then
 fi
 if [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
     COMPAT_TOKENS+=("dxvklowlatency")
-    if [[ "$APPID" != "2483190" && "$APPID" != "1172620" ]]; then
+    if [[ "$APPID" != "2483190" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
         COMPAT_TOKENS+=("vkd3dlowlatency")
     fi
     if [[ "$GPU_VENDOR" == "nvidia" ]]; then
@@ -1369,7 +1413,7 @@ if [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
         COMPAT_TOKENS+=("lowlatencylayer")
     fi
 fi
-if [[ "${FSR4:-${USE_FSR4:-1}}" -ne 0 && "${PROTON_FSR4_UPGRADE:-1}" != "0" ]] && {
+if [[ "$APPID" != "2668510" && "$APPID" != "1174180" && "${FSR4:-${USE_FSR4:-1}}" -ne 0 && "${PROTON_FSR4_UPGRADE:-1}" != "0" ]] && {
     [[ "$AUTO_BLEEDING_EDGE" -eq 1 ]] ||
     [[ "$AUTO_CLASS" == "native-fsr4" || "$AUTO_CLASS" == "native-fsr" || "$AUTO_CLASS" == "legacy-upscaler" ||
        ( "$AUTO_ENGINE_UE" -eq 1 && "$USE_CONSERVATIVE" -eq 0 ) ||
@@ -1483,7 +1527,7 @@ print(json.dumps({
         "USE_OPTISCALER": def_opti,
         "USE_AFMF": def_afmf,
         "USE_SHARPEN": "0",
-        "USE_FSR4": "1",
+        "USE_FSR4": "0" if appid in ("2668510", "1174180") else "1",
         "USE_MLFG": "0",
         "AUTO_HDR_SWITCH": def_hdr,
         "USE_STEAM_CONTROLLER": "auto",

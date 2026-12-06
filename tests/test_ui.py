@@ -428,6 +428,31 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(fh6_norm["USE_VK_VIDEO_DECODE"], "0")
                 self.assertTrue(any("2483190" in w for w in fh6_warns))
 
+                # Rockstar Games titles (2668510 / 1174180) enforce XWayland, SafeDX12, CEF fix, no OptiScaler/FSR4/overlay
+                for rdr_appid in ("2668510", "1174180"):
+                    rdr_prof = backend.load_profile(rdr_appid)
+                    self.assertEqual(rdr_prof["USE_XWAYLAND"], "1")
+                    self.assertEqual(rdr_prof["USE_SAFEDX12"], "1")
+                    self.assertEqual(rdr_prof["USE_CEF_FIX"], "1")
+                    self.assertEqual(rdr_prof["USE_FSR4"], "0")
+                    self.assertEqual(rdr_prof["USE_OPTISCALER"], "0")
+                    self.assertEqual(rdr_prof["USE_KEEP_OVERLAY"], "0")
+                    self.assertEqual(rdr_prof["USE_NO_OVERLAY"], "1")
+                    self.assertEqual(rdr_prof["PROTON_USE_WOW64"], "0")
+                    self.assertEqual(rdr_prof["USE_BLEEDING_EDGE"], "0")
+                    rdr_norm, rdr_warns = ui.validate_profile(
+                        {"USE_XWAYLAND": "0", "USE_SAFEDX12": "0", "USE_OPTISCALER": "1", "USE_BLEEDING_EDGE": "1", "USE_KEEP_OVERLAY": "1"},
+                        game_class="legacy-upscaler",
+                        appid=rdr_appid,
+                    )
+                    self.assertEqual(rdr_norm["USE_XWAYLAND"], "1")
+                    self.assertEqual(rdr_norm["USE_SAFEDX12"], "1")
+                    self.assertEqual(rdr_norm["USE_OPTISCALER"], "0")
+                    self.assertEqual(rdr_norm["USE_BLEEDING_EDGE"], "0")
+                    self.assertEqual(rdr_norm["USE_KEEP_OVERLAY"], "0")
+                    self.assertEqual(rdr_norm["USE_NO_OVERLAY"], "1")
+                    self.assertTrue(any(rdr_appid in w for w in rdr_warns))
+
                 # Legacy .env missing new keys inherits smart defaults; explicit =0 overrides them
                 backend.profile_dir.mkdir(parents=True, exist_ok=True)
                 (backend.profile_dir / "990001.env").write_text("USE_SDL=1\n", encoding="utf-8")

@@ -949,6 +949,98 @@ class DetectTests(unittest.TestCase):
         self.assertFalse(rep_nopw["pipewire_audio"])
         self.assertNotIn("pipewire", rep_nopw["proton_add_config"].split(","))
 
+    def test_sea_of_thieves_1172620_eac_xbox_radv_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            steamapps = home / ".local/share/Steam/steamapps"
+            game_dir = steamapps / "common/Sea of Thieves"
+            (game_dir / "EasyAntiCheat").mkdir(parents=True)
+            (game_dir / "Engine/Binaries/Win64").mkdir(parents=True)
+            (steamapps / "appmanifest_1172620.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"1172620"\n\t"name"\t\t"Sea of Thieves"\n\t"installdir"\t\t"Sea of Thieves"\n}\n',
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(home / ".local/share"),
+                "WAYLAND_DISPLAY": "wayland-0",
+            })
+            res = subprocess.run(
+                [str(DETECT), "--inspect", "--json", "1172620"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data = json.loads(res.stdout)
+            self.assertEqual(data["class"], "competitive-anticheat")
+            self.assertTrue(data["safedx12"])
+            self.assertTrue(data["xwayland"])
+            self.assertTrue(data["cef_fix"])
+            self.assertFalse(data["vk_video_decode"])
+            tokens = data["proton_add_config"].split(",")
+            self.assertNotIn("vkd3dbindlesstb", tokens)
+            self.assertNotIn("vkd3dlowlatency", tokens)
+
+    def test_rockstar_rdr1_2668510_and_rdr2_1174180_guards(self):
+        drm = self.home / "drm-rdna4-rdr"
+        dev = drm / "card0" / "device"
+        dev.mkdir(parents=True)
+        (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+        (dev / "device").write_text("0x7550\n", encoding="utf-8")
+        (dev / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+
+        self.create_game(
+            "2668510",
+            "Red Dead Redemption",
+            files=("PlayRDR.exe", "RDR.exe", "nvngx_dlss.dll", "sl.interposer.dll"),
+        )
+        self.create_game(
+            "1174180",
+            "Red Dead Redemption 2",
+            files=("RDR2.exe", "nvngx_dlss.dll", "sl.interposer.dll"),
+        )
+        env = os.environ.copy()
+        for k in ("BLEEDING_EDGE", "TRANSFER_QUEUE", "REFLEX_LAYER", "VK_VIDEO_DECODE", "AFMF", "OPTISCALER", "CONSERVATIVE"):
+            env.pop(k, None)
+        env.update({
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "SAP_DRM_DIR": str(drm),
+            "WAYLAND_DISPLAY": "wayland-0",
+        })
+
+        for appid in ("2668510", "1174180"):
+            rep = json.loads(
+                subprocess.run(
+                    [str(DETECT), "--json", appid],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                ).stdout
+            )
+            self.assertTrue(rep["safedx12"])
+            self.assertTrue(rep["xwayland"])
+            self.assertTrue(rep["cef_fix"])
+            self.assertFalse(rep["optiscaler"])
+            self.assertFalse(rep["bleeding_edge"])
+            self.assertFalse(rep["transfer_queue"])
+            self.assertFalse(rep["reflex_layer"])
+            self.assertFalse(rep["vk_video_decode"])
+            self.assertFalse(rep["afmf"])
+            self.assertEqual(rep["overlay_mode"], "disabled")
+            self.assertEqual(rep["smart_defaults"]["USE_FSR4"], "0")
+            self.assertEqual(rep["smart_defaults"]["USE_OPTISCALER"], "0")
+            self.assertEqual(rep["smart_defaults"]["USE_SAFEDX12"], "1")
+            self.assertEqual(rep["smart_defaults"]["USE_XWAYLAND"], "1")
+            tokens = rep["proton_add_config"].split(",")
+            for blocked in ("wayland", "noopwr", "vkd3dbindlesstb", "vkd3dlowlatency", "lowlatencylayer", "fsr4", "wow64"):
+                self.assertNotIn(blocked, tokens)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -1000,32 +1092,3 @@ def tearDownModule():
     if _SAP_TEST_USB_DIR is not None:
         _SAP_TEST_USB_DIR.cleanup()
         _SAP_TEST_USB_DIR = None
-
-
-    def test_sea_of_thieves_1172620_eac_xbox_radv_guard(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            steamapps = home / ".local/share/Steam/steamapps"
-            game_dir = steamapps / "common/Sea of Thieves"
-            (game_dir / "EasyAntiCheat").mkdir(parents=True)
-            (game_dir / "Engine/Binaries/Win64").mkdir(parents=True)
-            (steamapps / "appmanifest_1172620.acf").write_text(
-                '"AppState"\n{\n\t"appid"\t\t"1172620"\n\t"name"\t\t"Sea of Thieves"\n\t"installdir"\t\t"Sea of Thieves"\n}\n',
-                encoding="utf-8",
-            )
-            env = self._base_env(home)
-            res = subprocess.run(
-                [str(DETECT_BIN), "--inspect", "--json", "1172620"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=True,
-            )
-            data = json.loads(res.stdout)
-            self.assertEqual(data["class"], "competitive-anticheat")
-            self.assertEqual(data["safedx12"], 1)
-            self.assertEqual(data["xwayland"], 1)
-            self.assertEqual(data["cef_fix"], 1)
-            self.assertEqual(data["vk_video_decode"], 0)
-            self.assertNotIn("vkd3dbindlesstb", data["compat_config"])
-            self.assertNotIn("vkd3dlowlatency", data["compat_config"])

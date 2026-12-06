@@ -358,7 +358,7 @@ def detect_report_entry(
         }
 
     game_cls = report.get("class", "standard")
-    if game_cls in ("competitive-anticheat", "vr") or appid in ("594650", "2483190", "548430"):
+    if game_cls in ("competitive-anticheat", "vr") or appid in ("594650", "2483190", "548430", "1172620", "2668510", "1174180"):
         afmf_label = "Locked" if game_cls in ("competitive-anticheat", "vr") or appid == "594650" else "Off"
     elif report.get("afmf"):
         afmf_label = "On" if profile_file.is_file() else "Auto"

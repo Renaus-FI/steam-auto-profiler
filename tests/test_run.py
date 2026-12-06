@@ -3040,6 +3040,129 @@ class RunTests(unittest.TestCase):
             self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
             self.assertNotIn("descriptor_heap", res_dry.stdout)
 
+    def test_rdr1_2668510_and_rdr2_1174180_launch_and_prefix_healing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            rdna4_drm = self._make_mock_drm(home / "rdna4", "0x1002", "0x7550")
+            usb_sc = home / "usb-sc" / "1-1"
+            usb_sc.mkdir(parents=True)
+            (usb_sc / "idVendor").write_text("28de\n", encoding="utf-8")
+            (usb_sc / "idProduct").write_text("1304\n", encoding="utf-8")
+
+            steamapps = home / ".local/share/Steam/steamapps"
+            rdr1_dir = steamapps / "common/Red Dead Redemption"
+            rdr1_dir.mkdir(parents=True)
+            (rdr1_dir / "PlayRDR.exe").touch()
+            (rdr1_dir / "nvngx_dlss.dll").touch()
+            (rdr1_dir / "sl.interposer.dll").touch()
+            (steamapps / "appmanifest_2668510.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"2668510"\n\t"name"\t\t"Red Dead Redemption"\n\t"installdir"\t\t"Red Dead Redemption"\n}\n',
+                encoding="utf-8",
+            )
+
+            rdr2_dir = steamapps / "common/Red Dead Redemption 2"
+            rdr2_dir.mkdir(parents=True)
+            (rdr2_dir / "RDR2.exe").touch()
+            (rdr2_dir / "nvngx_dlss.dll").touch()
+            (steamapps / "appmanifest_1174180.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"1174180"\n\t"name"\t\t"Red Dead Redemption 2"\n\t"installdir"\t\t"Red Dead Redemption 2"\n}\n',
+                encoding="utf-8",
+            )
+
+            profile_dir = home / ".config/steam-auto-profiler/profiles"
+            profile_dir.mkdir(parents=True)
+            for appid in ("2668510", "1174180"):
+                (profile_dir / f"{appid}.env").write_text(
+                    "USE_BLEEDING_EDGE=1\nUSE_OPTISCALER=1\nUSE_KEEP_OVERLAY=1\nUSE_XWAYLAND=0\nUSE_SAFEDX12=0\n",
+                    encoding="utf-8",
+                )
+
+            env = os.environ.copy()
+            for k in (
+                "VKD3D_CONFIG", "VKD3D_FEATURE_LEVEL", "VKD3D_SHADER_MODEL",
+                "PROTON_USE_WOW64", "PROTON_USE_OPTISCALER", "PROTON_VKD3D_LOWLATENCY",
+                "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "PROTON_FSR4_UPGRADE",
+                "PROTON_ADD_CONFIG", "STEAM_COMPAT_CONFIG",
+                "KEEP_OVERLAY", "USE_KEEP_OVERLAY", "NO_OVERLAY", "USE_NO_OVERLAY",
+                "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "OPTISCALER", "USE_OPTISCALER",
+                "SAFEDX12", "USE_SAFEDX12", "XWAYLAND", "USE_XWAYLAND",
+            ):
+                env.pop(k, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(home / ".local/share"),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(home / "usb-sc"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "LD_PRELOAD": "/tmp/mock_steam_overlay.so",
+                "ENABLE_VK_LAYER_VALVE_steam_overlay_1": "1",
+            })
+
+            for appid, expected_vkd3d in (("2668510", "VKD3D_CONFIG=no_upload_hvv,dxr12\n"), ("1174180", "VKD3D_CONFIG=dxr12\n")):
+                res = subprocess.run(
+                    [str(RUN), "--dry-run", appid],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("PROTON_ENABLE_WAYLAND=0", res.stdout)
+                self.assertIn("PROTON_USE_WAYLAND=0", res.stdout)
+                self.assertIn("PROTON_USE_OPTISCALER=0", res.stdout)
+                self.assertIn("PROTON_USE_WOW64=0", res.stdout)
+                self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res.stdout)
+                self.assertIn("PROTON_FSR4_UPGRADE=0", res.stdout)
+                self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res.stdout)
+                self.assertIn("LD_PRELOAD=\n", res.stdout)
+                self.assertIn(expected_vkd3d, res.stdout)
+                self.assertNotIn("ENABLE_VK_LAYER_VALVE_steam_overlay_1=", res.stdout)
+                self.assertNotIn("descriptor_heap", res.stdout)
+                self.assertNotIn("vkd3dbindlesstb", res.stdout)
+                self.assertNotIn("vkd3dlowlatency", res.stdout)
+
+            # Live prefix self-healing: purges stale OptiScaler/fakenvapi and restores missing VC++ 140 DLLs
+            compat_2668510 = steamapps / "compatdata/2668510"
+            sys32 = compat_2668510 / "pfx/drive_c/windows/system32"
+            umu_dir = sys32 / "umu"
+            umu_dir.mkdir(parents=True)
+            for fname in ("OptiScaler.dll", "dxgi.dll", "d3d12.dll", "fakenvapi.dll"):
+                (umu_dir / fname).write_text("stale", encoding="utf-8")
+            (compat_2668510 / "upscaler_files").write_text(
+                json.dumps({"opti_files": {"a": 1}, "nvsl_files": {"b": 2}, "dlss_files": {"c": 3}}),
+                encoding="utf-8",
+            )
+            mock_wine64 = steamapps / "common/Proton-Mock/files/lib/wine/x86_64-windows"
+            mock_wine64.mkdir(parents=True)
+            for dll in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+                (mock_wine64 / dll).write_bytes(b"MZ_MOCK_" + dll.encode("ascii"))
+
+            probe = home / "probe.sh"
+            probe.write_text("#!/usr/bin/env bash\nprintf 'ARGS:%s\\n' \"$*\"\n", encoding="utf-8")
+            probe.chmod(0o755)
+            run_env = {**env, "SteamAppId": "2668510", "SAP_CRASH_THRESHOLD_SEC": "0"}
+            res_exec = subprocess.run(
+                [str(RUN), str(probe)],
+                env=run_env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_exec.returncode, 0, res_exec.stderr)
+            self.assertIn("--in-process-gpu", res_exec.stdout)
+            self.assertFalse((umu_dir / "OptiScaler.dll").exists())
+            self.assertFalse((umu_dir / "dxgi.dll").exists())
+            self.assertFalse((umu_dir / "fakenvapi.dll").exists())
+            upscaler_data = json.loads((compat_2668510 / "upscaler_files").read_text(encoding="utf-8"))
+            self.assertNotIn("opti_files", upscaler_data)
+            self.assertNotIn("nvsl_files", upscaler_data)
+            self.assertIn("dlss_files", upscaler_data)
+            for dll in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+                self.assertTrue((sys32 / dll).is_file(), f"{dll} must be restored")
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -3067,6 +3190,7 @@ def setUpModule():
         "PROTON_USE_NTSYNC",
         "SDL_AUDIO_DRIVER",
         "ALSOFT_DRIVERS",
+        "WAYLANDDRV_SHORTCUT_INHIBIT",
     )
     _SAP_ORIG_XDG_ENV = {k: _os.environ.get(k) for k in _scrub_keys}
     for k in _scrub_keys:

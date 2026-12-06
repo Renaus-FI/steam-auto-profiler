@@ -23,7 +23,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|FORCE_WAYLAND_OVERLAY|DISABLE_AURORA_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE)
+            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE)
                 ;;
             *) continue ;;
         esac
@@ -36,8 +36,6 @@ load_profile_safe() {
             apply_bool_override USE_KEEP_OVERLAY "$value"
         elif [[ "$key" == "NO_OVERLAY" ]]; then
             apply_bool_override USE_NO_OVERLAY "$value"
-        elif [[ "$key" == "FORCE_WAYLAND_OVERLAY" ]]; then
-            apply_bool_override USE_FORCE_WAYLAND_OVERLAY "$value"
         fi
         printf -v "$key" '%s' "$value"
     done < "$file"
@@ -111,8 +109,6 @@ AUTO_RECOVERY_MODE="none"
 AUTO_CRASH_COUNT=0
 AUTO_STEAM_CONTROLLER_MODE="off"
 AUTO_LAUNCHER_CLIENT="steam"
-AUTO_AURORA_INSTALLED=0
-AUTO_AURORA_OVERLAY_LAYER=0
 AUTO_OVERLAY_MODE="disabled"
 AUTO_PIPEWIRE=1
 AUTO_NATIVE_LINUX=0
@@ -142,26 +138,51 @@ apply_bool_override() {
 
 DRM_SYSFS_DIR="${SAP_DRM_DIR:-/sys/class/drm}"
 USB_SYSFS_DIR="${SAP_USB_DIR:-/sys/bus/usb/devices}"
+HIDRAW_SYSFS_DIR="${SAP_HIDRAW_DIR:-}"
+if [[ -z "$HIDRAW_SYSFS_DIR" && -z "${SAP_USB_DIR:-}" ]]; then
+    HIDRAW_SYSFS_DIR="/sys/class/hidraw"
+fi
 
 detect_steam_controller_2026() {
     local dev_dir vid pid
-    [[ -d "$USB_SYSFS_DIR" ]] || return 0
-    for dev_dir in "$USB_SYSFS_DIR"/*; do
-        [[ -r "$dev_dir/idVendor" && -r "$dev_dir/idProduct" ]] || continue
-        IFS= read -r vid < "$dev_dir/idVendor" 2>/dev/null || continue
-        vid="${vid,,}"
-        vid="${vid//[[:space:]]/}"
-        [[ "$vid" == "28de" ]] || continue
-        IFS= read -r pid < "$dev_dir/idProduct" 2>/dev/null || continue
-        pid="${pid,,}"
-        pid="${pid//[[:space:]]/}"
-        case "$pid" in
-            1304|1302|1303|1305|1005|1007)
-                printf '%s:%s\n' "$vid" "$pid"
-                return 0
-                ;;
-        esac
-    done
+    if [[ -d "$USB_SYSFS_DIR" ]]; then
+        for dev_dir in "$USB_SYSFS_DIR"/*; do
+            [[ -r "$dev_dir/idVendor" && -r "$dev_dir/idProduct" ]] || continue
+            IFS= read -r vid < "$dev_dir/idVendor" 2>/dev/null || continue
+            vid="${vid,,}"
+            vid="${vid//[[:space:]]/}"
+            [[ "$vid" == "28de" ]] || continue
+            IFS= read -r pid < "$dev_dir/idProduct" 2>/dev/null || continue
+            pid="${pid,,}"
+            pid="${pid//[[:space:]]/}"
+            case "$pid" in
+                1304|1302|1303|1305|1005|1007)
+                    printf '%s:%s\n' "$vid" "$pid"
+                    return 0
+                    ;;
+            esac
+        done
+    fi
+    if [[ -n "$HIDRAW_SYSFS_DIR" && -d "$HIDRAW_SYSFS_DIR" ]]; then
+        local hdir hid_line hid_vid hid_pid
+        for hdir in "$HIDRAW_SYSFS_DIR"/hidraw*; do
+            [[ -r "$hdir/device/uevent" ]] || continue
+            hid_line="$(grep -m1 '^HID_ID=' "$hdir/device/uevent" 2>/dev/null || true)"
+            [[ -n "$hid_line" ]] || continue
+            hid_line="${hid_line#HID_ID=}"
+            IFS=':' read -r _ hid_vid hid_pid <<<"$hid_line"
+            hid_vid="${hid_vid,,}"; hid_vid="${hid_vid#0000}"
+            hid_pid="${hid_pid,,}"; hid_pid="${hid_pid#0000}"
+            if [[ "$hid_vid" == "28de" ]]; then
+                case "$hid_pid" in
+                    1304|1302|1303|1305|1005|1007)
+                        printf '%s:%s\n' "$hid_vid" "$hid_pid"
+                        return 0
+                        ;;
+                esac
+            fi
+        done
+    fi
     return 0
 }
 
@@ -327,8 +348,6 @@ find_steam_roots() {
         "$HOME/.local/share/Steam"
         "$HOME/.steam/steam"
         "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
-        "${XDG_DATA_HOME:-$HOME/.local/share}/steaminrust/Steam"
-        "${XDG_DATA_HOME:-$HOME/.local/share}/aurora/Steam"
     )
     local root
     for root in "${candidates[@]}"; do
@@ -340,7 +359,6 @@ find_steam_roots() {
 
 ENVD_KEEP_OVERLAY=""
 ENVD_NO_OVERLAY=""
-ENVD_FORCE_WAYLAND_OVERLAY=""
 ENVD_PROTON_ENABLE_WAYLAND=""
 
 load_environment_d_defaults() {
@@ -356,7 +374,7 @@ load_environment_d_defaults() {
             key="${line%%=*}"; value="${line#*=}"
             key="${key%"${key##*[![:space:]]}"}"
             case "$key" in
-                KEEP_OVERLAY|NO_OVERLAY|FORCE_WAYLAND_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|DISABLE_AURORA_OVERLAY|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|STEAMINRUST_VK_OVERLAY_LIB)
+                KEEP_OVERLAY|NO_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|VRR_MINUS_MARGIN|VRR_CAP)
                     ;;
                 *) continue ;;
             esac
@@ -374,7 +392,6 @@ load_environment_d_defaults() {
                 case "$key" in
                     KEEP_OVERLAY) ENVD_KEEP_OVERLAY="$value" ;;
                     NO_OVERLAY) ENVD_NO_OVERLAY="$value" ;;
-                    FORCE_WAYLAND_OVERLAY) ENVD_FORCE_WAYLAND_OVERLAY="$value" ;;
                     PROTON_ENABLE_WAYLAND) ENVD_PROTON_ENABLE_WAYLAND="$value" ;;
                 esac
             fi
@@ -382,89 +399,10 @@ load_environment_d_defaults() {
     done
 }
 
-detect_aurora_installed() {
-    if [[ -n "${SAP_AURORA_BIN:-}" && -x "${SAP_AURORA_BIN}" ]] ||
-       [[ -x /opt/aurora/aurora ]] ||
-       command -v aurora >/dev/null 2>&1; then
-        echo 1
-    else
-        echo 0
-    fi
-}
-
-detect_aurora_overlay_layer() {
-    local -a layer_dirs=()
-    local -A seen_dirs=()
-    local dir json_file raw_lib
-    if [[ -n "${SAP_AURORA_LAYER_DIRS+x}" ]]; then
-        IFS=':' read -r -a layer_dirs <<<"$SAP_AURORA_LAYER_DIRS"
-    else
-        local xdg_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-        layer_dirs=(
-            "$xdg_data_dir/vulkan/implicit_layer.d"
-            "$HOME/.local/share/vulkan/implicit_layer.d"
-            "/usr/share/vulkan/implicit_layer.d"
-        )
-        if [[ -n "${VK_ADD_IMPLICIT_LAYER_PATH:-}" ]]; then
-            local -a extra=()
-            IFS=':' read -r -a extra <<<"$VK_ADD_IMPLICIT_LAYER_PATH"
-            layer_dirs+=("${extra[@]}")
-        fi
-    fi
-    for dir in "${layer_dirs[@]}"; do
-        [[ -n "$dir" && -d "$dir" && -z "${seen_dirs[$dir]:-}" ]] || continue
-        seen_dirs["$dir"]=1
-        json_file="$dir/VkLayer_aurora_overlay.json"
-        [[ -f "$json_file" && -r "$json_file" ]] || continue
-        raw_lib="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$json_file" </dev/null | head -n1)"
-        if [[ -n "$raw_lib" ]]; then
-            if [[ "$raw_lib" == /* && -f "$raw_lib" ]]; then
-                echo 1; return
-            elif [[ -f "$dir/$raw_lib" ]]; then
-                echo 1; return
-            fi
-        fi
-    done
-    echo 0
-}
-
 detect_launcher_client() {
     if [[ -n "${SAP_LAUNCHER_CLIENT:-}" ]]; then
         printf '%s\n' "${SAP_LAUNCHER_CLIENT,,}"
         return 0
-    fi
-    if [[ "${AURORA_VK_OVERLAY:-0}" == "1" ||
-          -n "${AURORA_OVERLAY_PORT:-}" ||
-          -n "${AURORA_OVERLAY_TOKEN:-}" ||
-          -n "${STEAMINRUST_IPC:-}" ||
-          -n "${AURORA_HTML_SHIM:-}" ]]; then
-        echo aurora; return 0
-    fi
-    case "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}" in
-        */steaminrust/*|*/aurora/*) echo aurora; return 0 ;;
-    esac
-    case "${LD_PRELOAD:-}" in
-        *libaurora_*) echo aurora; return 0 ;;
-    esac
-    if [[ -r /proc/$$/stat ]]; then
-        local cur_pid="$$" hop=0 stat_line="" rest="" ppid_val="" comm=""
-        for ((hop = 0; hop < 6; hop++)); do
-            [[ -r "/proc/${cur_pid}/stat" ]] || break
-            stat_line="$(<"/proc/${cur_pid}/stat")"
-            rest="${stat_line#*) }"
-            [[ -n "$rest" && "$rest" != "$stat_line" ]] || break
-            ppid_val="${rest#* }"
-            ppid_val="${ppid_val%% *}"
-            [[ "$ppid_val" =~ ^[0-9]+$ && "$ppid_val" -gt 1 ]] || break
-            if [[ -r "/proc/${ppid_val}/comm" ]]; then
-                comm="$(<"/proc/${ppid_val}/comm")"
-                comm="${comm%$'\n'}"
-                case "${comm,,}" in
-                    aurora|steamhost) echo aurora; return 0 ;;
-                esac
-            fi
-            cur_pid="$ppid_val"
-        done
     fi
     if [[ "${GAMEID:-}" == umu-* || -n "${UMU_ID:-}" ]]; then
         echo umu; return 0
@@ -494,17 +432,6 @@ if [[ -n "$APPID" ]]; then
             )
         fi
     done < <(find_steam_roots)
-    for aurora_libs_file in \
-        "${XDG_CONFIG_HOME:-$HOME/.config}/steaminrust/libraries.txt" \
-        "${XDG_CONFIG_HOME:-$HOME/.config}/aurora/libraries.txt"; do
-        [[ -f "$aurora_libs_file" ]] || continue
-        while IFS= read -r library_path || [[ -n "$library_path" ]]; do
-            library_path="${library_path%$'\r'}"
-            [[ -n "$library_path" && -d "$library_path/steamapps" && -z "${seen_roots[$library_path]:-}" ]] || continue
-            seen_roots["$library_path"]=1
-            libs+=("$library_path")
-        done < "$aurora_libs_file"
-    done
 
     for lib in "${libs[@]}"; do
         acf="$lib/steamapps/appmanifest_${APPID}.acf"
@@ -1134,10 +1061,6 @@ ORIG_NO_OVERLAY_SET=0; ORIG_NO_OVERLAY=""
 if [[ -n "${NO_OVERLAY+x}" ]]; then ORIG_NO_OVERLAY_SET=1; ORIG_NO_OVERLAY="$NO_OVERLAY"; fi
 ORIG_USE_NO_OVERLAY_SET=0; ORIG_USE_NO_OVERLAY=""
 if [[ -n "${USE_NO_OVERLAY+x}" ]]; then ORIG_USE_NO_OVERLAY_SET=1; ORIG_USE_NO_OVERLAY="$USE_NO_OVERLAY"; fi
-ORIG_FORCE_WAYLAND_OVERLAY_SET=0; ORIG_FORCE_WAYLAND_OVERLAY=""
-if [[ -n "${FORCE_WAYLAND_OVERLAY+x}" ]]; then ORIG_FORCE_WAYLAND_OVERLAY_SET=1; ORIG_FORCE_WAYLAND_OVERLAY="$FORCE_WAYLAND_OVERLAY"; fi
-ORIG_DISABLE_AURORA_OVERLAY_SET=0; ORIG_DISABLE_AURORA_OVERLAY=""
-if [[ -n "${DISABLE_AURORA_OVERLAY+x}" ]]; then ORIG_DISABLE_AURORA_OVERLAY_SET=1; ORIG_DISABLE_AURORA_OVERLAY="$DISABLE_AURORA_OVERLAY"; fi
 ORIG_PROTON_ENABLE_WAYLAND_SET=0; ORIG_PROTON_ENABLE_WAYLAND=""
 if [[ -n "${PROTON_ENABLE_WAYLAND+x}" ]]; then ORIG_PROTON_ENABLE_WAYLAND_SET=1; ORIG_PROTON_ENABLE_WAYLAND="$PROTON_ENABLE_WAYLAND"; fi
 ORIG_PROTON_USE_PIPEWIRE_SET=0; ORIG_PROTON_USE_PIPEWIRE=""
@@ -1158,10 +1081,8 @@ USE_CONSERVATIVE=0
 USE_SAFE_BASELINE=0
 USE_KEEP_OVERLAY=0
 USE_NO_OVERLAY=0
-USE_FORCE_WAYLAND_OVERLAY=0
 [[ "$ENVD_KEEP_OVERLAY" == "1" ]] && USE_KEEP_OVERLAY=1
 [[ "$ENVD_NO_OVERLAY" == "1" ]] && USE_NO_OVERLAY=1
-[[ "$ENVD_FORCE_WAYLAND_OVERLAY" == "1" ]] && USE_FORCE_WAYLAND_OVERLAY=1
 
 PROFILE_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/profiles/$APPID.env"
 if [[ -n "$APPID" && -f "$PROFILE_FILE" ]]; then
@@ -1241,46 +1162,19 @@ if [[ "$ORIG_USE_KEEP_OVERLAY_SET" -eq 1 ]]; then apply_bool_override USE_KEEP_O
 if [[ "$ORIG_KEEP_OVERLAY_SET" -eq 1 ]]; then apply_bool_override USE_KEEP_OVERLAY "$ORIG_KEEP_OVERLAY"; fi
 if [[ "$ORIG_USE_NO_OVERLAY_SET" -eq 1 ]]; then apply_bool_override USE_NO_OVERLAY "$ORIG_USE_NO_OVERLAY"; fi
 if [[ "$ORIG_NO_OVERLAY_SET" -eq 1 ]]; then apply_bool_override USE_NO_OVERLAY "$ORIG_NO_OVERLAY"; fi
-if [[ "$ORIG_FORCE_WAYLAND_OVERLAY_SET" -eq 1 ]]; then apply_bool_override USE_FORCE_WAYLAND_OVERLAY "$ORIG_FORCE_WAYLAND_OVERLAY"; fi
-if [[ "$ORIG_DISABLE_AURORA_OVERLAY_SET" -eq 1 ]]; then DISABLE_AURORA_OVERLAY="$ORIG_DISABLE_AURORA_OVERLAY"; fi
 if [[ "$ORIG_PROTON_ENABLE_WAYLAND_SET" -eq 1 && "$ORIG_PROTON_ENABLE_WAYLAND" == "0" ]]; then USE_XWAYLAND=1; fi
 if [[ "$ORIG_PROTON_USE_PIPEWIRE_SET" -eq 1 ]]; then PROTON_USE_PIPEWIRE="$ORIG_PROTON_USE_PIPEWIRE"; fi
 
 AUTO_LAUNCHER_CLIENT="$(detect_launcher_client)"
-AUTO_AURORA_INSTALLED="$(detect_aurora_installed)"
-AUTO_AURORA_OVERLAY_LAYER="$(detect_aurora_overlay_layer)"
 if [[ "${PROTON_USE_PIPEWIRE:-1}" == "0" ]]; then
     AUTO_PIPEWIRE=0
 else
     AUTO_PIPEWIRE=1
 fi
-_detect_gamescope=0
-if [[ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" || "${XDG_CURRENT_DESKTOP:-}" == "gamescope" ]]; then
-    _detect_gamescope=1
-fi
 if [[ "${USE_NO_OVERLAY:-0}" -eq 1 ]]; then
     AUTO_OVERLAY_MODE="disabled"
-elif [[ "$AUTO_LAUNCHER_CLIENT" == "aurora" && "${DISABLE_AURORA_OVERLAY:-0}" != "1" ]]; then
-    if [[ "${USE_XWAYLAND:-0}" -eq 1 || "${AUTO_XWAYLAND:-0}" -eq 1 || "$_detect_gamescope" -eq 1 ]]; then
-        AUTO_OVERLAY_MODE="aurora-native-xwayland"
-    else
-        AUTO_OVERLAY_MODE="aurora-native-wayland"
-    fi
 elif [[ "${USE_KEEP_OVERLAY:-0}" -eq 1 ]]; then
-    if [[ "$AUTO_LAUNCHER_CLIENT" == "steam" && "$_detect_gamescope" -eq 0 && "${USE_FORCE_WAYLAND_OVERLAY:-0}" -ne 1 ]]; then
-        case "${USE_STEAM_CONTROLLER:-auto}" in
-            wayland-hdr|wayland_hdr|waylandhdr|WAYLAND-HDR)
-                AUTO_OVERLAY_MODE="steam-wayland-forced"
-                ;;
-            *)
-                AUTO_OVERLAY_MODE="steam-xwayland-bridge"
-                ;;
-        esac
-    elif [[ "${USE_FORCE_WAYLAND_OVERLAY:-0}" -eq 1 ]]; then
-        AUTO_OVERLAY_MODE="steam-wayland-forced"
-    else
-        AUTO_OVERLAY_MODE="steam-overlay"
-    fi
+    AUTO_OVERLAY_MODE="steam-overlay"
 else
     AUTO_OVERLAY_MODE="disabled"
 fi
@@ -1445,18 +1339,7 @@ COMPAT_TOKENS=()
 if [[ "$USE_SAFE_BASELINE" -eq 1 ]]; then
     AUTO_PROTON_ADD_CONFIG=""
 else
-if [[ "$AUTO_OVERLAY_MODE" == "steam-xwayland-bridge" ]]; then
-    USE_XWAYLAND=1
-    if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
-        case "${USE_STEAM_CONTROLLER:-auto}" in
-            auto|AUTO|"")
-                AUTO_STEAM_CONTROLLER_MODE="xwayland"
-                SC_FORCE_XWAYLAND=1
-                ;;
-        esac
-    fi
-fi
-if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$APPID" != "594650" && "$AUTO_OVERLAY_MODE" != "steam-xwayland-bridge" ]]; then
+if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$APPID" != "594650" && "$APPID" != "1172620" ]]; then
     USE_XWAYLAND=0
     SC_FORCE_XWAYLAND=0
 fi
@@ -1531,7 +1414,7 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         "$DEFAULT_AUTO_HDR_SWITCH" "$AUTO_HDR_SWITCH" \
         "$AUTO_HAS_NATIVE_FG" "$AUTO_IS_TOOL_OR_2D" "$AUTO_AFMF_INSTALLED" "$AUTO_AFMF" "$DEFAULT_AFMF" \
         "$AUTO_ENGINE_UE" "$AUTO_RECOVERY_STAGE" "$AUTO_RECOVERY_MODE" "$AUTO_CRASH_COUNT" \
-        "$AUTO_LAUNCHER_CLIENT" "$AUTO_AURORA_INSTALLED" "$AUTO_AURORA_OVERLAY_LAYER" "$AUTO_OVERLAY_MODE" "$AUTO_PIPEWIRE" <<'PY'
+        "$AUTO_LAUNCHER_CLIENT" "$AUTO_OVERLAY_MODE" "$AUTO_PIPEWIRE" <<'PY'
 import json
 import sys
 
@@ -1545,16 +1428,14 @@ import sys
     def_tq, def_na, def_rl, def_vd, def_be, def_opti, def_hdr, auto_hdr,
     has_native_fg, is_tool_or_2d, afmf_installed, afmf, def_afmf,
     engine_ue, recovery_stage, recovery_mode, crash_count,
-    launcher_client, aurora_installed, aurora_overlay_layer, overlay_mode, pipewire_audio,
-) = sys.argv[1:55]
+    launcher_client, overlay_mode, pipewire_audio,
+) = sys.argv[1:53]
 
 print(json.dumps({
     "app_id": appid or None,
     "game": game_name,
     "source": source,
     "launcher_client": launcher_client,
-    "aurora_installed": aurora_installed == "1",
-    "aurora_overlay_layer": aurora_overlay_layer == "1",
     "overlay_mode": overlay_mode,
     "pipewire_audio": pipewire_audio == "1",
     "install_dir": game_dir or None,
@@ -1625,7 +1506,6 @@ AppID        : ${APPID:-N/A}
 Game         : $GAME_NAME
 Source       : $AUTO_SOURCE
 Launcher     : $AUTO_LAUNCHER_CLIENT
-Aurora Layer : $([[ "$AUTO_AURORA_OVERLAY_LAYER" -eq 1 ]] && echo "Installed (VK_LAYER_AURORA_overlay)" || echo "Not installed")
 Overlay Mode : $AUTO_OVERLAY_MODE
 Audio Stack  : $([[ "$AUTO_PIPEWIRE" -eq 1 ]] && echo "Native PipeWire (PROTON_USE_PIPEWIRE=1)" || echo "Override disabled")
 Install Dir  : ${GAME_DIR:-Not found locally}
@@ -1663,8 +1543,6 @@ EOF
 else
     printf 'AUTO_CLASS=%q\n' "$AUTO_CLASS"
     printf 'AUTO_LAUNCHER_CLIENT=%q\n' "$AUTO_LAUNCHER_CLIENT"
-    printf 'AUTO_AURORA_INSTALLED=%q\n' "$AUTO_AURORA_INSTALLED"
-    printf 'AUTO_AURORA_OVERLAY_LAYER=%q\n' "$AUTO_AURORA_OVERLAY_LAYER"
     printf 'AUTO_OVERLAY_MODE=%q\n' "$AUTO_OVERLAY_MODE"
     printf 'AUTO_PIPEWIRE=%q\n' "$AUTO_PIPEWIRE"
     printf 'AUTO_PRESET=%q\n' "$AUTO_PRESET"

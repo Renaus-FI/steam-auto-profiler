@@ -48,6 +48,7 @@ fi
 PROFILE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/profiles"
 
 PROFILE_AUTO_HDR_SWITCH_SET=0
+PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0
 load_profile_safe() {
     local file="$1" line key value
     while IFS= read -r line || [ -n "$line" ]; do
@@ -58,7 +59,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|FORCE_WAYLAND_OVERLAY|DISABLE_AURORA_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE)
+            USE_*|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE)
                 ;;
             *) continue ;;
         esac
@@ -73,12 +74,12 @@ load_profile_safe() {
         [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
         if [[ "$key" == "AUTO_HDR_SWITCH" ]]; then
             PROFILE_AUTO_HDR_SWITCH_SET=1
+        elif [[ "$key" == "WAYLANDDRV_SHORTCUT_INHIBIT" ]]; then
+            PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET=1
         elif [[ "$key" == "KEEP_OVERLAY" ]]; then
             apply_bool_override USE_KEEP_OVERLAY "$value"
         elif [[ "$key" == "NO_OVERLAY" ]]; then
             apply_bool_override USE_NO_OVERLAY "$value"
-        elif [[ "$key" == "FORCE_WAYLAND_OVERLAY" ]]; then
-            apply_bool_override USE_FORCE_WAYLAND_OVERLAY "$value"
         fi
         printf -v "$key" '%s' "$value"
     done < "$file"
@@ -86,7 +87,6 @@ load_profile_safe() {
 
 ENVD_KEEP_OVERLAY=""
 ENVD_NO_OVERLAY=""
-ENVD_FORCE_WAYLAND_OVERLAY=""
 ENVD_PROTON_ENABLE_WAYLAND=""
 
 load_environment_d_defaults() {
@@ -102,7 +102,7 @@ load_environment_d_defaults() {
             key="${line%%=*}"; value="${line#*=}"
             key="${key%"${key##*[![:space:]]}"}"
             case "$key" in
-                KEEP_OVERLAY|NO_OVERLAY|FORCE_WAYLAND_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|DISABLE_AURORA_OVERLAY|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|STEAMINRUST_VK_OVERLAY_LIB)
+                KEEP_OVERLAY|NO_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|VRR_MINUS_MARGIN|VRR_CAP)
                     ;;
                 *) continue ;;
             esac
@@ -121,7 +121,6 @@ load_environment_d_defaults() {
                 case "$key" in
                     KEEP_OVERLAY) ENVD_KEEP_OVERLAY="$value" ;;
                     NO_OVERLAY) ENVD_NO_OVERLAY="$value" ;;
-                    FORCE_WAYLAND_OVERLAY) ENVD_FORCE_WAYLAND_OVERLAY="$value" ;;
                     PROTON_ENABLE_WAYLAND) ENVD_PROTON_ENABLE_WAYLAND="$value" ;;
                 esac
             fi
@@ -129,107 +128,10 @@ load_environment_d_defaults() {
     done
 }
 
-detect_aurora_bin() {
-    if [[ -n "${SAP_AURORA_BIN:-}" && -x "${SAP_AURORA_BIN}" ]]; then
-        printf '%s\n' "${SAP_AURORA_BIN}"
-        return 0
-    fi
-    if [[ -x /opt/aurora/aurora ]]; then
-        printf '%s\n' "/opt/aurora/aurora"
-        return 0
-    fi
-    if command -v aurora >/dev/null 2>&1; then
-        command -v aurora
-        return 0
-    fi
-    return 1
-}
-
-detect_aurora_overlay_layer() {
-    local -a layer_dirs=()
-    local -A seen_dirs=()
-    local dir json_file raw_lib resolved_lib=""
-    if [[ -n "${SAP_AURORA_LAYER_DIRS+x}" ]]; then
-        IFS=':' read -r -a layer_dirs <<<"$SAP_AURORA_LAYER_DIRS"
-    else
-        local xdg_data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
-        layer_dirs=(
-            "$xdg_data_dir/vulkan/implicit_layer.d"
-            "$HOME/.local/share/vulkan/implicit_layer.d"
-            "/usr/share/vulkan/implicit_layer.d"
-        )
-        if [[ -n "${VK_ADD_IMPLICIT_LAYER_PATH:-}" ]]; then
-            local -a extra=()
-            IFS=':' read -r -a extra <<<"$VK_ADD_IMPLICIT_LAYER_PATH"
-            layer_dirs+=("${extra[@]}")
-        fi
-    fi
-    for dir in "${layer_dirs[@]}"; do
-        [[ -n "$dir" && -d "$dir" && -z "${seen_dirs[$dir]:-}" ]] || continue
-        seen_dirs["$dir"]=1
-        json_file="$dir/VkLayer_aurora_overlay.json"
-        [[ -f "$json_file" && -r "$json_file" ]] || continue
-        raw_lib="$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$json_file" | head -n1)"
-        if [[ -n "$raw_lib" ]]; then
-            if [[ "$raw_lib" == /* ]]; then
-                [[ -f "$raw_lib" ]] && resolved_lib="$raw_lib"
-            elif [[ -f "$dir/$raw_lib" ]]; then
-                resolved_lib="$dir/$raw_lib"
-            fi
-        fi
-        printf '%s\t%s\n' "$json_file" "$resolved_lib"
-        return 0
-    done
-    return 1
-}
-
 detect_launcher_client() {
     if [[ -n "${SAP_LAUNCHER_CLIENT:-}" ]]; then
         printf '%s\n' "${SAP_LAUNCHER_CLIENT,,}"
         return 0
-    fi
-    if [[ "${AURORA_VK_OVERLAY:-0}" == "1" ||
-          -n "${AURORA_OVERLAY_PORT:-}" ||
-          -n "${AURORA_OVERLAY_TOKEN:-}" ||
-          -n "${STEAMINRUST_IPC:-}" ||
-          -n "${AURORA_HTML_SHIM:-}" ]]; then
-        echo aurora
-        return 0
-    fi
-    case "${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}" in
-        */steaminrust/*|*/aurora/*)
-            echo aurora
-            return 0
-            ;;
-    esac
-    case "${ORIG_LD_PRELOAD:-}" in
-        *libaurora_*)
-            echo aurora
-            return 0
-            ;;
-    esac
-    if [[ -r /proc/$$/stat ]]; then
-        local cur_pid="$$" hop=0 stat_line="" rest="" ppid_val="" comm=""
-        for ((hop = 0; hop < 6; hop++)); do
-            [[ -r "/proc/${cur_pid}/stat" ]] || break
-            stat_line="$(<"/proc/${cur_pid}/stat")"
-            rest="${stat_line#*) }"
-            [[ -n "$rest" && "$rest" != "$stat_line" ]] || break
-            ppid_val="${rest#* }"
-            ppid_val="${ppid_val%% *}"
-            [[ "$ppid_val" =~ ^[0-9]+$ && "$ppid_val" -gt 1 ]] || break
-            if [[ -r "/proc/${ppid_val}/comm" ]]; then
-                comm="$(<"/proc/${ppid_val}/comm")"
-                comm="${comm%$'\n'}"
-                case "${comm,,}" in
-                    aurora|steamhost)
-                        echo aurora
-                        return 0
-                        ;;
-                esac
-            fi
-            cur_pid="$ppid_val"
-        done
     fi
     if [[ "${GAMEID:-}" == umu-* || -n "${UMU_ID:-}" ]]; then
         echo umu
@@ -283,12 +185,8 @@ Environment overrides:
   SDL=1             Prefer native SDL/Steam Input emulation
   CEF=1             Add --in-process-gpu for CEF launchers
   VULKAN=1          Append -vulkan to the launch command
-  KEEP_OVERLAY=1    Preserve Steam Overlay (auto-enables XWayland Bridge on Steam)
-  NO_OVERLAY=1      Force-disable both Aurora and Steam overlays
-  FORCE_WAYLAND_OVERLAY=1
-                    Keep native Wayland even when KEEP_OVERLAY=1 on Steam
-  DISABLE_AURORA_OVERLAY=1
-                    Disable Aurora VK_LAYER_AURORA_overlay injection
+  KEEP_OVERLAY=1    Preserve Steam Overlay (LD_PRELOAD) without forcing XWayland
+  NO_OVERLAY=1      Force-disable Steam Overlay (LD_PRELOAD="" + DISABLE_VK_LAYER_VALVE_steam_overlay_1=1)
   PROTON_USE_PIPEWIRE=0|1
                     Route Proton/SDL/OpenAL audio natively through PipeWire (default: 1)
   NO_NTSYNC=1       Disable NTSync for legacy titles
@@ -311,6 +209,10 @@ EOF
 }
 
 USB_SYSFS_DIR="${SAP_USB_DIR:-/sys/bus/usb/devices}"
+HIDRAW_SYSFS_DIR="${SAP_HIDRAW_DIR:-}"
+if [[ -z "$HIDRAW_SYSFS_DIR" && -z "${SAP_USB_DIR:-}" ]]; then
+    HIDRAW_SYSFS_DIR="/sys/class/hidraw"
+fi
 UDEV_RULES_DIR="${SAP_UDEV_RULES_DIR:-/etc/udev/rules.d}"
 PACMAN_HOOKS_DIR="${SAP_PACMAN_HOOKS_DIR:-/etc/pacman.d/hooks}"
 
@@ -388,10 +290,33 @@ detect_steam_controller_2026_path() {
 detect_steam_controller_2026() {
     local dev_dir vid pid
     dev_dir="$(detect_steam_controller_2026_path)"
-    [[ -n "$dev_dir" ]] || return 0
-    vid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idVendor" 2>/dev/null | tr -d '[:space:]')"
-    pid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idProduct" 2>/dev/null | tr -d '[:space:]')"
-    printf '%s:%s\n' "$vid" "$pid"
+    if [[ -n "$dev_dir" ]]; then
+        vid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idVendor" 2>/dev/null | tr -d '[:space:]')"
+        pid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idProduct" 2>/dev/null | tr -d '[:space:]')"
+        printf '%s:%s\n' "$vid" "$pid"
+        return 0
+    fi
+    if [[ -n "$HIDRAW_SYSFS_DIR" && -d "$HIDRAW_SYSFS_DIR" ]]; then
+        local hdir hid_line hid_vid hid_pid
+        for hdir in "$HIDRAW_SYSFS_DIR"/hidraw*; do
+            [[ -r "$hdir/device/uevent" ]] || continue
+            hid_line="$(grep -m1 '^HID_ID=' "$hdir/device/uevent" 2>/dev/null || true)"
+            [[ -n "$hid_line" ]] || continue
+            hid_line="${hid_line#HID_ID=}"
+            IFS=':' read -r _ hid_vid hid_pid <<<"$hid_line"
+            hid_vid="${hid_vid,,}"; hid_vid="${hid_vid#0000}"
+            hid_pid="${hid_pid,,}"; hid_pid="${hid_pid#0000}"
+            if [[ "$hid_vid" == "28de" ]]; then
+                case "$hid_pid" in
+                    1304|1302|1303|1305|1005|1007)
+                        printf '%s:%s\n' "$hid_vid" "$hid_pid"
+                        return 0
+                        ;;
+                esac
+            fi
+        done
+    fi
+    return 0
 }
 
 run_doctor() {
@@ -483,7 +408,10 @@ run_doctor() {
     local env_conf="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d"
     if [[ -d "$env_conf" ]]; then
         local cache_lines=""
-        cache_lines="$(grep -hE 'MESA_SHADER_CACHE_MAX_SIZE|__GL_SHADER_DISK_CACHE_(SIZE|SKIP_CLEANUP)' "$env_conf"/*.conf 2>/dev/null || true)"
+        cache_lines="$(grep -hE '^[[:space:]]*(MESA_SHADER_CACHE_MAX_SIZE|MESA_DISK_CACHE_SINGLE_FILE|__GL_SHADER_DISK_CACHE_(SIZE|SKIP_CLEANUP))=' "$env_conf"/*.conf 2>/dev/null || true)"
+        if [[ -z "$cache_lines" && -r /etc/environment ]]; then
+            cache_lines="$(grep -hE '^[[:space:]]*(MESA_SHADER_CACHE_MAX_SIZE|__GL_SHADER_DISK_CACHE_(SIZE|SKIP_CLEANUP))=' /etc/environment 2>/dev/null || true)"
+        fi
         if [[ -n "$cache_lines" ]]; then
             echo "[OK] Shader cache environment settings:"
             printf '%s\n' "$cache_lines" | sed 's/^/  /'
@@ -579,9 +507,10 @@ run_doctor() {
         [[ -d "$proton_dir" ]] || continue
         for tool in "$proton_dir"/*; do
             [[ -d "$tool" ]] || continue
-            local tool_name
+            local tool_name tool_lower
             tool_name="$(basename "$tool")"
-            case "$tool_name" in
+            tool_lower="${tool_name,,}"
+            case "$tool_lower" in
                 *proton-cachyos-slr*)
                     found_slr=1
                     slr_name="$tool_name"
@@ -592,7 +521,7 @@ run_doctor() {
                     native_name="$tool_name"
                     found_proton=1
                     ;;
-                *Proton-EM*|*Proton-GE*|*Experimental*)
+                *proton-em*|*proton-ge*|*experimental*)
                     echo "[INFO] Proton compatibility tool: $tool_name"
                     found_proton=1
                     ;;
@@ -712,6 +641,13 @@ PY
         else
             echo "[INFO] Vulkan RADV extensions (VK_AMD_anti_lag, VK_EXT_descriptor_heap, VK_KHR_maintenance12) not reported by vulkaninfo"
         fi
+        local -a vk_vid=()
+        for vk_ext in VK_KHR_video_decode_queue VK_KHR_video_encode_queue; do
+            grep -Fq "$vk_ext" <<<"$vk_out" && vk_vid+=("$vk_ext")
+        done
+        if (( ${#vk_vid[@]} > 0 )); then
+            echo "[OK] Vulkan RADV VCN video: ${vk_vid[*]}"
+        fi
     else
         echo "[INFO] vulkaninfo not found; skipping Vulkan RADV extension check"
     fi
@@ -760,8 +696,9 @@ PY
         fi
     fi
 
-    local sc_dev_path=""
+    local sc_dev_path="" sc_detected_id=""
     sc_dev_path="$(detect_steam_controller_2026_path)"
+    sc_detected_id="$(detect_steam_controller_2026)"
     local sc_rule="$UDEV_RULES_DIR/61-steam-controller-2026.rules"
     local sc_mm_ignored=0
     if [[ -n "$sc_dev_path" ]]; then
@@ -777,6 +714,8 @@ PY
                 echo "[WARN] Steam Controller 2026 USB power/control=$sc_pwr (may add wireless wake-up latency); run './install.sh --with-steam-controller'"
             fi
         fi
+    elif [[ -n "$sc_detected_id" ]]; then
+        echo "[INFO] Steam Controller 2026 BLE/HIDRAW detected: ${sc_detected_id} (auto routing: wayland-hdr on Wayland / xwayland on X11)"
     fi
     if [[ -r "$sc_rule" ]]; then
         if grep -q 'ID_MM_DEVICE_IGNORE' "$sc_rule"; then
@@ -784,12 +723,13 @@ PY
         fi
         if grep -q 'ID_MM_DEVICE_IGNORE' "$sc_rule" &&
            grep -q 'SUBSYSTEM=="tty"' "$sc_rule" &&
-           grep -q 'power/control' "$sc_rule"; then
+           grep -q 'power/control' "$sc_rule" &&
+           ! grep -q 'ACTION=="add|change"' "$sc_rule"; then
             echo "[OK] Steam Controller 2026 udev rules installed: $sc_rule"
         else
-            echo "[WARN] Steam Controller 2026 udev rules at $sc_rule are incomplete; re-run './install.sh --with-steam-controller'"
+            echo "[WARN] Steam Controller 2026 udev rules at $sc_rule are incomplete or stale; re-run './install.sh --with-steam-controller'"
         fi
-    elif [[ -n "$sc_dev_path" ]]; then
+    elif [[ -n "$sc_dev_path" || -n "$sc_detected_id" ]]; then
         echo "[WARN] Steam Controller 2026 udev rules ($sc_rule) not installed; run './install.sh --with-steam-controller' for zero-latency and firmware-ready permissions"
     else
         echo "[INFO] Steam Controller 2026 udev rules ($sc_rule) not installed (optional: './install.sh --with-steam-controller')"
@@ -890,36 +830,22 @@ PY
     fi
     echo "[INFO] Session routing: ${session_backend} | PROTON_ENABLE_WAYLAND=${PROTON_ENABLE_WAYLAND:-1} | PROTON_USE_PIPEWIRE=${PROTON_USE_PIPEWIRE:-1} | SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-pipewire} | ALSOFT_DRIVERS=${ALSOFT_DRIVERS:-pipewire} | PipeWire=${pw_status}"
 
-    local aurora_bin="" aurora_info="" aurora_json="" aurora_lib=""
-    if aurora_bin="$(detect_aurora_bin 2>/dev/null)"; then
-        if aurora_info="$(detect_aurora_overlay_layer 2>/dev/null)"; then
-            IFS=$'\t' read -r aurora_json aurora_lib <<<"$aurora_info"
-            if [[ -n "$aurora_lib" && -f "$aurora_lib" ]]; then
-                local wayland_cap="x11-only"
-                if grep -qa "wl_display_create_queue" "$aurora_lib" 2>/dev/null; then
-                    wayland_cap="native-wayland+x11"
-                fi
-                echo "[OK] Aurora client detected ($aurora_bin) + VK_LAYER_AURORA_overlay ($wayland_cap): $aurora_json -> $aurora_lib"
-            else
-                echo "[WARN] Aurora client detected ($aurora_bin) + manifest $aurora_json, but overlay library is missing"
-            fi
-        else
-            echo "[INFO] Aurora client detected ($aurora_bin); VkLayer_aurora_overlay.json not yet written (created on first Aurora game launch)"
+    if command -v xdg-mime >/dev/null 2>&1; then
+        local steam_handler=""
+        steam_handler="$(xdg-mime query default x-scheme-handler/steam 2>/dev/null || true)"
+        if [[ "$steam_handler" == "steam.desktop" ]]; then
+            echo "[OK] Official Steam launcher handler: $steam_handler"
+        elif [[ -n "$steam_handler" ]]; then
+            echo "[WARN] x-scheme-handler/steam points to '$steam_handler' instead of steam.desktop"
         fi
-    else
-        echo "[INFO] Aurora client not installed (optional unofficial Steam client)"
     fi
 
     if [[ "${NO_OVERLAY:-0}" == "1" ]]; then
         echo "[INFO] Overlay routing: Disabled (NO_OVERLAY=1)"
     elif [[ "${KEEP_OVERLAY:-0}" == "1" ]]; then
-        if [[ "${FORCE_WAYLAND_OVERLAY:-0}" == "1" ]]; then
-            echo "[OK] Overlay routing: Dual-Mode active (Aurora Native Wayland Overlay / Official Steam Forced-Wayland Overlay)"
-        else
-            echo "[OK] Overlay routing: Dual-Mode active (Aurora Native Wayland Overlay / Official Steam XWayland Overlay Bridge)"
-        fi
+        echo "[OK] Overlay routing: Official Steam Overlay preserved on native Wayland (KEEP_OVERLAY=1)"
     else
-        echo "[INFO] Overlay routing: Aurora Native Wayland Overlay enabled; Official Steam overlay stripped (set KEEP_OVERLAY=1 in gaming.conf to enable Official Steam XWayland Overlay Bridge)"
+        echo "[INFO] Overlay routing: Clean LD_PRELOAD (Steam Overlay stripped; set KEEP_OVERLAY=1 per-game if needed)"
     fi
 }
 
@@ -962,10 +888,16 @@ case "${1:-}" in
             echo "Error: Steam is not running." >&2
             exit 1
         fi
-        send_steam_force_input_appid "$2"
         if [[ "$2" == "0" ]]; then
-            echo "Reset Steam Input layout to desktop (steam://forceinputappid/0)."
+            send_steam_force_input_appid 413080
+            _reset_delay="${SAP_FORCE_INPUT_RESET_DELAY:-0.2}"
+            if [[ "$_reset_delay" != "0" ]]; then
+                sleep "$_reset_delay" 2>/dev/null || true
+            fi
+            send_steam_force_input_appid 0
+            echo "Reset Steam Input layout to desktop (steam://forceinputappid/413080 -> 0)."
         else
+            send_steam_force_input_appid "$2"
             echo "Applied Steam Input layout for AppID $2 (steam://forceinputappid/$2)."
         fi
         exit 0
@@ -1000,9 +932,7 @@ case "${1:-}" in
         declare -A list_seen_libs=()
         for steam_root in \
             "$HOME/.local/share/Steam" "$HOME/.steam/steam" \
-            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam" \
-            "${XDG_DATA_HOME:-$HOME/.local/share}/steaminrust/Steam" \
-            "${XDG_DATA_HOME:-$HOME/.local/share}/aurora/Steam"; do
+            "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
             [[ -d "$steam_root/steamapps" && -z "${list_seen_libs[$steam_root]:-}" ]] || continue
             list_seen_libs["$steam_root"]=1
             list_steam_libs+=("$steam_root")
@@ -1016,17 +946,6 @@ case "${1:-}" in
                         | sed -E 's/"path"[[:space:]]+"([^"]+)"/\1/' || true
                 )
             fi
-        done
-        for aurora_libs_file in \
-            "${XDG_CONFIG_HOME:-$HOME/.config}/steaminrust/libraries.txt" \
-            "${XDG_CONFIG_HOME:-$HOME/.config}/aurora/libraries.txt"; do
-            [[ -f "$aurora_libs_file" ]] || continue
-            while IFS= read -r extra_lib || [[ -n "$extra_lib" ]]; do
-                extra_lib="${extra_lib%$'\r'}"
-                [[ -d "$extra_lib/steamapps" && -z "${list_seen_libs[$extra_lib]:-}" ]] || continue
-                list_seen_libs["$extra_lib"]=1
-                list_steam_libs+=("$extra_lib")
-            done < "$aurora_libs_file"
         done
         for profile in "$PROFILE_DIR"/*.env; do
             [[ -f "$profile" ]] || continue
@@ -1311,16 +1230,24 @@ ORIG_KEEP_OVERLAY_SET=0; ORIG_KEEP_OVERLAY=""
 if [[ -n "${KEEP_OVERLAY+x}" ]]; then ORIG_KEEP_OVERLAY_SET=1; ORIG_KEEP_OVERLAY="$KEEP_OVERLAY"; fi
 ORIG_NO_OVERLAY_SET=0; ORIG_NO_OVERLAY=""
 if [[ -n "${NO_OVERLAY+x}" ]]; then ORIG_NO_OVERLAY_SET=1; ORIG_NO_OVERLAY="$NO_OVERLAY"; fi
-ORIG_FORCE_WAYLAND_OVERLAY_SET=0; ORIG_FORCE_WAYLAND_OVERLAY=""
-if [[ -n "${FORCE_WAYLAND_OVERLAY+x}" ]]; then ORIG_FORCE_WAYLAND_OVERLAY_SET=1; ORIG_FORCE_WAYLAND_OVERLAY="$FORCE_WAYLAND_OVERLAY"; fi
-ORIG_DISABLE_AURORA_OVERLAY_SET=0; ORIG_DISABLE_AURORA_OVERLAY=""
-if [[ -n "${DISABLE_AURORA_OVERLAY+x}" ]]; then ORIG_DISABLE_AURORA_OVERLAY_SET=1; ORIG_DISABLE_AURORA_OVERLAY="$DISABLE_AURORA_OVERLAY"; fi
 ORIG_PROTON_ENABLE_WAYLAND_SET=0; ORIG_PROTON_ENABLE_WAYLAND=""
 if [[ -n "${PROTON_ENABLE_WAYLAND+x}" ]]; then ORIG_PROTON_ENABLE_WAYLAND_SET=1; ORIG_PROTON_ENABLE_WAYLAND="$PROTON_ENABLE_WAYLAND"; fi
 ORIG_PROTON_USE_PIPEWIRE_SET=0; ORIG_PROTON_USE_PIPEWIRE=""
 if [[ -n "${PROTON_USE_PIPEWIRE+x}" ]]; then ORIG_PROTON_USE_PIPEWIRE_SET=1; ORIG_PROTON_USE_PIPEWIRE="$PROTON_USE_PIPEWIRE"; fi
 ORIG_PROTON_USE_NTSYNC_SET=0; ORIG_PROTON_USE_NTSYNC=""
 if [[ -n "${PROTON_USE_NTSYNC+x}" ]]; then ORIG_PROTON_USE_NTSYNC_SET=1; ORIG_PROTON_USE_NTSYNC="$PROTON_USE_NTSYNC"; fi
+ORIG_PROTON_DISCORD_BRIDGE_SET=0; ORIG_PROTON_DISCORD_BRIDGE=""
+if [[ -n "${PROTON_DISCORD_BRIDGE+x}" ]]; then ORIG_PROTON_DISCORD_BRIDGE_SET=1; ORIG_PROTON_DISCORD_BRIDGE="$PROTON_DISCORD_BRIDGE"; fi
+ORIG_SDL_VIDEO_DRIVER_SET=0; ORIG_SDL_VIDEO_DRIVER=""
+if [[ -n "${SDL_VIDEO_DRIVER+x}" ]]; then ORIG_SDL_VIDEO_DRIVER_SET=1; ORIG_SDL_VIDEO_DRIVER="$SDL_VIDEO_DRIVER"; fi
+ORIG_SDL_VIDEODRIVER_SET=0; ORIG_SDL_VIDEODRIVER=""
+if [[ -n "${SDL_VIDEODRIVER+x}" ]]; then ORIG_SDL_VIDEODRIVER_SET=1; ORIG_SDL_VIDEODRIVER="$SDL_VIDEODRIVER"; fi
+ORIG_VRR_CAP_SET=0; ORIG_VRR_CAP=""
+if [[ -n "${VRR_CAP+x}" ]]; then ORIG_VRR_CAP_SET=1; ORIG_VRR_CAP="$VRR_CAP"; fi
+ORIG_VRR_MINUS_MARGIN_SET=0; ORIG_VRR_MINUS_MARGIN=""
+if [[ -n "${VRR_MINUS_MARGIN+x}" ]]; then ORIG_VRR_MINUS_MARGIN_SET=1; ORIG_VRR_MINUS_MARGIN="$VRR_MINUS_MARGIN"; fi
+ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0; ORIG_WAYLANDDRV_SHORTCUT_INHIBIT=""
+if [[ -n "${WAYLANDDRV_SHORTCUT_INHIBIT+x}" ]]; then ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=1; ORIG_WAYLANDDRV_SHORTCUT_INHIBIT="$WAYLANDDRV_SHORTCUT_INHIBIT"; fi
 
 load_environment_d_defaults
 
@@ -1333,10 +1260,15 @@ unset PROTON_FSR3_UPGRADE PROTON_VKD3D_HEAP WINEPULSE_FAST_POLLING
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     export AMD_VULKAN_ICD="${AMD_VULKAN_ICD:-RADV}"
     export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
+    export LIBVA_DRIVER_NAME="${LIBVA_DRIVER_NAME:-radeonsi}"
+    export VDPAU_DRIVER="${VDPAU_DRIVER:-radeonsi}"
+    if [[ -n "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" || -f /usr/share/glvnd/egl_vendor.d/50_mesa.json ]]; then
+        export __EGL_VENDOR_LIBRARY_FILENAMES="${__EGL_VENDOR_LIBRARY_FILENAMES:-/usr/share/glvnd/egl_vendor.d/50_mesa.json}"
+    fi
 fi
 
 export MESA_DISK_CACHE_SINGLE_FILE="${MESA_DISK_CACHE_SINGLE_FILE:-1}"
-export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-64G}"
+export MESA_SHADER_CACHE_MAX_SIZE="${MESA_SHADER_CACHE_MAX_SIZE:-100G}"
 export PROTON_LOCAL_SHADER_CACHE="${PROTON_LOCAL_SHADER_CACHE:-1}"
 export PROTON_USE_PIPEWIRE="${PROTON_USE_PIPEWIRE:-1}"
 
@@ -1349,24 +1281,6 @@ APPID="${APPID#umu-}"
 PROFILE_FILE=""
 [[ -n "$APPID" ]] && PROFILE_FILE="$PROFILE_DIR/$APPID.env"
 
-ORIG_VRR_CAP_SET=0
-ORIG_VRR_CAP=""
-if [[ -n "${VRR_CAP+x}" ]]; then
-    ORIG_VRR_CAP_SET=1
-    ORIG_VRR_CAP="$VRR_CAP"
-fi
-ORIG_VRR_MINUS_MARGIN_SET=0
-ORIG_VRR_MINUS_MARGIN=""
-if [[ -n "${VRR_MINUS_MARGIN+x}" ]]; then
-    ORIG_VRR_MINUS_MARGIN_SET=1
-    ORIG_VRR_MINUS_MARGIN="$VRR_MINUS_MARGIN"
-fi
-ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0
-ORIG_WAYLANDDRV_SHORTCUT_INHIBIT=""
-if [[ -n "${WAYLANDDRV_SHORTCUT_INHIBIT+x}" ]]; then
-    ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=1
-    ORIG_WAYLANDDRV_SHORTCUT_INHIBIT="$WAYLANDDRV_SHORTCUT_INHIBIT"
-fi
 ORIG_AUTO_HDR_SWITCH_SET=0
 ORIG_AUTO_HDR_SWITCH=""
 if [[ -n "${AUTO_HDR_SWITCH+x}" ]]; then
@@ -1439,7 +1353,6 @@ USE_VULKAN=0
 USE_SAFEDX12=0
 USE_KEEP_OVERLAY=0
 USE_NO_OVERLAY=0
-USE_FORCE_WAYLAND_OVERLAY=0
 USE_NO_NTSYNC=0
 USE_NO_DECORATION=0
 USE_HDR="${USE_HDR:-0}"
@@ -1459,7 +1372,6 @@ VRR_MINUS_MARGIN="${VRR_MINUS_MARGIN:-0}"
 
 [[ "$ENVD_KEEP_OVERLAY" == "1" ]] && USE_KEEP_OVERLAY=1
 [[ "$ENVD_NO_OVERLAY" == "1" ]] && USE_NO_OVERLAY=1
-[[ "$ENVD_FORCE_WAYLAND_OVERLAY" == "1" ]] && USE_FORCE_WAYLAND_OVERLAY=1
 
 AUTO_CLASS="standard"
 AUTO_PRESET="standard"
@@ -1779,11 +1691,10 @@ fi
 [[ "$ORIG_KEEP_OVERLAY_SET" -eq 1 ]] && apply_bool_override USE_KEEP_OVERLAY "$ORIG_KEEP_OVERLAY"
 [[ "$ORIG_USE_NO_OVERLAY_SET" -eq 1 ]] && apply_bool_override USE_NO_OVERLAY "$ORIG_USE_NO_OVERLAY"
 [[ "$ORIG_NO_OVERLAY_SET" -eq 1 ]] && apply_bool_override USE_NO_OVERLAY "$ORIG_NO_OVERLAY"
-[[ "$ORIG_FORCE_WAYLAND_OVERLAY_SET" -eq 1 ]] && apply_bool_override USE_FORCE_WAYLAND_OVERLAY "$ORIG_FORCE_WAYLAND_OVERLAY"
-[[ "$ORIG_DISABLE_AURORA_OVERLAY_SET" -eq 1 ]] && export DISABLE_AURORA_OVERLAY="$ORIG_DISABLE_AURORA_OVERLAY"
 [[ "$ORIG_PROTON_ENABLE_WAYLAND_SET" -eq 1 && "$ORIG_PROTON_ENABLE_WAYLAND" == "0" ]] && USE_XWAYLAND=1
 [[ "$ORIG_PROTON_USE_PIPEWIRE_SET" -eq 1 ]] && export PROTON_USE_PIPEWIRE="$ORIG_PROTON_USE_PIPEWIRE"
 [[ "$ORIG_PROTON_USE_NTSYNC_SET" -eq 1 ]] && export PROTON_USE_NTSYNC="$ORIG_PROTON_USE_NTSYNC"
+[[ "$ORIG_PROTON_DISCORD_BRIDGE_SET" -eq 1 ]] && export PROTON_DISCORD_BRIDGE="$ORIG_PROTON_DISCORD_BRIDGE"
 [[ "$ORIG_USE_SAFEDX12_SET" -eq 1 ]] && apply_bool_override USE_SAFEDX12 "$ORIG_USE_SAFEDX12"
 [[ -n "${SAFEDX12+x}" ]] && apply_bool_override USE_SAFEDX12 "$SAFEDX12"
 [[ "$ORIG_USE_NO_NTSYNC_SET" -eq 1 ]] && apply_bool_override USE_NO_NTSYNC "$ORIG_USE_NO_NTSYNC"
@@ -1843,13 +1754,15 @@ if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
     export PROTON_USE_SDL=0
     export PROTON_PREFER_SDL=0
     export PROTON_NO_STEAMINPUT=0
+    unset WAYLANDDRV_RAWINPUT
 elif [[ "$STEAM_CONTROLLER_MODE" == "xwayland" ]]; then
     USE_XWAYLAND=1
-    USE_KEEP_OVERLAY=1
     USE_SDL=0
+    [[ "$USE_NO_OVERLAY" -eq 0 && "$ORIG_USE_KEEP_OVERLAY_SET" -eq 0 ]] && USE_KEEP_OVERLAY=1
     export PROTON_USE_SDL=0
     export PROTON_PREFER_SDL=0
     export PROTON_NO_STEAMINPUT=0
+    unset WAYLANDDRV_RAWINPUT
 fi
 
 # Built-in Per-AppID Compatibility Rule: Hunt: Showdown 1896 (AppID 594650)
@@ -1898,7 +1811,7 @@ fi
 # Built-in Per-AppID Compatibility Rule: Sea of Thieves (AppID 1172620)
 # Prevents RADV libvulkan_radeon.so 0xc0000005 crash in vkCreateGraphicsPipelines under
 # experimental VK_EXT_descriptor_heap / vkd3d-low-latency, keeps XWayland + CEF/WebView2
-# working for Xbox Live login, and strips Aurora overlay hooks for EasyAntiCheat.
+# working for Xbox Live login, and disables experimental overlays for EasyAntiCheat.
 if [[ "$APPID" == "1172620" ]]; then
     AUTO_CLASS="competitive-anticheat"
     USE_XWAYLAND=1
@@ -1914,8 +1827,6 @@ if [[ "$APPID" == "1172620" ]]; then
     export PROTON_USE_OPTISCALER=0
     export LOW_LATENCY_LAYER=0
     export LOW_LATENCY_LAYER_REFLEX=0
-    export DISABLE_AURORA_OVERLAY=1
-    unset AURORA_VK_OVERLAY STEAMINRUST_VK_OVERLAY_LIB
     unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
     export DISABLE_AFMF=1
     unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
@@ -1968,7 +1879,6 @@ if [[ "$AUTO_CLASS" == "competitive-anticheat" ]]; then
     export PROTON_DXVK_SAREK=0
     export PROTON_DXVK_GPLASYNC=0
     export PROTON_DXVK_LLASYNC=0
-    export WAYLANDDRV_SHORTCUT_INHIBIT="${WAYLANDDRV_SHORTCUT_INHIBIT:-0}"
     export NO_DECORATION=0
     export NO_WM_DECORATION=0
     export PROTON_NO_WM_DECORATION=0
@@ -1994,56 +1904,16 @@ if [[ "${AUTO_NATIVE_LINUX:-0}" -eq 1 ]]; then
     USE_OPTISCALER=0
 fi
 
-# Dual-Mode Overlay Routing (zero conflict between Aurora Vulkan/Wayland Overlay and Valve X11/XWayland Overlay)
+# Official Steam Overlay Routing (clean LD_PRELOAD by default; KEEP_OVERLAY=1 preserves Steam Overlay on native Wayland)
 if [[ "$USE_NO_OVERLAY" -eq 1 ]]; then
     USE_KEEP_OVERLAY=0
-    export DISABLE_AURORA_OVERLAY=1
     export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
     RESOLVED_LD_PRELOAD=""
     OVERLAY_MODE="disabled"
-elif [[ "$LAUNCHER_CLIENT" == "aurora" && "${DISABLE_AURORA_OVERLAY:-0}" != "1" ]]; then
-    # Mode 1: Aurora Native Overlay (preserve native Wayland + PipeWire + Aurora hooks, strip Valve overlay)
-    USE_KEEP_OVERLAY=0
-    RESOLVED_LD_PRELOAD=""
-    IFS=':' read -r -a _sap_ld_items <<<"$ORIG_LD_PRELOAD"
-    for _sap_ld_entry in "${_sap_ld_items[@]}"; do
-        [[ -n "$_sap_ld_entry" ]] || continue
-        case "$_sap_ld_entry" in
-            *gameoverlayrenderer.so*) continue ;;
-        esac
-        RESOLVED_LD_PRELOAD="${RESOLVED_LD_PRELOAD:+${RESOLVED_LD_PRELOAD}:}${_sap_ld_entry}"
-    done
-    unset DISABLE_AURORA_OVERLAY
-    export AURORA_VK_OVERLAY="${AURORA_VK_OVERLAY:-1}"
-    export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
-    if [[ "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]]; then
-        OVERLAY_MODE="aurora-native-wayland"
-    else
-        OVERLAY_MODE="aurora-native-xwayland"
-    fi
 elif [[ "$USE_KEEP_OVERLAY" -eq 1 ]]; then
-    # Mode 2: Official Steam Overlay (preserve gameoverlayrenderer.so + VK_LAYER_VALVE_steam_overlay)
     RESOLVED_LD_PRELOAD="$ORIG_LD_PRELOAD"
     unset DISABLE_VK_LAYER_VALVE_steam_overlay_1
-    export DISABLE_AURORA_OVERLAY=1
-    if [[ "$LAUNCHER_CLIENT" == "steam" && "$GAMESCOPE_SESSION" -eq 0 && "$USE_FORCE_WAYLAND_OVERLAY" -ne 1 ]]; then
-        case "${USE_STEAM_CONTROLLER,,}" in
-            wayland-hdr|wayland_hdr|waylandhdr)
-                OVERLAY_MODE="steam-wayland-forced"
-                ;;
-            *)
-                USE_XWAYLAND=1
-                if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
-                    STEAM_CONTROLLER_MODE="xwayland"
-                fi
-                OVERLAY_MODE="steam-xwayland-bridge"
-                ;;
-        esac
-    elif [[ "$USE_FORCE_WAYLAND_OVERLAY" -eq 1 ]]; then
-        OVERLAY_MODE="steam-wayland-forced"
-    else
-        OVERLAY_MODE="steam-overlay"
-    fi
+    OVERLAY_MODE="steam-overlay"
 else
     RESOLVED_LD_PRELOAD=""
     OVERLAY_MODE="disabled"
@@ -2077,15 +1947,32 @@ elif [[ "$USE_XWAYLAND" -eq 1 ]]; then
 else
     export PROTON_ENABLE_WAYLAND=1
     export PROTON_USE_WAYLAND="${PROTON_USE_WAYLAND:-1}"
-    export WAYLANDDRV_SHORTCUT_INHIBIT="${WAYLANDDRV_SHORTCUT_INHIBIT:-0}"
-    export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland,x11}"
+    if [[ "$ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET" -eq 1 ]]; then
+        export WAYLANDDRV_SHORTCUT_INHIBIT="$ORIG_WAYLANDDRV_SHORTCUT_INHIBIT"
+    elif [[ "$PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET" -eq 1 ]]; then
+        export WAYLANDDRV_SHORTCUT_INHIBIT="$WAYLANDDRV_SHORTCUT_INHIBIT"
+    elif [[ "$AUTO_CLASS" == "competitive-anticheat" || "$AUTO_PRESET" == "competitive" || "$AUTO_PRESET" == "shooter" ]]; then
+        export WAYLANDDRV_SHORTCUT_INHIBIT=1
+    else
+        export WAYLANDDRV_SHORTCUT_INHIBIT=0
+    fi
+    if [[ "$ORIG_SDL_VIDEO_DRIVER_SET" -eq 1 && "$ORIG_SDL_VIDEO_DRIVER" != "wayland,x11" ]]; then
+        export SDL_VIDEO_DRIVER="$ORIG_SDL_VIDEO_DRIVER"
+    else
+        export SDL_VIDEO_DRIVER=wayland
+    fi
+    if [[ "$ORIG_SDL_VIDEODRIVER_SET" -eq 1 && -n "$ORIG_SDL_VIDEODRIVER" ]]; then
+        export SDL_VIDEODRIVER="$ORIG_SDL_VIDEODRIVER"
+    else
+        export SDL_VIDEODRIVER="wayland,x11"
+    fi
     export WINE_DISABLE_VULKAN_OPWR="${WINE_DISABLE_VULKAN_OPWR:-1}"
     if [[ "${DXVK_NO_HDR:-0}" != "1" ]]; then
         export DXVK_HDR="${DXVK_HDR:-1}"
     fi
 fi
 
-# Enforce native PipeWire audio & NTSync defaults across Aurora, Steam, SDL2/SDL3, and OpenAL
+# Enforce native PipeWire audio, NTSync, and Discord Rich Presence defaults across Steam, SDL2/SDL3, and OpenAL
 if [[ "${PROTON_USE_PIPEWIRE:-1}" != "0" ]]; then
     export PROTON_USE_PIPEWIRE=1
     export SDL_AUDIO_DRIVER="${SDL_AUDIO_DRIVER:-pipewire}"
@@ -2099,6 +1986,7 @@ if [[ "$USE_NO_NTSYNC" -eq 1 || "${PROTON_NO_NTSYNC:-0}" -eq 1 ]]; then
 else
     export PROTON_USE_NTSYNC="${PROTON_USE_NTSYNC:-1}"
 fi
+export PROTON_DISCORD_BRIDGE="${PROTON_DISCORD_BRIDGE:-1}"
 
 # Gamescope applies its own pacing; do not export DXVK/VKD3D caps unless VRR_CAP is explicit.
 if [[ "$GAMESCOPE_SESSION" -eq 1 && -z "${VRR_CAP:-}" ]]; then
@@ -2159,7 +2047,7 @@ if [[ "$USE_MLFG" -eq 1 ]]; then
     export LOW_LATENCY_LAYER_REFLEX=0
     export PROTON_VKD3D_LOWLATENCY=0
     export PROTON_DXVK_LOWLATENCY=0
-    unset DXVK_FRAME_RATE VKD3D_FRAME_RATE DXVK_FRAME_PACE
+    unset DXVK_FRAME_RATE VKD3D_FRAME_RATE DXVK_FRAME_PACE VKD3D_LOW_LATENCY_OFFSET
     if [[ "$GPU_VENDOR" == "amd" && "$AUTO_RDNA3" -eq 1 ]]; then
         export DXIL_SPIRV_CONFIG="${DXIL_SPIRV_CONFIG:-wmma_rdna3_workaround}"
     fi
@@ -2177,6 +2065,11 @@ else
     fi
     export PROTON_DXVK_LOWLATENCY="${PROTON_DXVK_LOWLATENCY:-1}"
     export PROTON_VKD3D_LOWLATENCY="${PROTON_VKD3D_LOWLATENCY:-1}"
+    if [[ "${PROTON_VKD3D_LOWLATENCY}" == "1" ]]; then
+        export VKD3D_LOW_LATENCY_OFFSET="${VKD3D_LOW_LATENCY_OFFSET:-150}"
+    else
+        unset VKD3D_LOW_LATENCY_OFFSET
+    fi
     if [[ "$USE_AFMF" -eq 1 ]]; then
         unset DISABLE_AFMF
         export AFMF_ENABLE=1
@@ -2262,30 +2155,41 @@ fi
 
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     export PROTON_NATIVE_AGS="${PROTON_NATIVE_AGS:-1}"
-    # Migrate any legacy RADV_PERFTEST=video_decode token to Mesa 27.0 RADV_EXPERIMENTAL=video_decode.
+    # Strip retired cswave32 and migrate any legacy RADV_PERFTEST=video_decode token to RADV_EXPERIMENTAL.
     if [[ ",${RADV_PERFTEST:-}," == *",video_decode,"* ]]; then
         if [[ "$USE_CONSERVATIVE" -eq 0 && "${VK_VIDEO_DECODE:-1}" != "0" && "${ORIG_USE_VK_VIDEO_DECODE:-1}" != "0" ]]; then
             USE_VK_VIDEO_DECODE=1
         fi
-        _radv_clean=""
-        IFS=',' read -r -a _radv_parts <<<"${RADV_PERFTEST}"
-        for _radv_tok in "${_radv_parts[@]}"; do
-            [[ -n "$_radv_tok" && "$_radv_tok" != "video_decode" ]] || continue
-            _radv_clean="${_radv_clean:+${_radv_clean},}${_radv_tok}"
-        done
-        RADV_PERFTEST="${_radv_clean:-sam}"
+        RADV_PERFTEST="$(strip_csv_token "${RADV_PERFTEST:-}" "video_decode")"
     fi
+    RADV_PERFTEST="$(strip_csv_token "${RADV_PERFTEST:-}" "cswave32")"
     if [[ "$USE_TRANSFER_QUEUE" -eq 1 && ( "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ) ]]; then
         RADV_PERFTEST="${RADV_PERFTEST:+${RADV_PERFTEST},}transfer_queue"
+        export radv_enable_transfer_queue=true
     else
         RADV_PERFTEST="$(strip_csv_token "${RADV_PERFTEST:-}" "transfer_queue")"
+        unset radv_enable_transfer_queue
+    fi
+    if [[ "$AUTO_RDNA4" -eq 1 && "$USE_VK_VIDEO_DECODE" -eq 1 && "$USE_CONSERVATIVE" -eq 0 && "$USE_SAFE_BASELINE" -eq 0 ]]; then
+        RADV_PERFTEST="${RADV_PERFTEST:+${RADV_PERFTEST},}lowlatencydec,lowlatencyenc"
+    else
+        RADV_PERFTEST="$(strip_csv_token "${RADV_PERFTEST:-}" "lowlatencydec")"
+        RADV_PERFTEST="$(strip_csv_token "${RADV_PERFTEST:-}" "lowlatencyenc")"
     fi
     RADV_PERFTEST="$(dedupe_csv_tokens "${RADV_PERFTEST:-sam}")"
     export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
     if [[ "$USE_VK_VIDEO_DECODE" -eq 1 ]]; then
-        RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL:+${RADV_EXPERIMENTAL},}video_decode"
+        RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL:+${RADV_EXPERIMENTAL},}video_decode,video_encode"
     else
         RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "video_decode")"
+        RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "video_encode")"
+    fi
+    if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_RDNA4" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
+        RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL:+${RADV_EXPERIMENTAL},}hic,bfloat16,msrtss"
+    else
+        RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "hic")"
+        RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "bfloat16")"
+        RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "msrtss")"
     fi
     if [[ -n "${RADV_EXPERIMENTAL:-}" ]]; then
         RADV_EXPERIMENTAL="$(dedupe_csv_tokens "${RADV_EXPERIMENTAL}")"
@@ -2301,7 +2205,8 @@ if [[ "$USE_SAFEDX12" -eq 0 ]]; then
         export VKD3D_SHADER_MODEL="${VKD3D_SHADER_MODEL:-6_8}"
     fi
 else
-    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL
+    export VKD3D_CONFIG=dxr12
+    unset VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL
 fi
 
 COMPAT_TOKENS=()
@@ -2371,14 +2276,14 @@ fi
 # Stage 3 Safe Baseline: strip optional Proton/DXVK/VKD3D overrides down to minimal clean defaults
 if [[ "$USE_SAFE_BASELINE" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; then
     unset PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG
-    unset PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_NATIVE_AGS
+    unset PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_NATIVE_AGS PROTON_DISCORD_BRIDGE
     unset PROTON_MEDIA_FORCE_GST PROTON_LOCAL_SHADER_CACHE PROTON_USE_PIPEWIRE
     unset PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE
     unset PROTON_USE_WAYLAND PROTON_FSR4_RDNA3_UPGRADE PROTON_MLFG_UPGRADE MLFG_UPGRADE
     unset DXVK_HDR DXVK_FRAME_PACE DXVK_FRAME_RATE DXVK_NVAPI_VKREFLEX
-    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL VKD3D_FRAME_RATE
+    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL VKD3D_FRAME_RATE VKD3D_LOW_LATENCY_OFFSET
     unset WAYLANDDRV_RAWINPUT WAYLANDDRV_SHORTCUT_INHIBIT WINE_DISABLE_VULKAN_OPWR
-    unset RADV_EXPERIMENTAL AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
+    unset RADV_EXPERIMENTAL radv_enable_transfer_queue AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
     export PROTON_ENABLE_WAYLAND=0
     export PROTON_USE_WOW64=0
     export PROTON_FSR4_UPGRADE=0
@@ -2463,11 +2368,6 @@ else
     export LD_PRELOAD="$RESOLVED_LD_PRELOAD"
 fi
 
-AURORA_DELEGATES_STEAM_INPUT=1
-if [[ "$LAUNCHER_CLIENT" == "aurora" && "${STEAMINRUST_STEAM_INPUT:-1}" != "0" && "${SAP_AURORA_FORCE_STEAM_INPUT:-0}" != "1" ]]; then
-    AURORA_DELEGATES_STEAM_INPUT=0
-fi
-
 if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "Steam Auto-Profiler dry run"
     echo "AppID: ${APPID:-unknown}"
@@ -2517,11 +2417,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "Steam Controller 2026: ${STEAM_CONTROLLER_MODE} (${DETECTED_STEAM_CONTROLLER:-forced})"
         if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]] &&
            [[ "$APPID" =~ ^[0-9]+$ ]] && (( APPID > 0 )); then
-            if [[ "$AURORA_DELEGATES_STEAM_INPUT" -eq 1 ]]; then
-                echo "Steam Input hook: steam://forceinputappid/${APPID} (auto-reconnect watcher; reset steam://forceinputappid/0 on exit)"
-            else
-                echo "Steam Input hook: aurora-sdl3-vpad (Aurora uinput Xbox 360 bridge; set controller=Disable in Aurora + run Steam for custom forceinputappid layouts)"
-            fi
+            echo "Steam Input hook: steam://forceinputappid/${APPID} (auto-reconnect watcher; reset steam://forceinputappid/413080 + steam://forceinputappid/0 on exit)"
         fi
     fi
     if [[ "${AUTO_HDR_SWITCH:-0}" -eq 1 && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 && "${DXVK_NO_HDR:-0}" != "1" ]]; then
@@ -2532,12 +2428,15 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     fi
     echo "Exported launch variables:"
     env | LC_ALL=C sort | awk -F= '
-        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|AURORA_|DISABLE_AURORA_|DISABLE_VK_LAYER_VALVE_)/ ||
+        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
         $1 == "STEAM_COMPAT_CONFIG" ||
         $1 == "ALSOFT_DRIVERS" ||
+        $1 == "LIBVA_DRIVER_NAME" ||
+        $1 == "VDPAU_DRIVER" ||
+        $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
+        $1 == "radv_enable_transfer_queue" ||
         $1 == "LD_PRELOAD" ||
         $1 == "VK_ADD_IMPLICIT_LAYER_PATH" {
-            if ($1 == "AURORA_OVERLAY_TOKEN") next
             print
         }'
     exit 0
@@ -2592,7 +2491,7 @@ clear_recovery_stage() {
 
 list_steam_library_paths() {
     local -A seen_libs=()
-    local lib extra_lib vdf aurora_libs_file
+    local lib extra_lib vdf
     if [[ -n "${SAP_STEAM_LIBRARIES:-}" ]]; then
         local -a env_libs=()
         IFS=':' read -r -a env_libs <<<"$SAP_STEAM_LIBRARIES"
@@ -2607,8 +2506,6 @@ list_steam_library_paths() {
         "$HOME/.local/share/Steam"
         "$HOME/.steam/steam"
         "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"
-        "${XDG_DATA_HOME:-$HOME/.local/share}/steaminrust/Steam"
-        "${XDG_DATA_HOME:-$HOME/.local/share}/aurora/Steam"
     )
     for lib in "${roots[@]}"; do
         [[ -d "$lib/steamapps" ]] || continue
@@ -2627,17 +2524,6 @@ list_steam_library_paths() {
                     | sed -E 's/"path"[[:space:]]+"([^"]+)"/\1/' || true
             )
         done
-    done
-    for aurora_libs_file in \
-        "${XDG_CONFIG_HOME:-$HOME/.config}/steaminrust/libraries.txt" \
-        "${XDG_CONFIG_HOME:-$HOME/.config}/aurora/libraries.txt"; do
-        [[ -f "$aurora_libs_file" ]] || continue
-        while IFS= read -r extra_lib || [[ -n "$extra_lib" ]]; do
-            extra_lib="${extra_lib%$'\r'}"
-            [[ -n "$extra_lib" && -d "$extra_lib/steamapps" && -z "${seen_libs[$extra_lib]:-}" ]] || continue
-            seen_libs["$extra_lib"]=1
-            printf '%s\n' "$extra_lib"
-        done < "$aurora_libs_file"
     done
 }
 
@@ -2857,10 +2743,13 @@ write_last_log() {
         printf '\n'
         printf 'exported_variables:\n'
         env | LC_ALL=C sort | awk -F= '
-            $1 ~ /^(PROTON_|DXVK_|VKD3D_|WINE_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|AURORA_|DISABLE_AURORA_|DISABLE_VK_LAYER_VALVE_)/ ||
+            $1 ~ /^(PROTON_|DXVK_|VKD3D_|WINE_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
             $1 == "STEAM_COMPAT_CONFIG" ||
+            $1 == "LIBVA_DRIVER_NAME" ||
+            $1 == "VDPAU_DRIVER" ||
+            $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
+            $1 == "radv_enable_transfer_queue" ||
             $1 == "ALSOFT_DRIVERS" {
-                if ($1 == "AURORA_OVERLAY_TOKEN") next
                 print
             }
         '
@@ -3029,7 +2918,6 @@ if [[ -n "$HDR_AUTO_TARGET" && "$HDR_AUTO_STATE" == "disabled" ]] && command -v 
 fi
 
 if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]] &&
-   [[ "$AURORA_DELEGATES_STEAM_INPUT" -eq 1 ]] &&
    [[ "$APPID" =~ ^[0-9]+$ ]] && (( APPID > 0 )) &&
    command -v steam >/dev/null 2>&1 &&
    pgrep -x steam >/dev/null 2>&1; then

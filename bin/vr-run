@@ -172,7 +172,7 @@ sanitize_amd_radv_perftest() {
         token="${token//[[:space:]]/}"
         [[ -n "$token" ]] || continue
         case "$token" in
-            lowlatencydec|lowlatencyenc)
+            lowlatencydec|lowlatencyenc|cswave32)
                 continue
                 ;;
             sam)
@@ -204,7 +204,7 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     if [[ "${VR_KEEP_RADV_VIDEO_FLAGS:-0}" == "1" ]]; then
         export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
     else
-        unset RADV_EXPERIMENTAL
+        unset RADV_EXPERIMENTAL radv_enable_transfer_queue
         RADV_PERFTEST="$(sanitize_amd_radv_perftest "${RADV_PERFTEST:-}")"
         export RADV_PERFTEST
     fi

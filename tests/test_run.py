@@ -189,7 +189,7 @@ class RunTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0", result.stdout)
+        self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1", result.stdout)
         self.assertIn("PROTON_NO_WM_DECORATION=0", result.stdout)
         self.assertIn("WINE_NO_WM_DECORATION=0", result.stdout)
 
@@ -396,7 +396,8 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_safe.returncode, 0, res_safe.stderr)
-            self.assertNotIn("VKD3D_CONFIG=", res_safe.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_safe.stdout)
+            self.assertNotIn("descriptor_heap", res_safe.stdout)
             self.assertNotIn("vkd3dbindlesstb", res_safe.stdout)
 
     def test_wayland_shortcut_inhibit_default_and_profile_override(self):
@@ -636,7 +637,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=0", res_dry2.stdout)
             self.assertIn("SDL_VIDEODRIVER=x11", res_dry2.stdout)
             self.assertIn("SDL_VIDEO_DRIVER=x11", res_dry2.stdout)
-            self.assertNotIn("VKD3D_CONFIG=", res_dry2.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry2.stdout)
+            self.assertNotIn("descriptor_heap", res_dry2.stdout)
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res_dry2.stdout)
             self.assertIn("PROTON_USE_WOW64=0", res_dry2.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=0", res_dry2.stdout)
@@ -875,7 +877,7 @@ class RunTests(unittest.TestCase):
                 "SAP_DRM_DIR": str(rdna4_drm),
             })
 
-            # v2.2.0: RDNA 4 defaults to RADV_PERFTEST=sam,transfer_queue automatically
+            # Mesa 27 / RDNA 4 defaults to RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc + radv_enable_transfer_queue=true
             res_default = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env=base_env,
@@ -884,9 +886,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_default.returncode, 0, res_default.stderr)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue\n", res_default.stdout)
+            self.assertIn("RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc\n", res_default.stdout)
+            self.assertIn("radv_enable_transfer_queue=true\n", res_default.stdout)
 
-            # Explicit env opt-out TRANSFER_QUEUE=0 reverts to RADV_PERFTEST=sam
+            # Explicit env opt-out TRANSFER_QUEUE=0 strips transfer_queue & unsets radv_enable_transfer_queue
             res_optout = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**base_env, "TRANSFER_QUEUE": "0"},
@@ -895,7 +898,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_optout.returncode, 0, res_optout.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_optout.stdout)
+            self.assertIn("RADV_PERFTEST=sam,lowlatencydec,lowlatencyenc\n", res_optout.stdout)
             self.assertNotIn("transfer_queue", res_optout.stdout)
 
             # Profile USE_TRANSFER_QUEUE=0 overrides smart default on RDNA 4
@@ -910,10 +913,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_prof.stdout)
+            self.assertIn("RADV_PERFTEST=sam,lowlatencydec,lowlatencyenc\n", res_prof.stdout)
             self.assertNotIn("transfer_queue", res_prof.stdout)
 
-            # Older non-RDNA3/4 AMD GPU does not append transfer_queue
+            # Older non-RDNA3/4 AMD GPU does not append transfer_queue or RDNA 4 lowlatencydec
             res_old = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**base_env, "SAP_DRM_DIR": str(rdna2_drm), "TRANSFER_QUEUE": "1"},
@@ -1059,8 +1062,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_vid.returncode, 0, res_vid.stderr)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode", res_vid.stdout)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue\n", res_vid.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode,hic,bfloat16,msrtss\n", res_vid.stdout)
+            self.assertIn("RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc\n", res_vid.stdout)
+            self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_vid.stdout)
+            self.assertIn("VKD3D_LOW_LATENCY_OFFSET=150\n", res_vid.stdout)
             for retired in (
                 "PROTON_ENABLE_HDR=",
                 "PROTON_VKREFLEX=",
@@ -1071,19 +1076,20 @@ class RunTests(unittest.TestCase):
             ):
                 self.assertNotIn(retired, res_vid.stdout)
 
-            # Legacy RADV_PERFTEST=sam,video_decode is migrated to RADV_EXPERIMENTAL=video_decode
+            # Legacy RADV_PERFTEST=sam,cswave32,video_decode strips cswave32 and migrates video_decode to RADV_EXPERIMENTAL
             res_mig = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
-                env={**env, "RADV_PERFTEST": "sam,video_decode"},
+                env={**env, "RADV_PERFTEST": "sam,cswave32,video_decode"},
                 text=True,
                 capture_output=True,
                 check=False,
             )
             self.assertEqual(res_mig.returncode, 0, res_mig.stderr)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode", res_mig.stdout)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue\n", res_mig.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode,hic,bfloat16,msrtss\n", res_mig.stdout)
+            self.assertIn("RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc\n", res_mig.stdout)
+            self.assertNotIn("cswave32", res_mig.stdout)
 
-            # Explicit VK_VIDEO_DECODE=0 disables RADV_EXPERIMENTAL=video_decode
+            # Explicit VK_VIDEO_DECODE=0 disables video_decode/video_encode and lowlatencydec/lowlatencyenc
             res_off = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**env, "VK_VIDEO_DECODE": "0"},
@@ -1092,7 +1098,8 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_off.returncode, 0, res_off.stderr)
-            self.assertNotIn("RADV_EXPERIMENTAL=video_decode", res_off.stdout)
+            self.assertNotIn("video_decode", res_off.stdout)
+            self.assertNotIn("lowlatencydec", res_off.stdout)
 
     def test_bleeding_edge_mode_exports_and_guards(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1196,8 +1203,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_dedupe.returncode, 0, res_dedupe.stderr)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue,gpl\n", res_dedupe.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_dedupe.stdout)
+            self.assertIn("RADV_PERFTEST=sam,transfer_queue,gpl,lowlatencydec,lowlatencyenc\n", res_dedupe.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode,hic,bfloat16,msrtss\n", res_dedupe.stdout)
+            self.assertIn("SDL_VIDEO_DRIVER=wayland\n", res_dedupe.stdout)
+            self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_dedupe.stdout)
 
             # With MLFG=1 also active, FPS caps and Anti-Lag remain disabled
             res_mlfg = subprocess.run(
@@ -1412,7 +1421,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_NATIVE_AGS=0", res.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res.stdout)
             self.assertIn("PROTON_MLFG_UPGRADE=0", res.stdout)
-            self.assertNotIn("VKD3D_CONFIG=", res.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res.stdout)
+            self.assertNotIn("descriptor_heap", res.stdout)
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res.stdout)
             self.assertNotIn("vkd3dbindlesstb", res.stdout)
@@ -1505,7 +1515,7 @@ class RunTests(unittest.TestCase):
                     self.assertEqual(res_auto.returncode, 0, res_auto.stderr)
                     self.assertIn("Steam Controller 2026: wayland-hdr", res_auto.stdout)
                     self.assertIn("steam://forceinputappid/361420", res_auto.stdout)
-                    self.assertIn("steam://forceinputappid/0", res_auto.stdout)
+                    self.assertIn("steam://forceinputappid/413080 + steam://forceinputappid/0", res_auto.stdout)
                     self.assertIn("PROTON_ENABLE_WAYLAND=1", res_auto.stdout)
                     self.assertIn("DXVK_HDR=1", res_auto.stdout)
                     self.assertIn("PROTON_USE_SDL=0", res_auto.stdout)
@@ -1645,7 +1655,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_NATIVE_AGS=0", res_hunt.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_hunt.stdout)
             self.assertIn("PROTON_MLFG_UPGRADE=0", res_hunt.stdout)
-            self.assertNotIn("VKD3D_CONFIG=", res_hunt.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_hunt.stdout)
+            self.assertNotIn("descriptor_heap", res_hunt.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res_hunt.stdout)
 
             # Doctor checks udev rule presence, USB power/control, ModemManager ignore, and Vulkan RADV
@@ -1786,10 +1797,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_reset.returncode, 0, res_reset.stderr)
-            self.assertIn("steam://forceinputappid/0", res_reset.stdout)
+            self.assertIn("steam://forceinputappid/413080 -> 0", res_reset.stdout)
             self.assertEqual(
                 steam_log.read_text(encoding="utf-8").splitlines(),
-                ["steam://forceinputappid/361420", "steam://forceinputappid/0"],
+                ["steam://forceinputappid/361420", "steam://forceinputappid/413080", "steam://forceinputappid/0"],
             )
 
     def test_v23_silent_launch_default_vs_force_gui_and_sdl_video_driver_x11(self):
@@ -2233,7 +2244,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("RADV_PERFTEST=sam\n", res_fh6.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_fh6.stdout)
             self.assertIn("DISABLE_AFMF=1", res_fh6.stdout)
-            self.assertNotIn("VKD3D_CONFIG=", res_fh6.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_fh6.stdout)
+            self.assertNotIn("descriptor_heap", res_fh6.stdout)
             self.assertNotIn("vkd3dbindlesstb", res_fh6.stdout)
             self.assertNotIn("vkd3dlowlatency", res_fh6.stdout)
             self.assertNotIn("transfer_queue", res_fh6.stdout)
@@ -2261,7 +2273,7 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_scrub.returncode, 0, res_scrub.stderr)
             self.assertIn("RADV_PERFTEST=sam\n", res_scrub.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=other_exp\n", res_scrub.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=other_exp,hic,bfloat16,msrtss\n", res_scrub.stdout)
             self.assertNotIn("video_decode", res_scrub.stdout)
             self.assertNotIn("transfer_queue", res_scrub.stdout)
 
@@ -2414,7 +2426,7 @@ class RunTests(unittest.TestCase):
             res_ue = subprocess.run([str(RUN), "--dry-run", "8201"], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(res_ue.returncode, 0, res_ue.stderr)
             self.assertIn("Unreal Engine: detected", res_ue.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_ue.stdout)
+            self.assertIn("RADV_PERFTEST=sam,lowlatencydec,lowlatencyenc\n", res_ue.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_ue.stdout)
             self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res_ue.stdout)
             self.assertNotIn("transfer_queue", res_ue.stdout)
@@ -2610,34 +2622,77 @@ class RunTests(unittest.TestCase):
             self.assertIn("USE_SAFE_BASELINE=1", (profile_dir / "8301.env").read_text(encoding="utf-8"))
 
 
-    def test_aurora_overlay_preserved_while_stripping_valve_overlay(self):
+    def test_official_steam_wayland_overlay_pipewire_and_ble_controller(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"
+            hidraw_dir = root / "hidraw-ble"
+            empty_usb = root / "usb-empty"
             home.mkdir(parents=True)
-            env = os.environ.copy()
-            env.update({
+            empty_usb.mkdir(parents=True)
+            (hidraw_dir / "hidraw0" / "device").mkdir(parents=True)
+            (hidraw_dir / "hidraw0" / "device" / "uevent").write_text(
+                "HID_ID=0005:000028DE:00001303\nHID_NAME=Steam Controller\nMODALIAS=hid:b0005g0001v000028DEp00001303\n",
+                encoding="utf-8",
+            )
+            base_env = os.environ.copy()
+            for key in (
+                "KEEP_OVERLAY", "NO_OVERLAY", "PROTON_ENABLE_WAYLAND", "WAYLANDDRV_RAWINPUT",
+                "USE_STEAM_CONTROLLER", "STEAM_CONTROLLER", "WAYLANDDRV_SHORTCUT_INHIBIT",
+            ):
+                base_env.pop(key, None)
+            base_env.update({
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_HIDRAW_DIR": str(hidraw_dir),
                 "SAP_SKIP_JOURNAL_CHECK": "1",
                 "SAP_SKIP_COREDUMP_CHECK": "1",
                 "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
                 "GAMEID": "999991",
-                "AURORA_VK_OVERLAY": "1",
-                "LD_PRELOAD": "/opt/aurora/libaurora_overlay.so:/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
             })
-            res = subprocess.run(
-                [str(RUN), "/usr/bin/env"],
-                env=env,
+
+            # KEEP_OVERLAY=1 keeps native Wayland active while preserving LD_PRELOAD
+            res_keep = subprocess.run(
+                [str(RUN), "--dry-run", "999991"],
+                env={
+                    **base_env,
+                    "KEEP_OVERLAY": "1",
+                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+                },
                 text=True,
                 capture_output=True,
                 check=False,
             )
-            self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertIn("AURORA_VK_OVERLAY=1", res.stdout)
-            self.assertIn("LD_PRELOAD=/opt/aurora/libaurora_overlay.so", res.stdout)
-            self.assertNotIn("gameoverlayrenderer.so", res.stdout)
+            self.assertEqual(res_keep.returncode, 0, res_keep.stderr)
+            self.assertIn("Launcher client: steam", res_keep.stdout)
+            self.assertIn("Overlay mode: steam-overlay", res_keep.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_keep.stdout)
+            self.assertIn("PROTON_USE_PIPEWIRE=1", res_keep.stdout)
+            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1303)", res_keep.stdout)
+            self.assertNotIn("WAYLANDDRV_RAWINPUT=", res_keep.stdout)
+            self.assertIn("LD_PRELOAD=/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so", res_keep.stdout)
+
+            # NO_OVERLAY=1 disables overlay layer and scrubs LD_PRELOAD
+            res_no = subprocess.run(
+                [str(RUN), "--dry-run", "999991"],
+                env={
+                    **base_env,
+                    "KEEP_OVERLAY": "1",
+                    "NO_OVERLAY": "1",
+                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_no.returncode, 0, res_no.stderr)
+            self.assertIn("Overlay mode: disabled", res_no.stdout)
+            self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_no.stdout)
+            self.assertIn("LD_PRELOAD=\n", res_no.stdout)
 
     def test_sigterm_143_without_crash_signals_does_not_escalate_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2694,8 +2749,7 @@ class RunTests(unittest.TestCase):
             )
             base_env = os.environ.copy()
             for key in (
-                "KEEP_OVERLAY", "NO_OVERLAY", "FORCE_WAYLAND_OVERLAY", "AURORA_VK_OVERLAY",
-                "DISABLE_AURORA_OVERLAY", "SAP_LAUNCHER_CLIENT", "PROTON_ENABLE_WAYLAND",
+                "KEEP_OVERLAY", "NO_OVERLAY", "PROTON_ENABLE_WAYLAND",
                 "PROTON_USE_PIPEWIRE", "PROTON_USE_NTSYNC", "SDL_AUDIO_DRIVER", "ALSOFT_DRIVERS",
             ):
                 base_env.pop(key, None)
@@ -2705,7 +2759,6 @@ class RunTests(unittest.TestCase):
                 "XDG_STATE_HOME": str(home / ".local" / "state"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "WAYLAND_DISPLAY": "wayland-0",
-                "SAP_LAUNCHER_CLIENT": "steam",
                 "SAP_SKIP_JOURNAL_CHECK": "1",
                 "SAP_SKIP_COREDUMP_CHECK": "1",
                 "NO_GUI": "1",
@@ -2713,10 +2766,11 @@ class RunTests(unittest.TestCase):
                 "LD_PRELOAD": "/tmp/mock_gameoverlayrenderer.so",
             })
 
-            # 1) environment.d sets KEEP_OVERLAY=1 -> steam-xwayland-bridge
+            # 1) environment.d sets KEEP_OVERLAY=1 -> steam-overlay while staying on native Wayland
             res_envd = subprocess.run([str(RUN), "--dry-run", "999992"], env=base_env, text=True, capture_output=True, check=False)
             self.assertEqual(res_envd.returncode, 0, res_envd.stderr)
-            self.assertIn("Overlay mode: steam-xwayland-bridge", res_envd.stdout)
+            self.assertIn("Overlay mode: steam-overlay", res_envd.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_envd.stdout)
             self.assertIn("PROTON_USE_PIPEWIRE=1", res_envd.stdout)
             self.assertIn("ALSOFT_DRIVERS=pipewire", res_envd.stdout)
 
@@ -2738,179 +2792,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_caller.returncode, 0, res_caller.stderr)
             self.assertIn("Overlay mode: disabled", res_caller.stdout)
 
-    def test_v245_dual_mode_overlay_aurora_vs_steam_bridge_and_pipewire(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            home = root / "home"
-            cfg = home / ".config"
-            env_d = cfg / "environment.d"
-            usb_dir = root / "usb-sc2026"
-            dev_dir = usb_dir / "3-2"
-            env_d.mkdir(parents=True)
-            (dev_dir / "power").mkdir(parents=True)
-            (dev_dir / "idVendor").write_text("28de\n", encoding="utf-8")
-            (dev_dir / "idProduct").write_text("1304\n", encoding="utf-8")
-            (dev_dir / "power" / "control").write_text("on\n", encoding="utf-8")
-            (env_d / "gaming.conf").write_text(
-                "KEEP_OVERLAY=1\nPROTON_ENABLE_WAYLAND=1\nPROTON_USE_PIPEWIRE=1\nPROTON_USE_NTSYNC=1\n",
-                encoding="utf-8",
-            )
-            base_env = os.environ.copy()
-            for key in (
-                "KEEP_OVERLAY", "NO_OVERLAY", "FORCE_WAYLAND_OVERLAY", "AURORA_VK_OVERLAY",
-                "DISABLE_AURORA_OVERLAY", "SAP_LAUNCHER_CLIENT", "PROTON_ENABLE_WAYLAND",
-                "PROTON_USE_PIPEWIRE", "PROTON_USE_NTSYNC", "SDL_AUDIO_DRIVER", "ALSOFT_DRIVERS",
-            ):
-                base_env.pop(key, None)
-            base_env.update({
-                "HOME": str(home),
-                "XDG_CONFIG_HOME": str(cfg),
-                "XDG_STATE_HOME": str(home / ".local" / "state"),
-                "XDG_DATA_HOME": str(home / ".local" / "share"),
-                "SAP_USB_DIR": str(usb_dir),
-                "WAYLAND_DISPLAY": "wayland-0",
-                "SAP_SKIP_JOURNAL_CHECK": "1",
-                "SAP_SKIP_COREDUMP_CHECK": "1",
-                "NO_GUI": "1",
-            })
-
-            # Mode 1: Aurora native Wayland overlay stays on Wayland even with KEEP_OVERLAY=1 + SC2026
-            res_aurora = subprocess.run(
-                [str(RUN), "--dry-run", "548430"],
-                env={
-                    **base_env,
-                    "AURORA_VK_OVERLAY": "1",
-                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so:/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_aurora.returncode, 0, res_aurora.stderr)
-            self.assertIn("Launcher client: aurora", res_aurora.stdout)
-            self.assertIn("Overlay mode: aurora-native-wayland", res_aurora.stdout)
-            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_aurora.stdout)
-            self.assertIn("PROTON_USE_PIPEWIRE=1", res_aurora.stdout)
-            self.assertIn("ALSOFT_DRIVERS=pipewire", res_aurora.stdout)
-            self.assertIn("SDL_AUDIO_DRIVER=pipewire", res_aurora.stdout)
-            self.assertIn("AURORA_VK_OVERLAY=1", res_aurora.stdout)
-            self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_aurora.stdout)
-            self.assertIn("LD_PRELOAD=/opt/aurora/libaurora_htmlsurface.so", res_aurora.stdout)
-            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1304)", res_aurora.stdout)
-            self.assertIn("Steam Input hook: aurora-sdl3-vpad", res_aurora.stdout)
-            self.assertNotIn("gameoverlayrenderer.so", res_aurora.stdout)
-
-            # Aurora with per-game Steam Input disabled delegates to Official Steam forceinputappid
-            res_aurora_delegate = subprocess.run(
-                [str(RUN), "--dry-run", "548430"],
-                env={
-                    **base_env,
-                    "AURORA_VK_OVERLAY": "1",
-                    "STEAMINRUST_STEAM_INPUT": "0",
-                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_aurora_delegate.returncode, 0, res_aurora_delegate.stderr)
-            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1304)", res_aurora_delegate.stdout)
-            self.assertIn("Steam Input hook: steam://forceinputappid/548430", res_aurora_delegate.stdout)
-
-            # DISABLE_AURORA_OVERLAY=1 with KEEP_OVERLAY=0 -> disabled; NO_OVERLAY=1 even with KEEP_OVERLAY=1 -> disabled
-            res_aurora_off = subprocess.run(
-                [str(RUN), "--dry-run", "548430"],
-                env={
-                    **base_env,
-                    "AURORA_VK_OVERLAY": "1",
-                    "DISABLE_AURORA_OVERLAY": "1",
-                    "KEEP_OVERLAY": "0",
-                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_aurora_off.returncode, 0, res_aurora_off.stderr)
-            self.assertIn("Overlay mode: disabled", res_aurora_off.stdout)
-
-            res_no_overlay = subprocess.run(
-                [str(RUN), "--dry-run", "548430"],
-                env={
-                    **base_env,
-                    "AURORA_VK_OVERLAY": "1",
-                    "NO_OVERLAY": "1",
-                    "LD_PRELOAD": "/opt/aurora/libaurora_htmlsurface.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_no_overlay.returncode, 0, res_no_overlay.stderr)
-            self.assertIn("Overlay mode: disabled", res_no_overlay.stdout)
-            self.assertIn("DISABLE_AURORA_OVERLAY=1", res_no_overlay.stdout)
-            self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_no_overlay.stdout)
-
-            # Mode 2: Official Steam XWayland Overlay Bridge overrides Steam Controller wayland-hdr to xwayland
-            res_steam = subprocess.run(
-                [str(RUN), "--dry-run", "2357570"],
-                env={
-                    **base_env,
-                    "SAP_LAUNCHER_CLIENT": "steam",
-                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_steam.returncode, 0, res_steam.stderr)
-            self.assertIn("Launcher client: steam", res_steam.stdout)
-            self.assertIn("Overlay mode: steam-xwayland-bridge", res_steam.stdout)
-            self.assertIn("PROTON_ENABLE_WAYLAND=0", res_steam.stdout)
-            self.assertIn("SDL_VIDEODRIVER=x11", res_steam.stdout)
-            self.assertIn("DISABLE_AURORA_OVERLAY=1", res_steam.stdout)
-            self.assertIn("PROTON_USE_PIPEWIRE=1", res_steam.stdout)
-            self.assertIn("LD_PRELOAD=/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so", res_steam.stdout)
-            self.assertNotIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res_steam.stdout)
-
-            # FORCE_WAYLAND_OVERLAY=1 keeps native Wayland even under Steam KEEP_OVERLAY=1
-            res_forced = subprocess.run(
-                [str(RUN), "--dry-run", "2357570"],
-                env={
-                    **base_env,
-                    "SAP_LAUNCHER_CLIENT": "steam",
-                    "FORCE_WAYLAND_OVERLAY": "1",
-                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_forced.returncode, 0, res_forced.stderr)
-            self.assertIn("Overlay mode: steam-wayland-forced", res_forced.stdout)
-            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_forced.stdout)
-
-            # Explicit STEAM_CONTROLLER=wayland-hdr keeps native Wayland + HDR + forceinputappid even under Steam KEEP_OVERLAY=1
-            res_sc_explicit = subprocess.run(
-                [str(RUN), "--dry-run", "2357570"],
-                env={
-                    **base_env,
-                    "SAP_LAUNCHER_CLIENT": "steam",
-                    "STEAM_CONTROLLER": "wayland-hdr",
-                    "LD_PRELOAD": "/home/user/.local/share/Steam/ubuntu12_64/gameoverlayrenderer.so",
-                },
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            self.assertEqual(res_sc_explicit.returncode, 0, res_sc_explicit.stderr)
-            self.assertIn("Overlay mode: steam-wayland-forced", res_sc_explicit.stdout)
-            self.assertIn("Steam Controller 2026: wayland-hdr (28de:1304)", res_sc_explicit.stdout)
-            self.assertIn("PROTON_ENABLE_WAYLAND=1", res_sc_explicit.stdout)
-            self.assertIn("DXVK_HDR=1", res_sc_explicit.stdout)
-            self.assertIn("Steam Input hook: steam://forceinputappid/2357570", res_sc_explicit.stdout)
-
-    def test_v245_smart_stage1_to_stage2_crash_skip_and_aurora_doctor(self):
+    def test_v245_smart_stage1_to_stage2_crash_skip_and_doctor(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             home = root / "home"
@@ -2920,9 +2802,7 @@ class RunTests(unittest.TestCase):
             steam_lib = home / ".local" / "share" / "Steam"
             mesa_cache = steam_lib / "steamapps" / "shadercache" / "999993" / "mesa_shader_cache_sf"
             mock_bin = root / "bin"
-            layer_dir = root / "layers"
             mock_bin.mkdir(parents=True)
-            layer_dir.mkdir(parents=True)
             (steam_lib / "steamapps").mkdir(parents=True)
             mesa_cache.mkdir(parents=True)
             (mesa_cache / "foz.bin").write_bytes(b"stale")
@@ -2930,17 +2810,6 @@ class RunTests(unittest.TestCase):
             crash_cmd = mock_bin / "crash.sh"
             crash_cmd.write_text("#!/usr/bin/env bash\nexit 1\n", encoding="utf-8")
             crash_cmd.chmod(0o755)
-
-            mock_aurora = mock_bin / "aurora"
-            mock_aurora.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
-            mock_aurora.chmod(0o755)
-
-            mock_so = root / "libVkLayer_aurora_overlay.so"
-            mock_so.write_bytes(b"\x7fELFwl_display_create_queue")
-            (layer_dir / "VkLayer_aurora_overlay.json").write_text(
-                f'{{"file_format_version":"1.0.0","layer":{{"name":"VK_LAYER_AURORA_overlay","library_path":"{mock_so}"}}}}',
-                encoding="utf-8",
-            )
 
             env = os.environ.copy()
             env.update({
@@ -2952,8 +2821,6 @@ class RunTests(unittest.TestCase):
                 "SAP_SKIP_COREDUMP_CHECK": "1",
                 "SAP_FORCE_LAUNCH_DURATION": "5",
                 "SAP_STEAM_LIBRARIES": str(steam_lib),
-                "SAP_AURORA_BIN": str(mock_aurora),
-                "SAP_AURORA_LAYER_DIRS": str(layer_dir),
                 "WAYLAND_DISPLAY": "wayland-0",
                 "NO_GUI": "1",
                 "GAMEID": "999993",
@@ -2977,8 +2844,7 @@ class RunTests(unittest.TestCase):
 
             res_doc = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(res_doc.returncode, 0, res_doc.stderr)
-            self.assertIn("Aurora client detected", res_doc.stdout)
-            self.assertIn("VK_LAYER_AURORA_overlay (native-wayland+x11)", res_doc.stdout)
+            self.assertIn("[OK] Official Steam launcher handler: steam.desktop", res_doc.stdout)
 
     def test_fh6_2483190_fhc20_gfx_ring_hang_detection_and_recovery_escalation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3164,7 +3030,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=1", res_dry.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_dry.stdout)
             self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res_dry.stdout)
-            self.assertNotIn("VKD3D_CONFIG=", res_dry.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
+            self.assertNotIn("descriptor_heap", res_dry.stdout)
 
 
 if __name__ == "__main__":
@@ -3188,13 +3055,6 @@ def setUpModule():
         "SAP_USB_DIR",
         "KEEP_OVERLAY",
         "NO_OVERLAY",
-        "FORCE_WAYLAND_OVERLAY",
-        "AURORA_VK_OVERLAY",
-        "DISABLE_AURORA_OVERLAY",
-        "STEAMINRUST_VK_OVERLAY_LIB",
-        "SAP_LAUNCHER_CLIENT",
-        "SAP_AURORA_BIN",
-        "SAP_AURORA_LAYER_DIRS",
         "PROTON_ENABLE_WAYLAND",
         "PROTON_USE_PIPEWIRE",
         "PROTON_USE_NTSYNC",

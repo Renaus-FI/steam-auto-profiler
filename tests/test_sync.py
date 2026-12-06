@@ -590,83 +590,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(rep3, "vr-run %command% +vr_fidelity_level_auto 0")
         self.assertEqual(prof3, {})
 
-    def _make_sample_aurora_app_ron(self, lib_dict):
-        import json as _json
-        import importlib.machinery as _mach
-        import importlib.util as _util
-        loader = _mach.SourceFileLoader("steam_auto_sync_ron", str(SYNC))
-        spec = _util.spec_from_loader(loader.name, loader)
-        mod = _util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        prefs = _json.dumps({
-            "library": _json.dumps(lib_dict, separators=(",", ":")),
-            "unrelated_key": {"keep": True, "count": 42},
-        }, separators=(",", ":"))
-        return (
-            "(\n"
-            '  storage: {\n'
-            '    "theme": "dark",\n'
-            f'    "prefs": {mod.encode_ron_string(prefs)},\n'
-            '    "window_pos": "(100,200)",\n'
-            '  },\n'
-            ")\n"
-        ), mod
-
-    def test_v245_aurora_libraries_and_app_ron_roundtrip(self):
-        import json as _json
-        aurora_lib = self.home / "aurora-games"
-        (aurora_lib / "steamapps" / "common" / "Aurora_VR").mkdir(parents=True)
-        (aurora_lib / "steamapps" / "common" / "Aurora_VR" / "openvr_api.dll").touch()
-        (aurora_lib / "steamapps" / "appmanifest_661001.acf").write_text(
-            '"AppState"\n{\n\t"appid"\t\t"661001"\n\t"installdir"\t\t"Aurora_VR"\n\t"name"\t\t"Aurora VR Game"\n}\n',
-            encoding="utf-8",
-        )
-        cfg_dir = self.home / ".config" / "steaminrust"
-        data_dir = self.home / ".local" / "share" / "steaminrust"
-        cfg_dir.mkdir(parents=True)
-        data_dir.mkdir(parents=True)
-        (cfg_dir / "libraries.txt").write_text(f"{aurora_lib}\n", encoding="utf-8")
-
-        app_ron = data_dir / "app.ron"
-        ron_text, mod = self._make_sample_aurora_app_ron({
-            "games": {
-                "730": {"args": "DXVK_HDR=1 %command% -novid", "notes": "preserve-me"},
-                "999888": {"args": "steam-auto-run %command%", "notes": "orphan"},
-            }
-        })
-        app_ron.write_text(ron_text, encoding="utf-8")
-        # Create old backups to verify pruning
-        for idx in (1, 2):
-            (data_dir / f"app.ron.bak.{idx}").write_text("old", encoding="utf-8")
-
-        # 1) --report lists both 730 and Aurora library VR title 661001
-        res_rep = self.run_sync("--report")
-        self.assertEqual(res_rep.returncode, 0, res_rep.stderr)
-        self.assertIn("661001", res_rep.stdout)
-
-        # 2) --sanitize updates app.ron cleanly, preserves notes & unrelated RON/JSON keys, assigns vr-run to 661001
-        res_san = self.run_sync("--sanitize", "--keep-backups", "1")
-        self.assertEqual(res_san.returncode, 0, res_san.stderr)
-        parsed = mod.extract_aurora_library(app_ron.read_text(encoding="utf-8"))
-        self.assertIsNotNone(parsed)
-        games = parsed["lib_data"]["games"]
-        self.assertEqual(games["730"]["args"], "steam-auto-run %command% -novid")
-        self.assertEqual(games["730"]["notes"], "preserve-me")
-        self.assertEqual(games["661001"]["args"], "vr-run %command%")
-        self.assertEqual(games["999888"]["args"], "steam-auto-run %command%")
-        self.assertEqual(games["999888"]["notes"], "orphan")
-        self.assertIn('"window_pos": "(100,200)"', app_ron.read_text(encoding="utf-8"))
-        prefs_obj = _json.loads(parsed["prefs_val"])
-        self.assertEqual(prefs_obj["unrelated_key"], {"keep": True, "count": 42})
-        self.assertEqual(len(list(data_dir.glob("app.ron.bak.*"))), 1)
-
-        # 3) --remove strips steam-auto-run from app.ron
-        res_rem = self.run_sync("--remove")
-        self.assertEqual(res_rem.returncode, 0, res_rem.stderr)
-        parsed_rem = mod.extract_aurora_library(app_ron.read_text(encoding="utf-8"))
-        self.assertEqual(parsed_rem["lib_data"]["games"]["730"]["args"], "%command% -novid")
-
-    def test_v245_aurora_running_guard(self):
+    def test_steam_running_guard(self):
+        import importlib.machinery
+        import importlib.util
         import os as _os
         import sys as _sys
         from unittest import mock as _mock
@@ -675,13 +601,8 @@ class SyncTests(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
-        data_dir = self.home / ".local" / "share" / "steaminrust"
-        data_dir.mkdir(parents=True)
-        ron_text, _ = self._make_sample_aurora_app_ron({"games": {}})
-        (data_dir / "app.ron").write_text(ron_text, encoding="utf-8")
-
         with _mock.patch.dict(_os.environ, {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local" / "share")}):
-            with _mock.patch.object(mod, "client_process_running", side_effect=lambda name: name == "aurora"):
+            with _mock.patch.object(mod, "client_process_running", side_effect=lambda name: name == "steam"):
                 with _mock.patch.object(_sys, "argv", ["steam-auto-sync"]):
                     rc = mod.main()
                     self.assertEqual(rc, 1)
@@ -707,13 +628,6 @@ def setUpModule():
         "SAP_USB_DIR",
         "KEEP_OVERLAY",
         "NO_OVERLAY",
-        "FORCE_WAYLAND_OVERLAY",
-        "AURORA_VK_OVERLAY",
-        "DISABLE_AURORA_OVERLAY",
-        "STEAMINRUST_VK_OVERLAY_LIB",
-        "SAP_LAUNCHER_CLIENT",
-        "SAP_AURORA_BIN",
-        "SAP_AURORA_LAYER_DIRS",
         "PROTON_ENABLE_WAYLAND",
         "PROTON_USE_PIPEWIRE",
         "PROTON_USE_NTSYNC",

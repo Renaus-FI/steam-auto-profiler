@@ -128,120 +128,6 @@ def data_home(home):
     return Path(xdg) if xdg else home / ".local/share"
 
 
-def discover_aurora_app_rons(home):
-    d_home = data_home(home)
-    out = []
-    seen = set()
-    for rel in ("steaminrust/app.ron", "aurora/app.ron"):
-        p = d_home / rel
-        if p.is_file():
-            rp = p.resolve()
-            if rp not in seen:
-                seen.add(rp)
-                out.append(p)
-    return out
-
-
-def parse_ron_string(text, start_quote):
-    if start_quote >= len(text) or text[start_quote] != '"':
-        raise ValueError("Expected opening quote for RON string")
-    i = start_quote + 1
-    out = []
-    while i < len(text):
-        c = text[i]
-        if c == '"':
-            return "".join(out), i + 1
-        if c == "\\":
-            i += 1
-            if i >= len(text):
-                raise ValueError("Unterminated escape in RON string")
-            esc = text[i]
-            if esc == "n":
-                out.append("\n")
-            elif esc == "r":
-                out.append("\r")
-            elif esc == "t":
-                out.append("\t")
-            elif esc == "\\":
-                out.append("\\")
-            elif esc == '"':
-                out.append('"')
-            elif esc == "'":
-                out.append("'")
-            elif esc == "0":
-                out.append("\0")
-            elif esc == "x" and i + 2 < len(text):
-                out.append(chr(int(text[i + 1 : i + 3], 16)))
-                i += 2
-            elif esc == "u" and i + 1 < len(text) and text[i + 1] == "{":
-                end = text.index("}", i + 2)
-                out.append(chr(int(text[i + 2 : end], 16)))
-                i = end
-            else:
-                out.append(esc)
-        else:
-            out.append(c)
-        i += 1
-    raise ValueError("Unterminated RON string")
-
-
-def encode_ron_string(val):
-    out = ['"']
-    for c in val:
-        if c == "\\":
-            out.append("\\\\")
-        elif c == '"':
-            out.append('\\"')
-        elif c == "\n":
-            out.append("\\n")
-        elif c == "\r":
-            out.append("\\r")
-        elif c == "\t":
-            out.append("\\t")
-        elif ord(c) < 0x20:
-            out.append(f"\\x{ord(c):02x}")
-        else:
-            out.append(c)
-    out.append('"')
-    return "".join(out)
-
-
-def extract_aurora_library(app_ron_text):
-    """Locate ext_data['library'] JSON inside eframe app.ron without mutating unrelated keys."""
-    m_prefs = re.search(r'"prefs"\s*:\s*"', app_ron_text)
-    if not m_prefs:
-        return None
-    prefs_q_start = m_prefs.end() - 1
-    prefs_val, prefs_q_end = parse_ron_string(app_ron_text, prefs_q_start)
-
-    m_lib = re.search(r'"library"\s*:\s*"', prefs_val)
-    if not m_lib:
-        return None
-    lib_q_start = m_lib.end() - 1
-    lib_json_str, lib_q_end = parse_ron_string(prefs_val, lib_q_start)
-    lib_data = json.loads(lib_json_str)
-    if not isinstance(lib_data, dict):
-        return None
-    return {
-        "prefs_val": prefs_val,
-        "prefs_span": (prefs_q_start, prefs_q_end),
-        "lib_span": (lib_q_start, lib_q_end),
-        "lib_data": lib_data,
-    }
-
-
-def apply_aurora_library_update(app_ron_text, parsed, lib_data):
-    lib_json_str = json.dumps(lib_data, separators=(",", ":"), ensure_ascii=False)
-    l_start, l_end = parsed["lib_span"]
-    new_prefs = (
-        parsed["prefs_val"][:l_start]
-        + encode_ron_string(lib_json_str)
-        + parsed["prefs_val"][l_end:]
-    )
-    p_start, p_end = parsed["prefs_span"]
-    return app_ron_text[:p_start] + encode_ron_string(new_prefs) + app_ron_text[p_end:]
-
-
 def uses_vr_wrapper(launch_options):
     """Return True if launch_options intentionally delegates to vr-run."""
     if not launch_options or not launch_options.strip():
@@ -838,21 +724,12 @@ def migrate_cachy_profiles(home, dry_run=False):
 
 def discover_libraries(home):
     d_home = data_home(home)
-    c_home = config_home(home)
     candidates = [
         d_home / "Steam" if os.environ.get("XDG_DATA_HOME") else home / ".local/share/Steam",
         home / ".local/share/Steam",
         home / ".steam/steam",
         home / ".var/app/com.valvesoftware.Steam/.local/share/Steam",
-        d_home / "steaminrust/Steam",
-        d_home / "aurora/Steam",
     ]
-    for libs_file in (c_home / "steaminrust/libraries.txt", c_home / "aurora/libraries.txt"):
-        if libs_file.is_file():
-            for raw_line in libs_file.read_text(encoding="utf-8", errors="ignore").splitlines():
-                p = Path(raw_line.strip())
-                if str(p):
-                    candidates.append(p)
     roots, seen = [], set()
     for candidate in candidates:
         if not (candidate / "steamapps").is_dir():
@@ -964,35 +841,28 @@ def main():
         if not args.sanitize:
             return 0
 
-    app_rons = discover_aurora_app_rons(home)
-
     if not args.dry_run and not args.report:
         steam_running = client_process_running("steam")
-        aurora_running = bool(app_rons) and client_process_running("aurora")
-        if (steam_running or aurora_running) and args.wait_for_steam_exit:
+        if steam_running and args.wait_for_steam_exit:
             deadline = time.monotonic() + max(0, args.steam_exit_timeout)
-            print("Steam/Aurora is running; waiting for exit before syncing.")
-            while (steam_running or aurora_running) and time.monotonic() < deadline:
+            print("Steam is running; waiting for exit before syncing.")
+            while steam_running and time.monotonic() < deadline:
                 time.sleep(2)
                 steam_running = client_process_running("steam")
-                aurora_running = bool(app_rons) and client_process_running("aurora")
-            if steam_running or aurora_running:
+            if steam_running:
                 print(
-                    f"Error: Steam/Aurora did not exit within {args.steam_exit_timeout} seconds.",
+                    f"Error: Steam did not exit within {args.steam_exit_timeout} seconds.",
                     file=sys.stderr,
                 )
                 return 1
         elif steam_running:
             print("Error: Close Steam completely before syncing.", file=sys.stderr)
             return 1
-        elif aurora_running:
-            print("Error: Close Aurora completely before syncing.", file=sys.stderr)
-            return 1
 
     roots = discover_libraries(home)
 
-    if not roots and not app_rons:
-        print("No Steam or Aurora installation directory found.", file=sys.stderr)
+    if not roots:
+        print("No Steam installation directory found.", file=sys.stderr)
         return 1
 
     skip_re = re.compile(
@@ -1066,24 +936,6 @@ def main():
                             synced_appids.add(appid)
                 shortcuts.update(discover_shortcuts(steam_root))
 
-            for app_ron in app_rons:
-                try:
-                    parsed = extract_aurora_library(app_ron.read_text(encoding="utf-8", errors="ignore"))
-                except (OSError, ValueError, json.JSONDecodeError):
-                    parsed = None
-                if not parsed:
-                    continue
-                agames = parsed["lib_data"].get("games") or {}
-                if isinstance(agames, dict):
-                    for appid, gset in agames.items():
-                        if not isinstance(gset, dict):
-                            continue
-                        a_args = str(gset.get("args") or "")
-                        if uses_vr_wrapper(a_args):
-                            vr_appids.add(str(appid))
-                        elif args.wrapper in a_args:
-                            synced_appids.add(str(appid))
-
             all_entries = [(appid, name, "steam", "") for appid, name in all_games.items()]
             for sc_id, sc in shortcuts.items():
                 if sc_id not in all_games:
@@ -1124,7 +976,7 @@ def main():
                 widths = tuple(max(len(header), 1) for header in headers)
                 print(" | ".join(value.ljust(width) for value, width in zip(headers, widths)))
                 print("-+-".join("-" * width for width in widths))
-                print("No installed Steam or Aurora games found.")
+                print("No installed Steam games found.")
             return 0
 
         detector = find_detector(home)
@@ -1298,132 +1150,6 @@ def main():
                 print(f"{prefix}{action} {len(changed)} game(s) in profile {config.parent.parent.name}:")
                 for appid, name in changed:
                     print(f"  {'-' if args.remove else '+'} [{appid}] {name}")
-
-        for app_ron in app_rons:
-            raw_ron = app_ron.read_text(encoding="utf-8", errors="ignore")
-            try:
-                parsed = extract_aurora_library(raw_ron)
-            except (ValueError, json.JSONDecodeError):
-                parsed = None
-            if not parsed:
-                continue
-            lib_data = parsed["lib_data"]
-            agames = lib_data.setdefault("games", {})
-            if not isinstance(agames, dict):
-                continue
-
-            ron_changed = []
-            for appid, name in sorted(all_games.items(), key=lambda item: item[1].lower()):
-                effective_wrapper = args.wrapper
-                if not args.remove and args.wrapper == "steam-auto-run" and is_vr_appid(detector, appid, vr_cache):
-                    effective_wrapper = "vr-run"
-
-                entry = agames.get(appid)
-                if entry is None:
-                    if args.remove:
-                        continue
-                    agames[appid] = {
-                        "args": f"{effective_wrapper} %command%",
-                        "disabled_dlc": [],
-                        "enabled_dlc": [],
-                        "branch": "",
-                        "beta_code": "",
-                        "auto_update": 0,
-                        "background": 0,
-                        "controller": 0,
-                        "overlay_on": True,
-                        "private": False,
-                        "language": "",
-                        "notes": "",
-                        "cloud_off": False,
-                    }
-                    ron_changed.append((appid, name))
-                    continue
-
-                if not isinstance(entry, dict):
-                    continue
-                current = str(entry.get("args") or "")
-                if not args.remove and args.wrapper == "steam-auto-run" and has_vr_launch_flag(current):
-                    effective_wrapper = "vr-run"
-
-                if args.remove:
-                    if args.wrapper not in current:
-                        continue
-                    replacement = re.sub(
-                        rf"\b{re.escape(args.wrapper)}\s+%command%", "%command%", current
-                    ).strip()
-                    if replacement == "%command%":
-                        replacement = ""
-                elif args.sanitize:
-                    if uses_vr_wrapper(current):
-                        continue
-                    if effective_wrapper == "vr-run" and current.strip() in ("", "%command%"):
-                        replacement = "vr-run %command%"
-                    else:
-                        profile_dir = cfg_home / "steam-auto-profiler/profiles"
-                        replacement, _ = sanitize_launch_option(
-                            appid,
-                            current,
-                            profile_dir,
-                            dry_run=args.dry_run,
-                            write_profile=False,
-                            wrapper=effective_wrapper,
-                        )
-                    if replacement == current:
-                        continue
-                else:
-                    if uses_vr_wrapper(current) and args.wrapper not in VR_WRAPPERS:
-                        continue
-                    if effective_wrapper in VR_WRAPPERS:
-                        if uses_vr_wrapper(current):
-                            continue
-                        if any(w in current.split() for w in WRAPPERS):
-                            profile_dir = cfg_home / "steam-auto-profiler/profiles"
-                            replacement, _ = sanitize_launch_option(
-                                appid,
-                                current,
-                                profile_dir,
-                                dry_run=args.dry_run,
-                                write_profile=False,
-                                wrapper="vr-run",
-                            )
-                        elif "%command%" in current:
-                            replacement = current.replace(
-                                "%command%", f"{effective_wrapper} %command%", 1
-                            )
-                        elif current.strip():
-                            replacement = f"{effective_wrapper} %command% {current.strip()}"
-                        else:
-                            replacement = f"{effective_wrapper} %command%"
-                    else:
-                        if args.wrapper in current:
-                            continue
-                        if "%command%" in current:
-                            replacement = current.replace(
-                                "%command%", f"{effective_wrapper} %command%", 1
-                            )
-                        elif current.strip():
-                            replacement = f"{effective_wrapper} %command% {current.strip()}"
-                        else:
-                            replacement = f"{effective_wrapper} %command%"
-
-                if replacement == current:
-                    continue
-                entry["args"] = replacement
-                ron_changed.append((appid, name))
-
-            if ron_changed and not args.dry_run:
-                backup = app_ron.with_name(f"app.ron.bak.{time.time_ns()}")
-                shutil.copy2(app_ron, backup)
-                prune_backups(app_ron, args.keep_backups, pattern="app.ron.bak.*")
-                output_ron = apply_aurora_library_update(raw_ron, parsed, lib_data)
-                locked_write(app_ron, output_ron)
-
-            prefix = "[DRY-RUN] " if args.dry_run else ""
-            action = "Removed from" if args.remove else "Updated"
-            print(f"{prefix}{action} {len(ron_changed)} game(s) in Aurora ({app_ron.parent.name}):")
-            for appid, name in ron_changed:
-                print(f"  {'-' if args.remove else '+'} [{appid}] {name}")
     finally:
         if write_lock is not None:
             fcntl.flock(write_lock.fileno(), fcntl.LOCK_UN)

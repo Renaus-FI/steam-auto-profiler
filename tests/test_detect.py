@@ -902,35 +902,20 @@ class DetectTests(unittest.TestCase):
             self.assertTrue(rep_dll["is_vr"], f"Expected is_vr=True for {dll}")
             self.assertEqual(rep_dll["class"], "vr")
 
-    def test_v245_aurora_library_discovery_overlay_mode_and_pipewire(self):
-        aurora_lib = self.home / "aurora-library"
-        game_dir = aurora_lib / "steamapps" / "common" / "Aurora_Direct"
-        game_dir.mkdir(parents=True)
-        (game_dir / "game.exe").touch()
-        (aurora_lib / "steamapps" / "appmanifest_551234.acf").write_text(
-            '"AppState"\n{\n\t"appid"\t\t"551234"\n\t"installdir"\t\t"Aurora_Direct"\n\t"name"\t\t"Aurora Direct Title"\n}\n',
+    def test_official_steam_wayland_overlay_pipewire_and_ble_hidraw(self):
+        self.create_game("551234", "Native Wayland Game", files=("game.exe",))
+        hidraw_dir = self.home / "hidraw-ble"
+        (hidraw_dir / "hidraw0" / "device").mkdir(parents=True)
+        (hidraw_dir / "hidraw0" / "device" / "uevent").write_text(
+            "HID_ID=0005:000028DE:00001305\nHID_NAME=Steam Controller\nHID_UNIQ=AA:BB:CC:DD:EE:FF\nMODALIAS=hid:b0005g0001v000028DEp00001305\n",
             encoding="utf-8",
         )
-        cfg_dir = self.home / ".config" / "steaminrust"
-        cfg_dir.mkdir(parents=True)
-        (cfg_dir / "libraries.txt").write_text(f"{aurora_lib}\n", encoding="utf-8")
-
-        aurora_bin = self.home / "aurora"
-        aurora_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        aurora_bin.chmod(0o755)
-        layer_dir = self.home / "layers"
-        layer_dir.mkdir(parents=True)
-        layer_so = self.home / "libVkLayer_aurora_overlay.so"
-        layer_so.write_bytes(b"\x7fELF")
-        (layer_dir / "VkLayer_aurora_overlay.json").write_text(
-            f'{{"file_format_version":"1.0.0","layer":{{"name":"VK_LAYER_AURORA_overlay","library_path":"{layer_so}"}}}}',
-            encoding="utf-8",
-        )
+        empty_usb = self.home / "usb-empty"
+        empty_usb.mkdir(parents=True)
 
         env = os.environ.copy()
         for key in (
-            "KEEP_OVERLAY", "NO_OVERLAY", "FORCE_WAYLAND_OVERLAY", "AURORA_VK_OVERLAY",
-            "DISABLE_AURORA_OVERLAY", "SAP_LAUNCHER_CLIENT", "PROTON_ENABLE_WAYLAND", "PROTON_USE_PIPEWIRE",
+            "KEEP_OVERLAY", "NO_OVERLAY", "PROTON_ENABLE_WAYLAND", "PROTON_USE_PIPEWIRE",
         ):
             env.pop(key, None)
         env.update({
@@ -938,36 +923,24 @@ class DetectTests(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.home / ".config"),
             "XDG_DATA_HOME": str(self.home / ".local" / "share"),
             "WAYLAND_DISPLAY": "wayland-0",
-            "SAP_AURORA_BIN": str(aurora_bin),
-            "SAP_AURORA_LAYER_DIRS": str(layer_dir),
+            "SAP_USB_DIR": str(empty_usb),
+            "SAP_HIDRAW_DIR": str(hidraw_dir),
             "KEEP_OVERLAY": "1",
-            "AURORA_VK_OVERLAY": "1",
         })
 
-        res_aurora = subprocess.run([str(DETECT), "--json", "551234"], env=env, text=True, capture_output=True, check=True)
-        rep_aurora = json.loads(res_aurora.stdout)
-        self.assertEqual(rep_aurora["launcher_client"], "aurora")
-        self.assertTrue(rep_aurora["aurora_installed"])
-        self.assertTrue(rep_aurora["aurora_overlay_layer"])
-        self.assertEqual(rep_aurora["overlay_mode"], "aurora-native-wayland")
-        self.assertTrue(rep_aurora["pipewire_audio"])
-        self.assertIn("pipewire", rep_aurora["proton_add_config"].split(","))
-        self.assertIn("wayland", rep_aurora["proton_add_config"].split(","))
-
-        # Steam + KEEP_OVERLAY=1 switches to steam-xwayland-bridge, keeping pipewire and dropping wayland
-        steam_env = {**env, "SAP_LAUNCHER_CLIENT": "steam"}
-        steam_env.pop("AURORA_VK_OVERLAY", None)
-        res_steam = subprocess.run([str(DETECT), "--inspect", "--json", "551234"], env=steam_env, text=True, capture_output=True, check=True)
-        rep_steam = json.loads(res_steam.stdout)
-        self.assertEqual(rep_steam["launcher_client"], "steam")
-        self.assertEqual(rep_steam["overlay_mode"], "steam-xwayland-bridge")
-        self.assertIn("pipewire", rep_steam["proton_add_config"].split(","))
-        self.assertNotIn("wayland", rep_steam["proton_add_config"].split(","))
+        res = subprocess.run([str(DETECT), "--json", "551234"], env=env, text=True, capture_output=True, check=True)
+        rep = json.loads(res.stdout)
+        self.assertEqual(rep["launcher_client"], "steam")
+        self.assertEqual(rep["overlay_mode"], "steam-overlay")
+        self.assertTrue(rep["pipewire_audio"])
+        self.assertEqual(rep["steam_controller_mode"], "wayland-hdr")
+        self.assertIn("pipewire", rep["proton_add_config"].split(","))
+        self.assertIn("wayland", rep["proton_add_config"].split(","))
 
         # Explicit PROTON_USE_PIPEWIRE=0 disables pipewire token
         res_nopw = subprocess.run(
             [str(DETECT), "--json", "551234"],
-            env={**steam_env, "PROTON_USE_PIPEWIRE": "0"},
+            env={**env, "PROTON_USE_PIPEWIRE": "0"},
             text=True,
             capture_output=True,
             check=True,
@@ -997,13 +970,6 @@ def setUpModule():
         "SAP_USB_DIR",
         "KEEP_OVERLAY",
         "NO_OVERLAY",
-        "FORCE_WAYLAND_OVERLAY",
-        "AURORA_VK_OVERLAY",
-        "DISABLE_AURORA_OVERLAY",
-        "STEAMINRUST_VK_OVERLAY_LIB",
-        "SAP_LAUNCHER_CLIENT",
-        "SAP_AURORA_BIN",
-        "SAP_AURORA_LAYER_DIRS",
         "PROTON_ENABLE_WAYLAND",
         "PROTON_USE_PIPEWIRE",
         "PROTON_USE_NTSYNC",

@@ -938,7 +938,7 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     AUTO_VK_VIDEO_DECODE=1
     if [[ "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ]]; then
         AUTO_TRANSFER_QUEUE=1
-        if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
+        if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "548430" && "$APPID" != "1172620" ]]; then
             AUTO_OPTISCALER=1
         fi
     fi
@@ -995,11 +995,15 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     AUTO_REFLEX_LAYER=0
     AUTO_VK_VIDEO_DECODE=0
     AUTO_AFMF=0
-    AUTO_OPTISCALER=0
-    if [[ "$APPID" == "2668510" ]]; then
-        AUTO_REASON="Red Dead Redemption (AppID 2668510) Rockstar Launcher + RADV GFX1201 stability guard: SafeDX12 (no_upload_hvv,dxr12; no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + no OptiScaler"
+    if [[ "$GPU_VENDOR" == "amd" && ( "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ) ]]; then
+        AUTO_OPTISCALER=1
     else
-        AUTO_REASON="Red Dead Redemption 2 (AppID 1174180) Rockstar Launcher + RAGE Vulkan/DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + no OptiScaler"
+        AUTO_OPTISCALER=0
+    fi
+    if [[ "$APPID" == "2668510" ]]; then
+        AUTO_REASON="Red Dead Redemption (AppID 2668510) Rockstar Launcher + RADV GFX1201 stability guard: SafeDX12 (no_upload_hvv,dxr12; no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + isolated OptiScaler (dbghelp.dll -> FSR 4.1.1)"
+    else
+        AUTO_REASON="Red Dead Redemption 2 (AppID 1174180) Rockstar Launcher + RAGE Vulkan/DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + isolated OptiScaler (dbghelp.dll -> FSR 4.1.1)"
     fi
 fi
 if [[ "$AUTO_AFMF_INSTALLED" -eq 1 &&
@@ -1335,7 +1339,6 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     USE_SAFEDX12=1
     AUTO_SAFEDX12=1
     AUTO_CEF_FIX=1
-    USE_FSR4=0
     AUTO_HDR_SWITCH=0
     AUTO_OVERLAY_MODE="disabled"
     USE_BLEEDING_EDGE=0
@@ -1348,8 +1351,6 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     AUTO_VK_VIDEO_DECODE=0
     USE_AFMF=0
     AUTO_AFMF=0
-    USE_OPTISCALER=0
-    AUTO_OPTISCALER=0
     if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
         AUTO_STEAM_CONTROLLER_MODE="xwayland"
         SC_FORCE_XWAYLAND=1
@@ -1413,8 +1414,9 @@ if [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
         COMPAT_TOKENS+=("lowlatencylayer")
     fi
 fi
-if [[ "$APPID" != "2668510" && "$APPID" != "1174180" && "${FSR4:-${USE_FSR4:-1}}" -ne 0 && "${PROTON_FSR4_UPGRADE:-1}" != "0" ]] && {
+if [[ "${FSR4:-${USE_FSR4:-1}}" -ne 0 && "${PROTON_FSR4_UPGRADE:-1}" != "0" ]] && {
     [[ "$AUTO_BLEEDING_EDGE" -eq 1 ]] ||
+    [[ "$AUTO_OPTISCALER" -eq 1 ]] ||
     [[ "$AUTO_CLASS" == "native-fsr4" || "$AUTO_CLASS" == "native-fsr" || "$AUTO_CLASS" == "legacy-upscaler" ||
        ( "$AUTO_ENGINE_UE" -eq 1 && "$USE_CONSERVATIVE" -eq 0 ) ||
        "${FSR4:-0}" -eq 1 || "${PROTON_FSR4_UPGRADE:-0}" -eq 1 ]];
@@ -1527,7 +1529,7 @@ print(json.dumps({
         "USE_OPTISCALER": def_opti,
         "USE_AFMF": def_afmf,
         "USE_SHARPEN": "0",
-        "USE_FSR4": "0" if appid in ("2668510", "1174180") else "1",
+        "USE_FSR4": "1",
         "USE_MLFG": "0",
         "AUTO_HDR_SWITCH": def_hdr,
         "USE_STEAM_CONTROLLER": "auto",

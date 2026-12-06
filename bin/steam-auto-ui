@@ -1451,7 +1451,6 @@ def validate_profile(
             ("USE_XWAYLAND", "1"),
             ("USE_SAFEDX12", "1"),
             ("USE_CEF_FIX", "1"),
-            ("USE_FSR4", "0"),
             ("USE_KEEP_OVERLAY", "0"),
             ("USE_NO_OVERLAY", "1"),
             ("PROTON_USE_WOW64", "0"),
@@ -1461,15 +1460,16 @@ def validate_profile(
             ("USE_VK_VIDEO_DECODE", "0"),
             ("USE_AFMF", "0"),
             ("USE_MLFG", "0"),
-            ("USE_OPTISCALER", "0"),
             ("AUTO_HDR_SWITCH", "0"),
         ):
             if norm.get(rdr_key) != rdr_val:
                 norm[rdr_key] = rdr_val
                 rdr_adjusted = True
+        if norm.get("USE_OPTISCALER") == "1" and norm.get("PROTON_OPTISCALER_NAME", "").strip().lower() in ("", "dxgi.dll"):
+            norm["PROTON_OPTISCALER_NAME"] = "dbghelp.dll"
         if rdr_adjusted:
             warnings.append(
-                f"Rockstar Games title (AppID {str(appid).strip()}) enforces Safe DX12, XWayland, CEF fix, PROTON_USE_WOW64=0, and disables OptiScaler, FSR 4, and overlay hooks for Rockstar Launcher/RADV stability."
+                f"Rockstar Games title (AppID {str(appid).strip()}) enforces Safe DX12, XWayland, CEF fix, PROTON_USE_WOW64=0, and disables overlay/bleeding-edge hooks while keeping isolated OptiScaler (dbghelp.dll) + FSR 4.1.1 available."
             )
 
     if game_class == "competitive-anticheat":
@@ -1961,11 +1961,13 @@ class ProfilerBackend:
         profile["VRR_CAP"] = ""
 
         aid = str(appid).strip()
+        gpu_vendor, is_rdna3, is_rdna4 = self._detect_gpu_caps()
+        rockstar_optiscaler = "1" if (gpu_vendor == "amd" and (is_rdna3 or is_rdna4)) else "0"
         rockstar_defaults = {
             "USE_XWAYLAND": "1",
             "USE_SAFEDX12": "1",
             "USE_CEF_FIX": "1",
-            "USE_FSR4": "0",
+            "USE_FSR4": "1",
             "USE_KEEP_OVERLAY": "0",
             "USE_NO_OVERLAY": "1",
             "PROTON_USE_WOW64": "0",
@@ -1975,9 +1977,11 @@ class ProfilerBackend:
             "USE_VK_VIDEO_DECODE": "0",
             "USE_AFMF": "0",
             "USE_MLFG": "0",
-            "USE_OPTISCALER": "0",
+            "USE_OPTISCALER": rockstar_optiscaler,
             "AUTO_HDR_SWITCH": "0",
         }
+        if rockstar_optiscaler == "1":
+            rockstar_defaults["PROTON_OPTISCALER_NAME"] = "dbghelp.dll"
         if game is not None and isinstance(game.get("smart_defaults"), dict) and game["smart_defaults"]:
             for k, v in game["smart_defaults"].items():
                 if k in profile:
@@ -2034,7 +2038,6 @@ class ProfilerBackend:
             is_tool_or_2d = aid in {"480", "4690330", "228980", "975370"}
             is_ue = is_drg
 
-        gpu_vendor, is_rdna3, is_rdna4 = self._detect_gpu_caps()
         if gpu_vendor == "amd":
             profile["USE_NATIVE_ANTILAG"] = "1"
             profile["USE_VK_VIDEO_DECODE"] = "0" if is_guarded_rdna4 else "1"

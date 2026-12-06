@@ -1863,8 +1863,9 @@ if [[ "$APPID" == "548430" ]]; then
 fi
 
 # Built-in Per-AppID Compatibility Rule: Red Dead Redemption (2668510) & RDR 2 (1174180)
-# Prevents RADV GFX1201 / Mesa 27 descriptor_heap crashes, OptiScaler/fakenvapi dxgi.dll injection
-# into Rockstar Games Launcher, Wayland/WoW64/overlay CEF failures, and HVV upload stalls.
+# Keeps Rockstar Launcher + RADV GFX1201 stability guards (SafeDX12, XWayland, CEF fix,
+# PROTON_USE_WOW64=0, clean LD_PRELOAD, no overlay) while isolating OptiScaler (dbghelp.dll
+# + ProcessFilter.TargetProcessName) from Launcher.exe / SocialClubHelper.exe for FSR 4.1.1.
 if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     USE_XWAYLAND=1
     if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
@@ -1872,9 +1873,6 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     fi
     USE_SAFEDX12=1
     USE_CEF_FIX=1
-    USE_OPTISCALER=0
-    USE_FSR4=0
-    FSR4=0
     USE_NO_OVERLAY=1
     USE_KEEP_OVERLAY=0
     USE_BLEEDING_EDGE=0
@@ -1887,8 +1885,6 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     AUTO_HDR_SWITCH=0
     PROFILE_PROTON_USE_WOW64_ZERO=1
     export PROTON_VKD3D_LOWLATENCY=0
-    export PROTON_USE_OPTISCALER=0
-    export PROTON_FSR4_UPGRADE=0
     export PROTON_USE_WOW64=0
     export LOW_LATENCY_LAYER=0
     export LOW_LATENCY_LAYER_REFLEX=0
@@ -1896,9 +1892,19 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     export DISABLE_VK_LAYER_VALVE_steam_overlay_1=1
     unset ENABLE_VK_LAYER_VALVE_steam_overlay_1
     unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
-    unset PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG
-    unset PROTON_FSR4_RDNA3_UPGRADE PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE
     unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
+    if [[ "$USE_OPTISCALER" -eq 1 ]]; then
+        if [[ "$APPID" == "2668510" ]]; then
+            ROCKSTAR_OPTISCALER_TARGET="RDR.exe"
+        else
+            ROCKSTAR_OPTISCALER_TARGET="RDR2.exe"
+        fi
+        export PROTON_OPTISCALER_NAME="${PROTON_OPTISCALER_NAME:-dbghelp.dll}"
+        export PROTON_OPTISCALER_CONFIG="${PROTON_OPTISCALER_CONFIG:-ProcessFilter.TargetProcessName=${ROCKSTAR_OPTISCALER_TARGET};Log.LogToFile=false}"
+    else
+        export PROTON_USE_OPTISCALER=0
+        unset PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG
+    fi
 fi
 
 # Mutual exclusion: never stack OptiScaler + VK_LAYER_AFMF simultaneously (swapchain/DXGI conflict)
@@ -2327,7 +2333,7 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
     done
     if [[ "$APPID" == "1172620" || "$APPID" == "2483190" || "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
         if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
-            _strip_re='wayland|noopwr|vkd3dbindlesstb|vkd3dlowlatency|lowlatencylayer|fsr4|wow64|optiscaler'
+            _strip_re='wayland|noopwr|vkd3dbindlesstb|vkd3dlowlatency|lowlatencylayer|wow64'
         else
             _strip_re='vkd3dbindlesstb|vkd3dlowlatency'
         fi
@@ -2356,6 +2362,7 @@ if [[ "$USE_SAFE_BASELINE" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; then
     export PROTON_USE_WOW64=0
     export PROTON_FSR4_UPGRADE=0
     export PROTON_USE_OPTISCALER=0
+    unset PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG
     export LOW_LATENCY_LAYER=0
     export LOW_LATENCY_LAYER_REFLEX=0
     export ENABLE_LAYER_MESA_ANTI_LAG=0
@@ -2681,6 +2688,134 @@ PY
         fi
     done < <(list_steam_library_paths)
     (( prev_nullglob == 1 )) || shopt -u nullglob
+}
+
+configure_rockstar_optiscaler_ini() {
+    local appid="$1"
+    [[ "$USE_OPTISCALER" -eq 1 ]] || return 0
+    [[ "$appid" == "2668510" || "$appid" == "1174180" ]] || return 0
+
+    local target_exe="RDR2.exe"
+    [[ "$appid" == "2668510" ]] && target_exe="RDR.exe"
+
+    local lib umu_dir ini_path
+    while IFS= read -r lib; do
+        [[ -n "$lib" && -d "$lib/steamapps/compatdata/${appid}" ]] || continue
+        umu_dir="$lib/steamapps/compatdata/${appid}/pfx/drive_c/windows/system32/umu"
+        [[ -d "$umu_dir" ]] || continue
+        if [[ "${PROTON_OPTISCALER_NAME:-dbghelp.dll}" != "dxgi.dll" && -e "$umu_dir/dxgi.dll" ]]; then
+            rm -f -- "$umu_dir/dxgi.dll" 2>/dev/null || true
+        fi
+        ini_path="$umu_dir/OptiScaler.ini"
+        if [[ -f "$ini_path" ]] && command -v python3 >/dev/null 2>&1; then
+            python3 - "$ini_path" "$target_exe" <<'PY' 2>/dev/null || true
+import pathlib
+import re
+import sys
+
+ini_path = pathlib.Path(sys.argv[1])
+target_exe = sys.argv[2]
+rockstar_exclusions = (
+    "Launcher.exe",
+    "LauncherPatcher.exe",
+    "SocialClubHelper.exe",
+    "RockstarService.exe",
+    "PlayRDR.exe",
+    "PlayRDR2.exe",
+)
+
+try:
+    original = ini_path.read_text(encoding="utf-8", errors="ignore")
+except OSError:
+    sys.exit(0)
+
+lines = original.splitlines()
+out: list[str] = []
+current_section = ""
+seen_pf_section = False
+seen_log_section = False
+seen_target = False
+seen_excl = False
+seen_log_file = False
+
+def flush_section_defaults(section_name: str) -> None:
+    global seen_target, seen_excl, seen_log_file
+    if section_name == "processfilter":
+        if not seen_target:
+            out.append(f"TargetProcessName={target_exe}")
+            seen_target = True
+        if not seen_excl:
+            out.append("ProcessExclusionList=" + "|".join(rockstar_exclusions))
+            seen_excl = True
+    elif section_name == "log":
+        if not seen_log_file:
+            out.append("LogToFile=false")
+            seen_log_file = True
+
+for line in lines:
+    stripped = line.strip()
+    sec_match = re.match(r"^\[([^\]]+)\]\s*$", stripped)
+    if sec_match:
+        flush_section_defaults(current_section)
+        current_section = sec_match.group(1).strip().lower()
+        if current_section == "processfilter":
+            seen_pf_section = True
+        elif current_section == "log":
+            seen_log_section = True
+        out.append(line)
+        continue
+
+    if stripped and not stripped.startswith((";", "#")) and "=" in line:
+        key_raw, val_raw = line.split("=", 1)
+        key_low = key_raw.strip().lower()
+        if current_section == "processfilter" and key_low == "targetprocessname":
+            out.append(f"TargetProcessName={target_exe}")
+            seen_target = True
+            continue
+        if current_section == "processfilter" and key_low == "processexclusionlist":
+            existing = [p.strip() for p in val_raw.strip().split("|") if p.strip()]
+            existing_low = {p.lower() for p in existing}
+            for ex in rockstar_exclusions:
+                if ex.lower() not in existing_low:
+                    existing.append(ex)
+                    existing_low.add(ex.lower())
+            out.append("ProcessExclusionList=" + "|".join(existing))
+            seen_excl = True
+            continue
+        if key_low == "executablename":
+            out.append(f"ExecutableName={target_exe}")
+            continue
+        if current_section == "log" and key_low == "logtofile":
+            out.append("LogToFile=false")
+            seen_log_file = True
+            continue
+        if current_section == "log" and key_low == "openconsole":
+            out.append("OpenConsole=false")
+            continue
+
+    out.append(line)
+
+flush_section_defaults(current_section)
+
+if not seen_pf_section:
+    if out and out[-1] != "":
+        out.append("")
+    out.append("[ProcessFilter]")
+    out.append(f"TargetProcessName={target_exe}")
+    out.append("ProcessExclusionList=" + "|".join(rockstar_exclusions))
+
+if not seen_log_section:
+    if out and out[-1] != "":
+        out.append("")
+    out.append("[Log]")
+    out.append("LogToFile=false")
+
+updated = "\n".join(out) + "\n"
+if updated != original:
+    ini_path.write_text(updated, encoding="utf-8")
+PY
+        fi
+    done < <(list_steam_library_paths)
 }
 
 repair_prefix_vcruntime140() {
@@ -3219,7 +3354,11 @@ if [[ "${USE_AFMF:-0}" -eq 1 || "${USE_OPTISCALER:-0}" -eq 1 || "${USE_BLEEDING_
 fi
 
 if [[ "$DRY_RUN" -eq 0 && "$CONFIGURE_ONLY" -eq 0 && "${NATIVE_RUNTIME:-0}" -ne 1 && "$APPID" =~ ^[0-9]+$ ]]; then
-    cleanup_stale_prefix_optiscaler "$APPID"
+    if [[ "$USE_OPTISCALER" -eq 0 ]]; then
+        cleanup_stale_prefix_optiscaler "$APPID"
+    elif [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+        configure_rockstar_optiscaler_ini "$APPID"
+    fi
     repair_prefix_vcruntime140 "$APPID"
 fi
 

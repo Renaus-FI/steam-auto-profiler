@@ -1026,19 +1026,20 @@ class DetectTests(unittest.TestCase):
             self.assertTrue(rep["safedx12"])
             self.assertTrue(rep["xwayland"])
             self.assertTrue(rep["cef_fix"])
-            self.assertFalse(rep["optiscaler"])
+            self.assertTrue(rep["optiscaler"])
             self.assertFalse(rep["bleeding_edge"])
             self.assertFalse(rep["transfer_queue"])
             self.assertFalse(rep["reflex_layer"])
             self.assertFalse(rep["vk_video_decode"])
             self.assertFalse(rep["afmf"])
             self.assertEqual(rep["overlay_mode"], "disabled")
-            self.assertEqual(rep["smart_defaults"]["USE_FSR4"], "0")
-            self.assertEqual(rep["smart_defaults"]["USE_OPTISCALER"], "0")
+            self.assertEqual(rep["smart_defaults"]["USE_FSR4"], "1")
+            self.assertEqual(rep["smart_defaults"]["USE_OPTISCALER"], "1")
             self.assertEqual(rep["smart_defaults"]["USE_SAFEDX12"], "1")
             self.assertEqual(rep["smart_defaults"]["USE_XWAYLAND"], "1")
             tokens = rep["proton_add_config"].split(",")
-            for blocked in ("wayland", "noopwr", "vkd3dbindlesstb", "vkd3dlowlatency", "lowlatencylayer", "fsr4", "wow64"):
+            self.assertIn("fsr4", tokens)
+            for blocked in ("wayland", "noopwr", "vkd3dbindlesstb", "vkd3dlowlatency", "lowlatencylayer", "wow64"):
                 self.assertNotIn(blocked, tokens)
 
 

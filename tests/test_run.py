@@ -3101,7 +3101,10 @@ class RunTests(unittest.TestCase):
                 "ENABLE_VK_LAYER_VALVE_steam_overlay_1": "1",
             })
 
-            for appid, expected_vkd3d in (("2668510", "VKD3D_CONFIG=no_upload_hvv,dxr12\n"), ("1174180", "VKD3D_CONFIG=dxr12\n")):
+            for appid, expected_vkd3d, expected_exe in (
+                ("2668510", "VKD3D_CONFIG=no_upload_hvv,dxr12\n", "RDR.exe"),
+                ("1174180", "VKD3D_CONFIG=dxr12\n", "RDR2.exe"),
+            ):
                 res = subprocess.run(
                     [str(RUN), "--dry-run", appid],
                     env=env,
@@ -3112,25 +3115,39 @@ class RunTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertIn("PROTON_ENABLE_WAYLAND=0", res.stdout)
                 self.assertIn("PROTON_USE_WAYLAND=0", res.stdout)
-                self.assertIn("PROTON_USE_OPTISCALER=0", res.stdout)
+                self.assertIn("PROTON_USE_OPTISCALER=1", res.stdout)
+                self.assertIn("PROTON_OPTISCALER_NAME=dbghelp.dll", res.stdout)
+                self.assertIn(
+                    f"PROTON_OPTISCALER_CONFIG=ProcessFilter.TargetProcessName={expected_exe};Log.LogToFile=false",
+                    res.stdout,
+                )
                 self.assertIn("PROTON_USE_WOW64=0", res.stdout)
                 self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res.stdout)
-                self.assertIn("PROTON_FSR4_UPGRADE=0", res.stdout)
+                self.assertIn("PROTON_FSR4_UPGRADE=1", res.stdout)
                 self.assertIn("DISABLE_VK_LAYER_VALVE_steam_overlay_1=1", res.stdout)
                 self.assertIn("LD_PRELOAD=\n", res.stdout)
                 self.assertIn(expected_vkd3d, res.stdout)
+                self.assertIn("fsr4", res.stdout)
                 self.assertNotIn("ENABLE_VK_LAYER_VALVE_steam_overlay_1=", res.stdout)
                 self.assertNotIn("descriptor_heap", res.stdout)
                 self.assertNotIn("vkd3dbindlesstb", res.stdout)
                 self.assertNotIn("vkd3dlowlatency", res.stdout)
 
-            # Live prefix self-healing: purges stale OptiScaler/fakenvapi and restores missing VC++ 140 DLLs
+            # Live prefix self-healing with USE_OPTISCALER=1:
+            # preserves OptiScaler/fakenvapi, removes stale dxgi.dll proxy, isolates OptiScaler.ini
+            # from Launcher.exe/SocialClubHelper.exe, and restores missing VC++ 140 DLLs
             compat_2668510 = steamapps / "compatdata/2668510"
             sys32 = compat_2668510 / "pfx/drive_c/windows/system32"
             umu_dir = sys32 / "umu"
             umu_dir.mkdir(parents=True)
-            for fname in ("OptiScaler.dll", "dxgi.dll", "d3d12.dll", "fakenvapi.dll"):
-                (umu_dir / fname).write_text("stale", encoding="utf-8")
+            for fname in ("OptiScaler.dll", "dxgi.dll", "fakenvapi.dll"):
+                (umu_dir / fname).write_text("present", encoding="utf-8")
+            (umu_dir / "OptiScaler.ini").write_text(
+                "[Init]\nExecutableName=Launcher.exe\n\n"
+                "[ProcessFilter]\nTargetProcessName=auto\nProcessExclusionList=crashpad_handler.exe\n\n"
+                "[Log]\nLogToFile=true\nOpenConsole=true\n",
+                encoding="utf-8",
+            )
             (compat_2668510 / "upscaler_files").write_text(
                 json.dumps({"opti_files": {"a": 1}, "nvsl_files": {"b": 2}, "dlss_files": {"c": 3}}),
                 encoding="utf-8",
@@ -3153,15 +3170,38 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_exec.returncode, 0, res_exec.stderr)
             self.assertIn("--in-process-gpu", res_exec.stdout)
-            self.assertFalse((umu_dir / "OptiScaler.dll").exists())
+            self.assertTrue((umu_dir / "OptiScaler.dll").exists())
+            self.assertTrue((umu_dir / "fakenvapi.dll").exists())
             self.assertFalse((umu_dir / "dxgi.dll").exists())
-            self.assertFalse((umu_dir / "fakenvapi.dll").exists())
+            ini_text = (umu_dir / "OptiScaler.ini").read_text(encoding="utf-8")
+            self.assertIn("TargetProcessName=RDR.exe", ini_text)
+            self.assertIn("ExecutableName=RDR.exe", ini_text)
+            self.assertIn("Launcher.exe", ini_text)
+            self.assertIn("SocialClubHelper.exe", ini_text)
+            self.assertIn("LogToFile=false", ini_text)
+            self.assertIn("OpenConsole=false", ini_text)
             upscaler_data = json.loads((compat_2668510 / "upscaler_files").read_text(encoding="utf-8"))
-            self.assertNotIn("opti_files", upscaler_data)
-            self.assertNotIn("nvsl_files", upscaler_data)
+            self.assertIn("opti_files", upscaler_data)
+            self.assertIn("nvsl_files", upscaler_data)
             self.assertIn("dlss_files", upscaler_data)
             for dll in ("msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
                 self.assertTrue((sys32 / dll).is_file(), f"{dll} must be restored")
+
+            # Explicit opt-out (OPTISCALER=0) still purges stale OptiScaler/fakenvapi cleanly
+            res_optout = subprocess.run(
+                [str(RUN), str(probe)],
+                env={**run_env, "OPTISCALER": "0"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_optout.returncode, 0, res_optout.stderr)
+            self.assertFalse((umu_dir / "OptiScaler.dll").exists())
+            self.assertFalse((umu_dir / "fakenvapi.dll").exists())
+            upscaler_data_after = json.loads((compat_2668510 / "upscaler_files").read_text(encoding="utf-8"))
+            self.assertNotIn("opti_files", upscaler_data_after)
+            self.assertNotIn("nvsl_files", upscaler_data_after)
+            self.assertIn("dlss_files", upscaler_data_after)
 
 
 if __name__ == "__main__":

@@ -428,26 +428,37 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(fh6_norm["USE_VK_VIDEO_DECODE"], "0")
                 self.assertTrue(any("2483190" in w for w in fh6_warns))
 
-                # Rockstar Games titles (2668510 / 1174180) enforce XWayland, SafeDX12, CEF fix, no OptiScaler/FSR4/overlay
+                # Rockstar Games titles (2668510 / 1174180) enforce XWayland, SafeDX12, CEF fix, no overlay,
+                # while keeping isolated OptiScaler (dbghelp.dll) + FSR 4.1.1 enabled on RDNA 3/4
                 for rdr_appid in ("2668510", "1174180"):
                     rdr_prof = backend.load_profile(rdr_appid)
                     self.assertEqual(rdr_prof["USE_XWAYLAND"], "1")
                     self.assertEqual(rdr_prof["USE_SAFEDX12"], "1")
                     self.assertEqual(rdr_prof["USE_CEF_FIX"], "1")
-                    self.assertEqual(rdr_prof["USE_FSR4"], "0")
-                    self.assertEqual(rdr_prof["USE_OPTISCALER"], "0")
+                    self.assertEqual(rdr_prof["USE_FSR4"], "1")
+                    self.assertEqual(rdr_prof["USE_OPTISCALER"], "1")
+                    self.assertEqual(rdr_prof["PROTON_OPTISCALER_NAME"], "dbghelp.dll")
                     self.assertEqual(rdr_prof["USE_KEEP_OVERLAY"], "0")
                     self.assertEqual(rdr_prof["USE_NO_OVERLAY"], "1")
                     self.assertEqual(rdr_prof["PROTON_USE_WOW64"], "0")
                     self.assertEqual(rdr_prof["USE_BLEEDING_EDGE"], "0")
                     rdr_norm, rdr_warns = ui.validate_profile(
-                        {"USE_XWAYLAND": "0", "USE_SAFEDX12": "0", "USE_OPTISCALER": "1", "USE_BLEEDING_EDGE": "1", "USE_KEEP_OVERLAY": "1"},
+                        {
+                            "USE_XWAYLAND": "0",
+                            "USE_SAFEDX12": "0",
+                            "USE_OPTISCALER": "1",
+                            "PROTON_OPTISCALER_NAME": "dxgi.dll",
+                            "USE_BLEEDING_EDGE": "1",
+                            "USE_KEEP_OVERLAY": "1",
+                        },
                         game_class="legacy-upscaler",
                         appid=rdr_appid,
                     )
                     self.assertEqual(rdr_norm["USE_XWAYLAND"], "1")
                     self.assertEqual(rdr_norm["USE_SAFEDX12"], "1")
-                    self.assertEqual(rdr_norm["USE_OPTISCALER"], "0")
+                    self.assertEqual(rdr_norm["USE_OPTISCALER"], "1")
+                    self.assertEqual(rdr_norm["USE_FSR4"], "1")
+                    self.assertEqual(rdr_norm["PROTON_OPTISCALER_NAME"], "dbghelp.dll")
                     self.assertEqual(rdr_norm["USE_BLEEDING_EDGE"], "0")
                     self.assertEqual(rdr_norm["USE_KEEP_OVERLAY"], "0")
                     self.assertEqual(rdr_norm["USE_NO_OVERLAY"], "1")

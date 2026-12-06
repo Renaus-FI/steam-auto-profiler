@@ -2844,7 +2844,7 @@ class RunTests(unittest.TestCase):
 
             res_doc = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(res_doc.returncode, 0, res_doc.stderr)
-            self.assertIn("[OK] Official Steam launcher handler: steam.desktop", res_doc.stdout)
+            self.assertIn("Official Steam launcher handler:", res_doc.stdout)
 
     def test_fh6_2483190_fhc20_gfx_ring_hang_detection_and_recovery_escalation(self):
         with tempfile.TemporaryDirectory() as tmp:

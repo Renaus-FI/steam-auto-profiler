@@ -2003,7 +2003,9 @@ class ProfilerBackend:
         wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
         hdr_enabled = False
         if wayland and shutil.which("kscreen-doctor"):
-            rc_ks, out_ks = self._run_cmd(["kscreen-doctor", "-o"], timeout=3)
+            ks_env = os.environ.copy()
+            ks_env["LC_ALL"] = "C.UTF-8"
+            rc_ks, out_ks = self._run_cmd(["kscreen-doctor", "-o"], env=ks_env, timeout=3)
             if rc_ks == 0:
                 clean_ks = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out_ks)
                 if re.search(r"HDR:\s*enabled\b", clean_ks, re.IGNORECASE):
@@ -2933,6 +2935,10 @@ def _notify_gui_launch_error(message: str) -> None:
     clean_env = os.environ.copy()
     for var in ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH"):
         clean_env.pop(var, None)
+    if clean_env.get("LC_ALL") in ("C", "POSIX"):
+        clean_env["LC_ALL"] = "C.UTF-8"
+    elif not clean_env.get("LC_ALL") and clean_env.get("LANG") in (None, "", "C", "POSIX"):
+        clean_env["LANG"] = "C.UTF-8"
     if not (clean_env.get("WAYLAND_DISPLAY") or clean_env.get("DISPLAY")):
         return
     for cmd in (
@@ -3064,6 +3070,10 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     # Scrub Steam/conda injected environment variables that break Qt6 or Python C-extensions.
     os.environ.pop("PYTHONHOME", None)
     os.environ.pop("LD_PRELOAD", None)
+    if os.environ.get("LC_ALL") in ("C", "POSIX"):
+        os.environ["LC_ALL"] = "C.UTF-8"
+    elif not os.environ.get("LC_ALL") and os.environ.get("LANG") in (None, "", "C", "POSIX"):
+        os.environ["LANG"] = "C.UTF-8"
     if os.environ.get("WAYLAND_DISPLAY") and "QT_QPA_PLATFORM" not in os.environ:
         os.environ["QT_QPA_PLATFORM"] = "wayland;xcb"
 

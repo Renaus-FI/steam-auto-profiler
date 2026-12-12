@@ -1157,7 +1157,7 @@ get_kscreen_output() {
         fi
     fi
 
-    KSCREEN_MEMO="$(run_host_cmd "$ks_bin" -o 2>/dev/null || true)"
+    KSCREEN_MEMO="$(LC_ALL=C.UTF-8 run_host_cmd "$ks_bin" -o 2>/dev/null || true)"
     KSCREEN_MEMO_SET=1
     if [[ "$can_cache" -eq 1 && -n "$cache_file" && -n "$KSCREEN_MEMO" ]]; then
         printf '%s' "$KSCREEN_MEMO" > "${cache_file}.tmp.$$" 2>/dev/null && \
@@ -1822,7 +1822,7 @@ if [[ "$SKIP_GUI" -eq 0 &&
 
     if command -v kdialog >/dev/null 2>&1; then
         SELECTED=$(
-            env -u LD_LIBRARY_PATH -u LD_PRELOAD QT_QPA_PLATFORM="wayland;xcb" \
+            env -u LD_LIBRARY_PATH -u LD_PRELOAD LC_ALL=C.UTF-8 QT_QPA_PLATFORM="wayland;xcb" \
                 kdialog --title "Steam Auto-Profiler (AppID: ${APPID:-Local})" \
                 --separate-output --checklist "$DIALOG_TEXT" \
                 xwayland "Use XWayland instead of native Wayland" "$(flag_kd "$USE_XWAYLAND")" \
@@ -3635,7 +3635,7 @@ cleanup_launch_hooks() {
         sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
     fi
     if [[ -n "$HDR_RESTORE_OUTPUT" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
-        run_host_cmd kscreen-doctor "output.${HDR_RESTORE_OUTPUT}.hdr.disable" >/dev/null 2>&1 || true
+        LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor "output.${HDR_RESTORE_OUTPUT}.hdr.disable" >/dev/null 2>&1 || true
     fi
 }
 
@@ -3648,7 +3648,7 @@ fi
 if [[ -n "$HDR_AUTO_TARGET" && "$HDR_AUTO_STATE" == "disabled" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
     HDR_RESTORE_OUTPUT="$HDR_AUTO_TARGET"
     trap cleanup_launch_hooks EXIT INT TERM
-    run_host_cmd kscreen-doctor "output.${HDR_AUTO_TARGET}.hdr.enable" >/dev/null 2>&1 || true
+    LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor "output.${HDR_AUTO_TARGET}.hdr.enable" >/dev/null 2>&1 || true
 fi
 
 if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GAMESCOPE_SESSION" -eq 0 ]] &&

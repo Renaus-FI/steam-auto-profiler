@@ -3529,7 +3529,7 @@ run_with_scheduler() {
 }
 
 NET_BOOST_BIN=""
-for net_candidate in "$SCRIPT_DIR/steam-net-boost" "$HOME/.local/bin/steam-net-boost" "/usr/local/bin/steam-net-boost"; do
+for net_candidate in "/usr/local/bin/steam-net-boost" "$SCRIPT_DIR/steam-net-boost" "$HOME/.local/bin/steam-net-boost"; do
     if [[ -x "$net_candidate" ]]; then
         NET_BOOST_BIN="$net_candidate"
         break

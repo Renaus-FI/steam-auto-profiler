@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import curses
+import importlib
 import json
 import os
 from pathlib import Path
@@ -12,9 +13,11 @@ import queue
 import re
 import shutil
 import signal
+import site
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any
@@ -62,6 +65,7 @@ PROFILE_TOGGLES = (
     ("USE_VK_VIDEO_DECODE", "Vulkan Video Decode (RADV Experimental)"),
     ("USE_BLEEDING_EDGE", "Ultra Bleeding-Edge (Experimental)"),
     ("USE_STEAM_CONTROLLER", "Steam Controller 2026 / Puck Routing"),
+    ("USE_GAME_PERFORMANCE", "CachyOS game-performance Wrapper"),
 )
 
 SUPPORTED_LANGUAGES: tuple[tuple[str, str], ...] = (
@@ -127,6 +131,10 @@ _I18N_KEYS: tuple[str, ...] = (
     "tip_lang_select", "tip_refresh_library", "tip_save_profile", "tip_dry_run", "tip_safe_mode",
     "sc_mode_auto", "sc_mode_wayland_hdr", "sc_mode_xwayland", "sc_mode_off",
     "toggle_USE_AFMF", "tip_afmf_locked",
+    "toggle_USE_GAME_PERFORMANCE", "btn_save_global", "status_saved_global",
+    "sys_profile_banner", "preset_auto", "preset_wayland_hdr",
+    "preset_safe_ac", "preset_conservative",
+    "preset_balanced", "preview_label", "preview_placeholder",
 )
 
 _I18N_PACKS: dict[str, tuple[str, ...]] = {
@@ -164,6 +172,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Switch interface language live", "Rescan Steam libraries and Non-Steam shortcuts.vdf", "Save validated profile to profiles/<APPID>.env", "Preview resolved launch environment without launching", "Save USE_XWAYLAND=1 and USE_SAFEDX12=1 for crash recovery",
         "Auto", "Wayland + HDR", "XWayland", "Off",
         "AFMF Frame Generation (afmf-linux)", "Locked off on competitive anti-cheat and VR titles for EAC/frame-timing safety.",
+        "CachyOS game-performance Wrapper", "Save Global Defaults", "Saved global defaults to {path}",
+        "System Profile: {info}", "Bleeding-Edge Experimental (Default)", "Wayland + HDR", "Safe Anti-Cheat", "Conservative",
+        "Balanced Modern", "Resolved Effective Env (live dry-run, nothing is saved)", "Select a game to preview the resolved launch environment and active guards...",
     ),
     "fi": (
         "Steam Auto-Profiler -hallintakeskus", "Kieli:", "Valmis", "Ladataan kirjastoa ja telemetriaa...",
@@ -199,6 +210,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Vaihda käyttöliittymän kieli lennossa", "Skannaa Steam-kirjastot ja shortcuts.vdf uudelleen", "Tallenna tarkistettu profiili tiedostoon profiles/<APPID>.env", "Esikatsele käynnistysmuuttujat käynnistämättä peliä", "Tallenna USE_XWAYLAND=1 ja USE_SAFEDX12=1 kaatumisesta palautumiseen",
         "Auto", "Wayland + HDR", "XWayland", "Pois",
         "AFMF-kuvagenerointi (afmf-linux)", "Lukittu pois päältä kilpailullisissa huijauksenesto- ja VR-peleissä EAC- ja ajastusturvallisuuden vuoksi.",
+        "CachyOS game-performance -kääre", "Tallenna yleiset oletukset", "Yleiset oletukset tallennettu: {path}",
+        "Järjestelmäprofiili: {info}", "Bleeding-Edge Kokeellinen (Oletus)", "Wayland + HDR", "Turvallinen Anti-Cheat", "Konservatiivinen",
+        "Tasapainoinen moderni", "Ratkaistu ympäristö (live dry-run, mitään ei tallenneta)", "Valitse peli nähdäksesi käynnistysympäristön ja aktiiviset suojaukset...",
     ),
     "ru": (
         "Центр управления Steam Auto-Profiler", "Язык:", "Готово", "Загрузка библиотеки и телеметрии...",
@@ -234,6 +248,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Переключить язык интерфейса на лету", "Повторно просканировать библиотеки Steam и shortcuts.vdf", "Сохранить проверенный профиль в profiles/<APPID>.env", "Показать переменные окружения без запуска игры", "Сохранить USE_XWAYLAND=1 и USE_SAFEDX12=1 после сбоя запуска",
         "Авто", "Wayland + HDR", "XWayland", "Выкл",
         "Генерация кадров AFMF (afmf-linux)", "Заблокировано для соревновательных игр с античитом и VR ради безопасности EAC и таймингов.",
+        "Обёртка CachyOS game-performance", "Сохранить общие настройки", "Общие настройки сохранены в {path}",
+        "Профиль системы: {info}", "Bleeding-Edge Экспериментальный (По умолчанию)", "Wayland + HDR", "Безопасный Anti-Cheat", "Консервативный",
+        "Сбалансированный современный", "Итоговое окружение (живой dry-run, без записи на диск)", "Выберите игру для предпросмотра итогового окружения и активных защит...",
     ),
     "uk": (
         "Центр керування Steam Auto-Profiler", "Мова:", "Готово", "Завантаження бібліотеки та телеметрії...",
@@ -269,6 +286,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Змінити мову інтерфейсу на льоту", "Повторно просканувати бібліотеки Steam і shortcuts.vdf", "Зберегти перевірений профіль у profiles/<APPID>.env", "Переглянути змінні запуску без запуску гри", "Зберегти USE_XWAYLAND=1 і USE_SAFEDX12=1 для відновлення після збою",
         "Авто", "Wayland + HDR", "XWayland", "Вимк",
         "Генерація кадрів AFMF (afmf-linux)", "Заблоковано для змагальних ігор з античітом і VR задля безпеки EAC і таймінгів.",
+        "Обгортка CachyOS game-performance", "Зберегти глобальні налаштування", "Глобальні налаштування збережено у {path}",
+        "Профіль системи: {info}", "Bleeding-Edge Експериментальний (За замовчуванням)", "Wayland + HDR", "Безпечний Anti-Cheat", "Консервативний",
+        "Збалансований сучасний", "Підсумкове середовище (живий dry-run, без запису на диск)", "Виберіть гру для попереднього перегляду середовища запуску та активних захистів...",
     ),
     "be": (
         "Цэнтр кіравання Steam Auto-Profiler", "Мова:", "Гатова", "Загрузка бібліятэкі і тэлеметрыі...",
@@ -304,6 +324,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Змяніць мову інтэрфейсу на ляту", "Паўторна прасканаваць бібліятэкі Steam і shortcuts.vdf", "Захаваць правераны профіль у profiles/<APPID>.env", "Паглядзець зменныя запуску без запуску гульні", "Захаваць USE_XWAYLAND=1 і USE_SAFEDX12=1 для аднаўлення пасля збою",
         "Аўта", "Wayland + HDR", "XWayland", "Выкл",
         "Генерацыя кадраў AFMF (afmf-linux)", "Заблакавана для спаборніцкіх гульняў з антычытам і VR дзеля бяспекі EAC і таймінгаў.",
+        "Абгортка CachyOS game-performance", "Захаваць глабальныя налады", "Глабальныя налады захаваны ў {path}",
+        "Профіль сістэмы: {info}", "Bleeding-Edge Эксперыментальны (Па змаўчанні)", "Wayland + HDR", "Бяспечны Anti-Cheat", "Кансерватыўны",
+        "Збалансаваны сучасны", "Выніковае асяроддзе (жывы dry-run, без запісу на дыск)", "Выберыце гульню для прадпрагляду асяроддзя запуску і актыўных абарон...",
     ),
     "kk": (
         "Steam Auto-Profiler басқару орталығы", "Тіл:", "Дайын", "Кітапхана мен телеметрия жүктелуде...",
@@ -339,6 +362,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Интерфейс тілін лезде ауыстыру", "Steam кітапханалары мен shortcuts.vdf қайта сканерлеу", "Тексерілген профильді profiles/<APPID>.env файлына сақтау", "Ойынды іске қоспай орта айнымалыларын қарау", "Іске қосу ақауынан кейін USE_XWAYLAND=1 және USE_SAFEDX12=1 сақтау",
         "Авто", "Wayland + HDR", "XWayland", "Өшірулі",
         "AFMF кадр генерациясы (afmf-linux)", "EAC және кадр уақыты қауіпсіздігі үшін античит және VR ойындарында бұғатталған.",
+        "CachyOS game-performance қабығы", "Жалпы әдепкі мәндерді сақтау", "Жалпы баптаулар {path} ішіне сақталды",
+        "Жүйе профилі: {info}", "Bleeding-Edge Эксперименттік (Әдепкі)", "Wayland + HDR", "Қауіпсіз Anti-Cheat", "Консервативті",
+        "Теңдестірілген заманауи", "Қорытынды орта (тікелей dry-run, дискіге жазылмайды)", "Іске қосу ортасы мен белсенді қорғаныстарды көру үшін ойынды таңдаңыз...",
     ),
     "uz": (
         "Steam Auto-Profiler boshqaruv markazi", "Til:", "Tayyor", "Kutubxona va telemetriya yuklanmoqda...",
@@ -374,6 +400,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Interfeys tilini darhol almashtirish", "Steam kutubxonalari va shortcuts.vdfni qayta skanerlash", "Tekshirilgan profilni profiles/<APPID>.env ga saqlash", "O'yinni ochmasdan muhit o'zgaruvchilarini ko'rish", "Nosozlikdan tiklash uchun USE_XWAYLAND=1 va USE_SAFEDX12=1 saqlash",
         "Avto", "Wayland + HDR", "XWayland", "O'chiq",
         "AFMF kadr generatsiyasi (afmf-linux)", "EAC va kadr vaqti xavfsizligi uchun anticheat va VR o'yinlarida bloklangan.",
+        "CachyOS game-performance qobig'i", "Umumiy sozlamalarni saqlash", "Umumiy sozlamalar {path} ga saqlandi",
+        "Tizim profili: {info}", "Bleeding-Edge Eksperimental (Standart)", "Wayland + HDR", "Xavfsiz Anti-Cheat", "Konservativ",
+        "Muvozanatli zamonaviy", "Yakuniy muhit (jonli dry-run, diskka saqlanmaydi)", "Ishga tushirish muhiti va faol himoyalarni ko'rish uchun o'yinni tanlang...",
     ),
     "hy": (
         "Steam Auto-Profiler կառավարման կենտրոն", "Լեզու՝", "Պատրաստ է", "Բեռնվում են գրադարանը և տելեմետրիան...",
@@ -409,6 +438,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Փոխել միջերեսի լեզուն անմիջապես", "Կրկին սկանավորել Steam գրադարանները և shortcuts.vdf-ը", "Պահպանել ստուգված պրոֆիլը profiles/<APPID>.env-ում", "Դիտել գործարկման փոփոխականները առանց խաղը բացելու", "Պահպանել USE_XWAYLAND=1 և USE_SAFEDX12=1՝ խափանումից վերականգնելու համար",
         "Ավտո", "Wayland + HDR", "XWayland", "Անջատված",
         "AFMF կադրերի գեներացիա (afmf-linux)", "Արգելափակված է հակաչիթով և VR խաղերում՝ EAC-ի և կադրերի անվտանգության համար։",
+        "CachyOS game-performance փաթեթ", "Պահել ընդհանուր լռելյայնը", "Ընդհանուր կարգավորումները պահվել են {path}-ում",
+        "Համակարգի պրոֆիլ՝ {info}", "Bleeding-Edge Փորձարարական (Լռելյայն)", "Wayland + HDR", "Անվտանգ Anti-Cheat", "Պահպանողական",
+        "Հավասարակշռված ժամանակակից", "Վերջնական միջավայր (ուղիղ dry-run, սկավառակում չի պահպանվում)", "Ընտրեք խաղը՝ գործարկման միջավայրը և ակտիվ պաշտպանությունները դիտելու համար...",
     ),
     "az": (
         "Steam Auto-Profiler İdarəetmə Mərkəzi", "Dil:", "Hazırdır", "Kitabxana və telemetriya yüklənir...",
@@ -444,6 +476,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "İnterfeys dilini canlı dəyişdir", "Steam kitabxanalarını və shortcuts.vdf faylını yenidən skan et", "Yoxlanılmış profili profiles/<APPID>.env faylına yaz", "Oyunu başlatmadan mühit dəyişənlərinə bax", "Qəza bərpası üçün USE_XWAYLAND=1 və USE_SAFEDX12=1 saxla",
         "Avto", "Wayland + HDR", "XWayland", "Qapalı",
         "AFMF kadr generasiyası (afmf-linux)", "EAC və kadr vaxtı təhlükəsizliyi üçün antiçit və VR oyunlarında kilidlənib.",
+        "CachyOS game-performance sarğısı", "Qlobal standartları saxla", "Qlobal standartlar {path} ünvanına saxlandı",
+        "Sistem profili: {info}", "Bleeding-Edge Eksperimental (Standart)", "Wayland + HDR", "Təhlükəsiz Anti-Cheat", "Konservativ",
+        "Balanslı müasir", "Yekun mühit (canlı dry-run, diskə yazılmır)", "Başlatma mühitini və aktiv qorumaları görmək üçün oyun seçin...",
     ),
     "ky": (
         "Steam Auto-Profiler башкаруу борбору", "Тил:", "Даяр", "Китепкана жана телеметрия жүктөлүүдө...",
@@ -479,6 +514,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Интерфейс тилин дароо алмаштыруу", "Steam китепканаларын жана shortcuts.vdf кайра сканерлөө", "Текшерилген профилди profiles/<APPID>.env ичине сактоо", "Оюнду ачпай чөйрө өзгөрмөлөрүн көрүү", "Катадан калыбына келтирүү үчүн USE_XWAYLAND=1 жана USE_SAFEDX12=1 сактоо",
         "Авто", "Wayland + HDR", "XWayland", "Өчүк",
         "AFMF кадр генерациясы (afmf-linux)", "EAC жана кадр убактысынын коопсуздугу үчүн античит жана VR оюндарында бөгөттөлгөн.",
+        "CachyOS game-performance кабыгы", "Жалпы жөндөөлөрдү сактоо", "Жалпы жөндөөлөр {path} ичине сакталды",
+        "Тутум профили: {info}", "Bleeding-Edge Эксперименттик (Демейки)", "Wayland + HDR", "Коопсуз Anti-Cheat", "Консервативдик",
+        "Тең салмактуу заманбап", "Жыйынтык чөйрө (жандуу dry-run, дискке сакталбайт)", "Иштетүү чөйрөсүн жана активдүү коргоолорду көрүү үчүн оюнду тандаңыз...",
     ),
     "tg": (
         "Маркази идоракунии Steam Auto-Profiler", "Забон:", "Омода", "Китобхона ва телеметрия бор мешавад...",
@@ -514,6 +552,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Иваз кардани забони интерфейс фавран", "Бозскан кардани китобхонаҳои Steam ва shortcuts.vdf", "Сабти профили тасдиқшуда дар profiles/<APPID>.env", "Дидани тағйирёбандаҳои муҳит бе оғози бозӣ", "Сабти USE_XWAYLAND=1 ва USE_SAFEDX12=1 барои барқарорсозӣ",
         "Авто", "Wayland + HDR", "XWayland", "Хомӯш",
         "Тавлиди кадрҳои AFMF (afmf-linux)", "Барои амнияти EAC ва вақти кадр дар бозиҳои античит ва VR қулф шудааст.",
+        "Пӯшиши CachyOS game-performance", "Захираи танзимоти умумӣ", "Танзимоти умумӣ дар {path} захира шуд",
+        "Профили система: {info}", "Bleeding-Edge Таҷрибавӣ (Пешфарз)", "Wayland + HDR", "Anti-Cheat-и бехатар", "Консервативӣ",
+        "Мувозини муосир", "Муҳити ниҳоӣ (dry-run-и зинда, ба диск сабт намешавад)", "Барои пешнамоиши муҳити оғоз ва муҳофизатҳои фаъол бозиро интихоб кунед...",
     ),
     "pl": (
         "Centrum sterowania Steam Auto-Profiler", "Język:", "Gotowe", "Wczytywanie biblioteki i telemetrii...",
@@ -549,6 +590,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Zmień język interfejsu na żywo", "Przeskanuj ponownie biblioteki Steam i shortcuts.vdf", "Zapisz zweryfikowany profil do profiles/<APPID>.env", "Podgląd zmiennych uruchomieniowych bez włączania gry", "Zapisz USE_XWAYLAND=1 i USE_SAFEDX12=1 do odzyskiwania po awarii",
         "Auto", "Wayland + HDR", "XWayland", "Wył",
         "Generowanie klatek AFMF (afmf-linux)", "Zablokowane w grach z systemem anti-cheat i VR dla bezpieczeństwa EAC i płynności klatek.",
+        "Wrapper CachyOS game-performance", "Zapisz ustawienia globalne", "Zapisano ustawienia globalne w {path}",
+        "Profil systemu: {info}", "Bleeding-Edge Eksperymentalny (Domyślny)", "Wayland + HDR", "Bezpieczny Anti-Cheat", "Konserwatywny",
+        "Zrównoważony nowoczesny", "Wynikowe środowisko (dry-run na żywo, bez zapisu na dysk)", "Wybierz grę, aby podejrzeć środowisko uruchomieniowe i aktywne zabezpieczenia...",
     ),
     "cs": (
         "Ovládací centrum Steam Auto-Profiler", "Jazyk:", "Připraveno", "Načítání knihovny a telemetrie...",
@@ -584,6 +628,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Okamžitě přepnout jazyk rozhraní", "Znovu prohledat knihovny Steam a shortcuts.vdf", "Uložit ověřený profil do profiles/<APPID>.env", "Zobrazit proměnné prostředí bez spuštění hry", "Uložit USE_XWAYLAND=1 a USE_SAFEDX12=1 pro obnovu po pádu",
         "Auto", "Wayland + HDR", "XWayland", "Vyp",
         "Generování snímků AFMF (afmf-linux)", "Uzamčeno vypnuto u soutěžních her s anti-cheatem a VR kvůli bezpečnosti EAC a časování.",
+        "Wrapper CachyOS game-performance", "Uložit globální výchozí", "Globální nastavení uloženo do {path}",
+        "Profil systému: {info}", "Bleeding-Edge Experimentální (Výchozí)", "Wayland + HDR", "Bezpečný Anti-Cheat", "Konzervativní",
+        "Vyvážený moderní", "Výsledné prostředí (živý dry-run, nic se neukládá)", "Vyberte hru pro náhled výsledného prostředí spuštění a aktivních ochran...",
     ),
     "sk": (
         "Ovládacie centrum Steam Auto-Profiler", "Jazyk:", "Pripravené", "Načítavam knižnicu a telemetriu...",
@@ -619,6 +666,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Okamžite prepnúť jazyk rozhrania", "Znovu preskenovať knižnice Steam a shortcuts.vdf", "Uložiť overený profil do profiles/<APPID>.env", "Zobraziť premenné prostredia bez spustenia hry", "Uložiť USE_XWAYLAND=1 a USE_SAFEDX12=1 na obnovu po páde",
         "Auto", "Wayland + HDR", "XWayland", "Vyp",
         "Generovanie snímok AFMF (afmf-linux)", "Uzamknuté vypnuté pri súťažných hrách s anti-cheatom a VR kvôli bezpečnosti EAC a časovaniu.",
+        "Wrapper CachyOS game-performance", "Uložiť globálne predvolené", "Globálne nastavenia uložené do {path}",
+        "Profil systému: {info}", "Bleeding-Edge Experimentálny (Predvolený)", "Wayland + HDR", "Bezpečný Anti-Cheat", "Konzervatívny",
+        "Vyvážený moderný", "Výsledné prostredie (živý dry-run, nič sa neukladá)", "Vyberte hru na náhľad výsledného prostredia spustenia a aktívnych ochrán...",
     ),
     "bg": (
         "Контролен център на Steam Auto-Profiler", "Език:", "Готово", "Зареждане на библиотеката и телеметрията...",
@@ -654,6 +704,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Смяна на езика на интерфейса в реално време", "Повторно сканиране на Steam библиотеки и shortcuts.vdf", "Запази валидирания профил в profiles/<APPID>.env", "Преглед на променливите без стартиране на играта", "Запази USE_XWAYLAND=1 и USE_SAFEDX12=1 за възстановяване след срив",
         "Авто", "Wayland + HDR", "XWayland", "Изкл",
         "Генериране на кадри AFMF (afmf-linux)", "Заключено изключено за състезателни игри с античийт и VR за безопасност на EAC и таймингите.",
+        "Обвивка CachyOS game-performance", "Запази глобалните настройки", "Глобалните настройки са запазени в {path}",
+        "Системен профил: {info}", "Bleeding-Edge Експериментален (По подразбиране)", "Wayland + HDR", "Сигурен Anti-Cheat", "Консервативен",
+        "Балансиран модерен", "Резултатна среда (dry-run на живо, без запис на диска)", "Изберете игра за преглед на средата за стартиране и активните защити...",
     ),
     "sr": (
         "Контролни центар Steam Auto-Profiler", "Језик:", "Спремно", "Учитавање библиотеке и телеметрије...",
@@ -689,6 +742,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Промените језик интерфејса уживо", "Поново скенирај Steam библиотеке и shortcuts.vdf", "Сачувај проверен профил у profiles/<APPID>.env", "Прегледај променљиве окружења без покретања игре", "Сачувај USE_XWAYLAND=1 и USE_SAFEDX12=1 за опоравак после пада",
         "Ауто", "Wayland + HDR", "XWayland", "Искљ",
         "Генерисање кадрова AFMF (afmf-linux)", "Закључано искључено за античит и VR наслове ради безбедности EAC-а и тајминга.",
+        "CachyOS game-performance омотач", "Сачувај глобална подешавања", "Глобална подешавања сачувана у {path}",
+        "Профил система: {info}", "Bleeding-Edge Експериментални (Подразумевано)", "Wayland + HDR", "Безбедни Anti-Cheat", "Конзервативни",
+        "Уравнотежени савремени", "Резултујуће окружење (уживо dry-run, ништа се не чува)", "Изаберите игру за преглед окружења покретања и активних заштита...",
     ),
     "hr": (
         "Kontrolni centar Steam Auto-Profiler", "Jezik:", "Spremno", "Učitavanje biblioteke i telemetrije...",
@@ -724,6 +780,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Promijeni jezik sučelja uživo", "Ponovno skeniraj Steam biblioteke i shortcuts.vdf", "Spremi provjereni profil u profiles/<APPID>.env", "Pregledaj varijable okruženja bez pokretanja igre", "Spremi USE_XWAYLAND=1 i USE_SAFEDX12=1 za oporavak nakon rušenja",
         "Auto", "Wayland + HDR", "XWayland", "Isklj",
         "Generiranje sličica AFMF (afmf-linux)", "Zaključano isključeno na natjecateljskim anti-cheat i VR igrama radi EAC i tajming sigurnosti.",
+        "CachyOS game-performance omotač", "Spremi globalne zadane postavke", "Globalne postavke spremljene u {path}",
+        "Profil sustava: {info}", "Bleeding-Edge Eksperimentalni (Zadano)", "Wayland + HDR", "Siguran Anti-Cheat", "Konzervativni",
+        "Uravnoteženi moderni", "Rezultirajuće okruženje (uživo dry-run, ništa se ne sprema)", "Odaberite igru za pregled okruženja pokretanja i aktivnih zaštita...",
     ),
     "sl": (
         "Nadzorni center Steam Auto-Profiler", "Jezik:", "Pripravljeno", "Nalaganje knjižnice in telemetrije...",
@@ -759,6 +818,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Preklopi jezik vmesnika v živo", "Ponovno preglej knjižnice Steam in shortcuts.vdf", "Shrani preverjen profil v profiles/<APPID>.env", "Predogled spremenljivk okolja brez zagona igre", "Shrani USE_XWAYLAND=1 in USE_SAFEDX12=1 za obnovitev po sesutju",
         "Samod.", "Wayland + HDR", "XWayland", "Izkl",
         "Generiranje sličic AFMF (afmf-linux)", "Zaklenjeno izklopljeno za tekmovalne igre z anti-cheatom in VR zaradi varnosti EAC in časov.",
+        "Ovoj CachyOS game-performance", "Shrani globalne privzete nastavitve", "Globalne nastavitve shranjene v {path}",
+        "Profil sistema: {info}", "Bleeding-Edge Eksperimentalni (Privzeto)", "Wayland + HDR", "Varni Anti-Cheat", "Konservativni",
+        "Uravnoteženi sodobni", "Končno okolje (dry-run v živo, nič se ne shrani)", "Izberite igro za predogled zagonskega okolja in aktivnih zaščit...",
     ),
     "de": (
         "Steam Auto-Profiler Kontrollzentrum", "Sprache:", "Bereit", "Bibliothek und Telemetrie werden geladen...",
@@ -794,6 +856,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Oberflächensprache live wechseln", "Steam-Bibliotheken und shortcuts.vdf neu scannen", "Geprüftes Profil in profiles/<APPID>.env speichern", "Startumgebung anzeigen ohne das Spiel zu starten", "USE_XWAYLAND=1 und USE_SAFEDX12=1 zur Absturzwiederherstellung speichern",
         "Auto", "Wayland + HDR", "XWayland", "Aus",
         "AFMF-Frame-Generierung (afmf-linux)", "Bei Anti-Cheat- und VR-Titeln aus EAC- und Frame-Timing-Sicherheitsgründen gesperrt.",
+        "CachyOS game-performance Wrapper", "Globale Standards speichern", "Globale Standards gespeichert unter {path}",
+        "Systemprofil: {info}", "Bleeding-Edge Experimentell (Standard)", "Wayland + HDR", "Sicherer Anti-Cheat", "Konservativ",
+        "Ausgewogen Modern", "Aufgelöste Umgebung (Live-Dry-Run, nichts wird gespeichert)", "Spiel auswählen, um die aufgelöste Startumgebung und aktive Schutzregeln anzuzeigen...",
     ),
     "fr": (
         "Centre de contrôle Steam Auto-Profiler", "Langue :", "Prêt", "Chargement de la bibliothèque et de la télémétrie...",
@@ -829,6 +894,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Changer la langue de l'interface à chaud", "Réanalyser les bibliothèques Steam et shortcuts.vdf", "Enregistrer le profil validé dans profiles/<APPID>.env", "Prévisualiser les variables d'environnement sans lancer le jeu", "Enregistrer USE_XWAYLAND=1 et USE_SAFEDX12=1 après un crash",
         "Auto", "Wayland + HDR", "XWayland", "Désactivé",
         "Génération d'images AFMF (afmf-linux)", "Verrouillé désactivé sur les jeux anti-triche compétitifs et VR pour la sécurité EAC et le timing.",
+        "Wrapper CachyOS game-performance", "Enregistrer les défauts globaux", "Paramètres globaux enregistrés dans {path}",
+        "Profil système : {info}", "Bleeding-Edge Expérimental (Par défaut)", "Wayland + HDR", "Anti-triche sûr", "Conservateur",
+        "Équilibré moderne", "Environnement résolu (dry-run en direct, rien n'est enregistré)", "Sélectionnez un jeu pour prévisualiser l'environnement de lancement et les protections actives...",
     ),
     "es": (
         "Centro de control de Steam Auto-Profiler", "Idioma:", "Listo", "Cargando biblioteca y telemetría...",
@@ -864,6 +932,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Cambiar el idioma de la interfaz al instante", "Volver a escanear bibliotecas de Steam y shortcuts.vdf", "Guardar perfil validado en profiles/<APPID>.env", "Previsualizar variables de entorno sin iniciar el juego", "Guardar USE_XWAYLAND=1 y USE_SAFEDX12=1 para recuperarse de cierres",
         "Auto", "Wayland + HDR", "XWayland", "Desactivado",
         "Generación de fotogramas AFMF (afmf-linux)", "Bloqueado en títulos competitivos con antitrampas y VR por seguridad de EAC y sincronización.",
+        "Envoltorio CachyOS game-performance", "Guardar valores globales", "Valores globales guardados en {path}",
+        "Perfil del sistema: {info}", "Bleeding-Edge Experimental (Predeterminado)", "Wayland + HDR", "Anti-Cheat seguro", "Conservador",
+        "Equilibrado moderno", "Entorno efectivo resuelto (dry-run en vivo, no se guarda nada)", "Selecciona un juego para previsualizar el entorno de lanzamiento y las protecciones activas...",
     ),
     "pt": (
         "Central de Controle Steam Auto-Profiler", "Idioma:", "Pronto", "Carregando biblioteca e telemetria...",
@@ -899,6 +970,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Alternar o idioma da interface em tempo real", "Reescanear bibliotecas Steam e shortcuts.vdf", "Salvar perfil validado em profiles/<APPID>.env", "Visualizar variáveis de ambiente sem abrir o jogo", "Salvar USE_XWAYLAND=1 e USE_SAFEDX12=1 para recuperação de falhas",
         "Auto", "Wayland + HDR", "XWayland", "Desligado",
         "Geração de quadros AFMF (afmf-linux)", "Bloqueado em jogos competitivos com anticheat e VR por segurança do EAC e tempo de quadros.",
+        "Wrapper CachyOS game-performance", "Guardar padrões globais", "Padrões globais salvos em {path}",
+        "Perfil do sistema: {info}", "Bleeding-Edge Experimental (Padrão)", "Wayland + HDR", "Anti-Cheat seguro", "Conservador",
+        "Equilibrado moderno", "Ambiente efetivo resolvido (dry-run ao vivo, nada é salvo)", "Selecione um jogo para visualizar o ambiente de execução e as proteções ativas...",
     ),
     "it": (
         "Centro di controllo Steam Auto-Profiler", "Lingua:", "Pronto", "Caricamento libreria e telemetria...",
@@ -934,6 +1008,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Cambia lingua dell'interfaccia in tempo reale", "Riscansiona librerie Steam e shortcuts.vdf", "Salva il profilo validato in profiles/<APPID>.env", "Visualizza le variabili di avvio senza lanciare il gioco", "Salva USE_XWAYLAND=1 e USE_SAFEDX12=1 per il ripristino da crash",
         "Auto", "Wayland + HDR", "XWayland", "Disattivo",
         "Generazione fotogrammi AFMF (afmf-linux)", "Bloccato su titoli competitivi con anti-cheat e VR per sicurezza EAC e temporizzazione.",
+        "Wrapper CachyOS game-performance", "Salva predefiniti globali", "Predefiniti globali salvati in {path}",
+        "Profilo di sistema: {info}", "Bleeding-Edge Sperimentale (Predefinito)", "Wayland + HDR", "Anti-Cheat sicuro", "Conservativo",
+        "Bilanciato moderno", "Ambiente effettivo risolto (dry-run live, nulla viene salvato)", "Seleziona un gioco per visualizzare l'ambiente di avvio risolto e le protezioni attive...",
     ),
     "ja": (
         "Steam Auto-Profiler コントロールセンター", "言語:", "準備完了", "ライブラリとテレメトリを読み込み中...",
@@ -969,6 +1046,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "UI言語をリアルタイムで切り替え", "Steamライブラリとshortcuts.vdfを再スキャン", "検証済みプロファイルを profiles/<APPID>.env に保存", "ゲームを起動せずに環境変数をプレビュー", "起動クラッシュ復旧用に USE_XWAYLAND=1 と USE_SAFEDX12=1 を保存",
         "自動", "Wayland + HDR", "XWayland", "オフ",
         "AFMF フレーム生成 (afmf-linux)", "EACおよびフレームタイミングの安全のため、競技アンチチート・VRタイトルでは無効に固定されています。",
+        "CachyOS game-performance ラッパー", "グローバル設定を保存", "グローバル設定を {path} に保存しました",
+        "システムプロファイル: {info}", "Bleeding-Edge 実験的 (デフォルト)", "Wayland + HDR", "安全アンチチート", "保守的",
+        "バランス最新", "解決済み環境変数 (ライブ dry-run、ディスクには保存されません)", "ゲームを選択して、解決済み起動環境と有効なガードをプレビュー...",
     ),
     "ko": (
         "Steam Auto-Profiler 제어 센터", "언어:", "준비됨", "라이브러리 및 텔레메트리 불러오는 중...",
@@ -1004,6 +1084,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "인터페이스 언어 실시간 전환", "Steam 라이브러리 및 shortcuts.vdf 다시 스캔", "검증된 프로필을 profiles/<APPID>.env에 저장", "게임을 시작하지 않고 실행 환경 변수 미리보기", "충돌 복구용 USE_XWAYLAND=1 및 USE_SAFEDX12=1 저장",
         "자동", "Wayland + HDR", "XWayland", "꺼짐",
         "AFMF 프레임 생성 (afmf-linux)", "EAC 및 프레임 타이밍 안전을 위해 경쟁 안티치트 및 VR 타이틀에서는 비활성화로 잠겨 있습니다.",
+        "CachyOS game-performance 래퍼", "전역 기본값 저장", "전역 기본값을 {path}에 저장했습니다",
+        "시스템 프로필: {info}", "Bleeding-Edge 실험적 (기본값)", "Wayland + HDR", "안전 안티치트", "보수적",
+        "균형 최신", "적용될 환경 변수 (실시간 dry-run, 저장되지 않음)", "게임을 선택하여 최종 실행 환경과 활성 가드를 미리 보세요...",
     ),
     "zh-CN": (
         "Steam Auto-Profiler 控制中心", "语言：", "就绪", "正在加载游戏库与遥测数据...",
@@ -1039,6 +1122,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "实时切换界面语言", "重新扫描 Steam 库与 shortcuts.vdf", "将校验后的配置保存到 profiles/<APPID>.env", "不启动游戏预览最终环境变量", "保存 USE_XWAYLAND=1 与 USE_SAFEDX12=1 用于崩溃恢复",
         "自动", "Wayland + HDR", "XWayland", "关闭",
         "AFMF 帧生成 (afmf-linux)", "为保障 EAC 与帧时序安全，竞技反作弊与 VR 游戏已强制锁定关闭。",
+        "CachyOS game-performance 包装器", "保存全局默认配置", "全局默认配置已保存至 {path}",
+        "系统配置档: {info}", "Bleeding-Edge 实验性 (默认)", "Wayland + HDR", "安全反作弊", "保守模式",
+        "均衡现代", "解析后的有效环境 (实时 dry-run，不写入磁盘)", "选择游戏以预览解析后的启动环境和生效的保护规则...",
     ),
     "tr": (
         "Steam Auto-Profiler Kontrol Merkezi", "Dil:", "Hazır", "Kütüphane ve telemetri yükleniyor...",
@@ -1074,6 +1160,9 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Arayüz dilini anında değiştir", "Steam kütüphanelerini ve shortcuts.vdf dosyasını yeniden tara", "Doğrulanmış profili profiles/<APPID>.env konumuna kaydet", "Oyunu başlatmadan ortam değişkenlerini önizle", "Çökme kurtarma için USE_XWAYLAND=1 ve USE_SAFEDX12=1 kaydet",
         "Oto", "Wayland + HDR", "XWayland", "Kapalı",
         "AFMF Kare Üretimi (afmf-linux)", "EAC ve kare zamanlama güvenliği için rekabetçi anti-hile ve VR oyunlarında kapalı olarak kilitlidir.",
+        "CachyOS game-performance Sarmalayıcı", "Genel Varsayılanları Kaydet", "Genel varsayılanlar {path} konumuna kaydedildi",
+        "Sistem Profili: {info}", "Bleeding-Edge Deneysel (Varsayılan)", "Wayland + HDR", "Güvenli Anti-Cheat", "Muhafazakar",
+        "Dengeli Modern", "Çözümlenen Etkin Ortam (canlı dry-run, diske kaydedilmez)", "Çözümlenen başlatma ortamını ve etkin korumaları önizlemek için bir oyun seçin...",
     ),
 }
 
@@ -1357,7 +1446,7 @@ def validate_profile(
             else:
                 norm[key] = "auto"
             continue
-        default = "1" if key == "USE_FSR4" else "0"
+        default = "1" if key in ("USE_FSR4", "USE_GAME_PERFORMANCE") else "0"
         val = str(norm.get(key, default)).strip()
         norm[key] = "1" if val in ("1", "true", "TRUE", "yes") else "0"
 
@@ -1536,6 +1625,7 @@ class ProfilerBackend:
         xdg_state = os.environ.get("XDG_STATE_HOME")
         xdg_cache = os.environ.get("XDG_CACHE_HOME")
         self.config_dir = (Path(xdg_cfg) if xdg_cfg else self.home / ".config") / "steam-auto-profiler"
+        self.global_config_path = self.config_dir / "config.env"
         self.profile_dir = self.config_dir / "profiles"
         self.benchmark_dir = self.config_dir / "benchmarks"
         self.state_dir = (Path(xdg_state) if xdg_state else self.home / ".local/state") / "steam-auto-profiler"
@@ -1877,6 +1967,8 @@ class ProfilerBackend:
         vendor = "unknown"
         is_rdna3 = False
         is_rdna4 = False
+        found_amd = False
+        found_nvidia = False
         found_intel = False
         if drm.is_dir():
             for card in sorted(drm.glob("card[0-9]*")):
@@ -1886,22 +1978,75 @@ class ProfilerBackend:
                     continue
                 v = vfile.read_text(encoding="utf-8", errors="ignore").strip().lower()
                 if v == "0x1002":
-                    vendor = "amd"
+                    found_amd = True
                     uevent = dev / "uevent"
                     utext = uevent.read_text(encoding="utf-8", errors="ignore") if uevent.is_file() else ""
                     if re.search(r"PCI_ID=1002:(744C|745E|747E|7480|740F)", utext, re.I):
                         is_rdna3 = True
                     if re.search(r"PCI_ID=1002:(7550|7590)", utext, re.I):
                         is_rdna4 = True
-                    break
-                if v == "0x10de":
-                    vendor = "nvidia"
-                    break
-                if v == "0x8086":
+                elif v == "0x10de":
+                    found_nvidia = True
+                elif v == "0x8086":
                     found_intel = True
-        if vendor == "unknown" and found_intel:
+        if is_rdna4 or is_rdna3 or (found_amd and not found_nvidia):
+            vendor = "amd"
+        elif found_nvidia:
+            vendor = "nvidia"
+        elif found_intel:
             vendor = "intel"
         return vendor, is_rdna3, is_rdna4
+
+    def detect_system_profile(self) -> dict[str, Any]:
+        """Probe live system capabilities (GPU, Wayland/HDR, NTSync, sched-ext, PipeWire, Proton)."""
+        gpu_vendor, is_rdna3, is_rdna4 = self._detect_gpu_caps()
+        wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
+        hdr_enabled = False
+        if wayland and shutil.which("kscreen-doctor"):
+            rc_ks, out_ks = self._run_cmd(["kscreen-doctor", "-o"], timeout=3)
+            if rc_ks == 0:
+                clean_ks = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out_ks)
+                if re.search(r"HDR:\s*enabled\b", clean_ks, re.IGNORECASE):
+                    hdr_enabled = True
+
+        ntsync_dev = Path(os.environ.get("SAP_NTSYNC_DEV") or "/dev/ntsync")
+        ntsync_available = ntsync_dev.exists()
+
+        sched_ext = "inactive"
+        sched_state = Path("/sys/kernel/sched_ext/state")
+        if sched_state.is_file():
+            try:
+                state_val = sched_state.read_text(encoding="utf-8", errors="ignore").strip()
+                if state_val == "enabled":
+                    ops_path = Path("/sys/kernel/sched_ext/root/ops")
+                    ops_val = ops_path.read_text(encoding="utf-8", errors="ignore").strip() if ops_path.is_file() else ""
+                    sched_ext = ops_val or "enabled"
+                else:
+                    sched_ext = state_val or "inactive"
+            except OSError:
+                pass
+
+        runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        pipewire_active = (runtime_dir / "pipewire-0").exists() or bool(shutil.which("pipewire"))
+
+        cachy_slr_paths = (
+            Path("/usr/share/steam/compatibilitytools.d/proton-cachyos-slr"),
+            self.home / ".local/share/Steam/compatibilitytools.d/proton-cachyos-slr",
+            self.home / ".steam/root/compatibilitytools.d/proton-cachyos-slr",
+        )
+        proton_cachyos_slr = any(p.is_dir() for p in cachy_slr_paths)
+        return {
+            "gpu_vendor": gpu_vendor,
+            "rdna3": is_rdna3,
+            "rdna4": is_rdna4,
+            "wayland": wayland,
+            "hdr_enabled": hdr_enabled,
+            "ntsync_available": ntsync_available,
+            "sched_ext": sched_ext,
+            "game_performance_available": bool(shutil.which("game-performance")),
+            "pipewire_active": pipewire_active,
+            "proton_cachyos_slr": proton_cachyos_slr,
+        }
 
     def _detect_afmf_installed(self) -> bool:
         raw_override = os.environ.get("SAP_AFMF_LAYER_DIRS")
@@ -1952,7 +2097,7 @@ class ProfilerBackend:
     def _compute_smart_defaults(self, appid: str, game: dict[str, Any] | None = None) -> dict[str, str]:
         profile: dict[str, str] = {}
         for key, _ in PROFILE_TOGGLES:
-            if key == "USE_FSR4":
+            if key in ("USE_FSR4", "USE_GAME_PERFORMANCE"):
                 profile[key] = "1"
             elif key == "USE_STEAM_CONTROLLER":
                 profile[key] = "auto"
@@ -2076,12 +2221,12 @@ class ProfilerBackend:
             profile.update(rockstar_defaults)
         return profile
 
-    def load_profile(self, appid: str, game: dict[str, Any] | None = None) -> dict[str, str]:
-        profile = self._compute_smart_defaults(appid, game=game)
-        path = self.profile_dir / f"{appid}.env"
-        if not path.is_file():
-            return profile
+    @staticmethod
+    def _parse_env_file(path: Path) -> tuple[dict[str, str], set[str]]:
+        parsed: dict[str, str] = {}
         file_keys: set[str] = set()
+        if not path.is_file():
+            return parsed, file_keys
         for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
             line = raw.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -2091,6 +2236,8 @@ class ProfilerBackend:
             value = value.strip().strip("'\"")
             if key == "USE_RCAS":
                 key = "USE_SHARPEN"
+            elif key == "GAME_PERFORMANCE":
+                key = "USE_GAME_PERFORMANCE"
             elif key == "USE_STEAM_CONTROLLER":
                 low_sc = value.strip().lower()
                 if low_sc in ("wayland-hdr", "wayland_hdr", "waylandhdr", "1", "true", "yes", "on"):
@@ -2101,8 +2248,46 @@ class ProfilerBackend:
                     value = "off"
                 else:
                     value = "auto"
-            profile[key] = value
+            parsed[key] = value
             file_keys.add(key)
+        return parsed, file_keys
+
+    def load_global_config(self) -> dict[str, str]:
+        parsed, _ = self._parse_env_file(self.global_config_path)
+        return parsed
+
+    def save_global_config(self, profile: dict[str, str]) -> tuple[Path, list[str]]:
+        norm, warnings = validate_profile(profile, "standard")
+        self.config_dir.mkdir(parents=True, exist_ok=True)
+        lines = [f"{key}={norm[key]}" for key, _ in PROFILE_TOGGLES]
+        lines.append(f"VRR_CAP={norm.get('VRR_CAP', '')}")
+        managed = {key for key, _ in PROFILE_TOGGLES} | {"VRR_CAP", "PARTIAL_PROFILE"}
+        for key, value in sorted(norm.items()):
+            if key not in managed and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                lines.append(f"{key}={value}")
+        self._atomic_write_text(self.global_config_path, "\n".join(lines) + "\n", mode=0o644)
+        return self.global_config_path, warnings
+
+    def reset_global_config(self) -> str:
+        if self.global_config_path.exists():
+            self.global_config_path.unlink()
+            return f"Removed global config {self.global_config_path}"
+        return "No saved global config"
+
+    def load_profile(self, appid: str, game: dict[str, Any] | None = None) -> dict[str, str]:
+        profile = self._compute_smart_defaults(appid, game=game)
+        global_cfg = self.load_global_config()
+        file_keys: set[str] = set()
+        if global_cfg:
+            profile.update(global_cfg)
+            file_keys.update(global_cfg.keys())
+        path = self.profile_dir / f"{appid}.env"
+        if path.is_file():
+            prof_cfg, prof_keys = self._parse_env_file(path)
+            profile.update(prof_cfg)
+            file_keys.update(prof_keys)
+        if not file_keys:
+            return profile
         if profile.get("USE_CONSERVATIVE") == "1" or profile.get("CONSERVATIVE") == "1":
             for exp_key in (
                 "USE_AFMF",
@@ -2117,6 +2302,33 @@ class ProfilerBackend:
                     profile[exp_key] = "0"
         return profile
 
+    @staticmethod
+    def _atomic_write_text(path: Path, content: str, mode: int = 0o644) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = fh.name
+                fh.write(content)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp_path, mode)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
     def save_profile(self, appid: str, profile: dict[str, str], game_class: str = "standard") -> tuple[Path, list[str]]:
         norm, warnings = validate_profile(profile, game_class, appid=appid)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
@@ -2127,7 +2339,7 @@ class ProfilerBackend:
         for key, value in sorted(norm.items()):
             if key not in managed and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
                 lines.append(f"{key}={value}")
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self._atomic_write_text(path, "\n".join(lines) + "\n", mode=0o644)
         return path, warnings
 
     def check_hunt_compat_tool(self, config_vdf: Path | str | None = None) -> dict[str, Any]:
@@ -2269,6 +2481,25 @@ class ProfilerBackend:
         if not run_bin:
             return "steam-auto-run not found."
         _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env)
+        return out
+
+    def preview_env(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> str:
+        if is_vr:
+            return self.dry_run(appid, is_vr=True)
+        run_bin = self.find_tool("steam-auto-run")
+        if not run_bin:
+            return "steam-auto-run not found."
+        env = os.environ.copy()
+        env["NO_GUI"] = "1"
+        for key, value in profile.items():
+            if not isinstance(key, str):
+                continue
+            val = "" if value is None else str(value).strip()
+            if not val:
+                continue
+            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+)", key):
+                env[key] = val
+        _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
         return out
 
     def list_benchmarks(self, appid: str | None = None) -> list[dict[str, Any]]:
@@ -2589,13 +2820,27 @@ class ProfilerBackend:
         for line in text.splitlines():
             if "=" in line and not line.startswith(" "):
                 k, v = line.split("=", 1)
-                if k in ("appid", "launcher_client", "overlay_mode", "class", "exit_code", "duration_sec", "crash_hint", "crash_recovery"):
+                if k in (
+                    "appid", "runtime_target", "proton_flavor", "session_type", "hdr_state",
+                    "ntsync_available", "sched_ext", "game_performance", "anticheat_detected",
+                    "profile_source", "launcher_client", "overlay_mode", "class",
+                    "exit_code", "duration_sec", "crash_hint", "crash_recovery",
+                ):
                     meta[k] = v.strip()
         return {
             "path": str(path),
             "name": path.name,
             "text": text,
             "appid": meta.get("appid", ""),
+            "runtime_target": meta.get("runtime_target", ""),
+            "proton_flavor": meta.get("proton_flavor", ""),
+            "session_type": meta.get("session_type", ""),
+            "hdr_state": meta.get("hdr_state", ""),
+            "ntsync_available": meta.get("ntsync_available", ""),
+            "sched_ext": meta.get("sched_ext", ""),
+            "game_performance": meta.get("game_performance", ""),
+            "anticheat_detected": meta.get("anticheat_detected", ""),
+            "profile_source": meta.get("profile_source", ""),
             "launcher_client": meta.get("launcher_client", ""),
             "overlay_mode": meta.get("overlay_mode", ""),
             "exit_code": meta.get("exit_code", ""),
@@ -2605,15 +2850,103 @@ class ProfilerBackend:
         }
 
 
-def detect_qt_binding() -> tuple[str | None, Any]:
-    for name in ("PySide6", "PyQt6"):
+_LAST_QT_DIAGNOSTIC: str | None = None
+
+
+def _bootstrap_qt_site_packages(home: Path | None = None) -> str | None:
+    """Add user GUI venv site-packages on demand when system PyQt6/PySide6 is absent."""
+    candidates: list[Path] = []
+    env_venv = os.environ.get("SAP_GUI_VENV_DIR", "").strip()
+    if env_venv:
+        candidates.append(Path(env_venv))
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        candidates.append(Path(xdg_data) / "steam-auto-profiler" / "venv")
+    base_home = home or Path.home()
+    candidates.append(base_home / ".local" / "share" / "steam-auto-profiler" / "venv")
+    if os.environ.get("SAP_NO_SYSTEM_QT_FALLBACK", "0") != "1":
         try:
-            qtwidgets = __import__(f"{name}.QtWidgets", fromlist=["QtWidgets"])
-            qtcore = __import__(f"{name}.QtCore", fromlist=["QtCore"])
-            return name, (qtwidgets, qtcore)
+            import pwd
+            real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+            if real_home != base_home:
+                candidates.append(real_home / ".local" / "share" / "steam-auto-profiler" / "venv")
         except Exception:
+            pass
+
+    py_tag = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    seen: set[Path] = set()
+    stale_reason: str | None = None
+    for venv_dir in candidates:
+        try:
+            resolved = venv_dir.resolve()
+        except OSError:
+            resolved = venv_dir
+        if resolved in seen or not venv_dir.is_dir():
             continue
-    return None, None
+        seen.add(resolved)
+        sp = venv_dir / "lib" / py_tag / "site-packages"
+        if sp.is_dir():
+            sp_str = str(sp)
+            if sp_str not in sys.path:
+                site.addsitedir(sp_str)
+            if sp_str in sys.path:
+                sys.path.remove(sp_str)
+            sys.path.insert(0, sp_str)
+            for mod_name in list(sys.modules):
+                if mod_name == "PyQt6" or mod_name.startswith("PyQt6.") or mod_name == "PySide6" or mod_name.startswith("PySide6."):
+                    sys.modules.pop(mod_name, None)
+            importlib.invalidate_caches()
+            return None
+        lib_dir = venv_dir / "lib"
+        if lib_dir.is_dir():
+            others = [p.name for p in lib_dir.glob("python3.*") if p.is_dir()]
+            if others:
+                stale_reason = (
+                    f"GUI venv at {venv_dir} targets {', '.join(others)}, "
+                    f"but running interpreter is {py_tag}."
+                )
+    return stale_reason
+
+
+def detect_qt_binding() -> tuple[str | None, Any]:
+    global _LAST_QT_DIAGNOSTIC
+    _LAST_QT_DIAGNOSTIC = None
+
+    def _try_import() -> tuple[str | None, Any]:
+        for name in ("PySide6", "PyQt6"):
+            try:
+                qtwidgets = __import__(f"{name}.QtWidgets", fromlist=["QtWidgets"])
+                qtcore = __import__(f"{name}.QtCore", fromlist=["QtCore"])
+                return name, (qtwidgets, qtcore)
+            except Exception:
+                continue
+        return None, None
+
+    binding, mods = _try_import()
+    if binding is not None:
+        return binding, mods
+    _LAST_QT_DIAGNOSTIC = _bootstrap_qt_site_packages()
+    return _try_import()
+
+
+def _notify_gui_launch_error(message: str) -> None:
+    clean_env = os.environ.copy()
+    for var in ("LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH"):
+        clean_env.pop(var, None)
+    if not (clean_env.get("WAYLAND_DISPLAY") or clean_env.get("DISPLAY")):
+        return
+    for cmd in (
+        ["kdialog", "--title", "Steam Auto-Profiler", "--error", message],
+        ["zenity", "--error", "--title=Steam Auto-Profiler", f"--text={message}"],
+        ["notify-send", "-a", "Steam Auto-Profiler", "-u", "critical", "Steam Auto-Profiler GUI Error", message],
+    ):
+        exe = shutil.which(cmd[0])
+        if exe:
+            try:
+                subprocess.run([exe, *cmd[1:]], env=clean_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+                return
+            except OSError:
+                continue
 
 
 def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
@@ -2717,6 +3050,7 @@ def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
         "shortcuts_parser_available": True,
         "i18n_verified": True,
         "stack_packages": dict(backend.collect_stack_versions()),
+        "system_profile": backend.detect_system_profile(),
         "shader_cache_bytes": backend.measure_shader_cache()["total_bytes"],
         "gpus_detected": len(backend.read_gpu_telemetry()),
         "benchmarks_found": len(backend.list_benchmarks()),
@@ -2727,11 +3061,23 @@ def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
 
 
 def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
+    # Scrub Steam/conda injected environment variables that break Qt6 or Python C-extensions.
+    os.environ.pop("PYTHONHOME", None)
+    os.environ.pop("LD_PRELOAD", None)
+    if os.environ.get("WAYLAND_DISPLAY") and "QT_QPA_PLATFORM" not in os.environ:
+        os.environ["QT_QPA_PLATFORM"] = "wayland;xcb"
+
     binding, mods = detect_qt_binding()
     if binding is None or mods is None:
-        print("Error: Neither PySide6 nor PyQt6 is installed. Use --tui for terminal mode.", file=sys.stderr)
+        msg = "Error: Neither PySide6 nor PyQt6 is installed. Use --tui for terminal mode."
+        if _LAST_QT_DIAGNOSTIC:
+            msg = f"{msg} ({_LAST_QT_DIAGNOSTIC})"
+        print(msg, file=sys.stderr)
+        if not sys.stderr.isatty():
+            _notify_gui_launch_error(msg)
         return 1
     QtWidgets, QtCore = mods
+    QtGui = __import__(f"{binding}.QtGui", fromlist=["QtGui"])
     qt_signal = getattr(QtCore, "Signal", None) or getattr(QtCore, "pyqtSignal")
 
     current_lang = normalize_lang(lang)
@@ -2742,6 +3088,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     class WorkerBridge(QtCore.QObject):
         games_ready = qt_signal(list)
         telemetry_ready = qt_signal(str)
+        preview_ready = qt_signal(int, str)
 
     class MainWindow(QtWidgets.QMainWindow):
         def __init__(self, on_close_cb: Any):
@@ -2755,8 +3102,20 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
 
     app = QtWidgets.QApplication.instance()
     if app is None:
+        try:
+            QtGui.QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
+                QtCore.Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+            )
+        except AttributeError:
+            pass
         app = QtWidgets.QApplication(sys.argv)
     app.setApplicationName("Steam Auto-Profiler")
+    if hasattr(app, "setDesktopFileName"):
+        app.setDesktopFileName("steam-auto-profiler")
+    try:
+        app.setWindowIcon(QtGui.QIcon.fromTheme("steam"))
+    except Exception:
+        pass
 
     shutting_down = False
     sigint_received = False
@@ -2815,6 +3174,28 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
 
     editor_widget = QtWidgets.QWidget()
     editor_layout = QtWidgets.QVBoxLayout(editor_widget)
+    sys_profile_cache = backend.detect_system_profile()
+
+    def _format_sys_banner(sp: dict[str, Any]) -> str:
+        gpu_txt = sp.get("gpu_vendor", "unknown").upper()
+        if sp.get("rdna4"):
+            gpu_txt += " (RDNA 4)"
+        elif sp.get("rdna3"):
+            gpu_txt += " (RDNA 3)"
+        info = (
+            f"{gpu_txt} | {'Wayland' if sp.get('wayland') else 'X11'}"
+            f" | HDR: {'ON' if sp.get('hdr_enabled') else 'OFF'}"
+            f" | NTSync: {'ON' if sp.get('ntsync_available') else 'OFF'}"
+            f" | sched-ext: {sp.get('sched_ext', 'inactive')}"
+            f" | Proton-SLR: {'Yes' if sp.get('proton_cachyos_slr') else 'No'}"
+        )
+        return t("sys_profile_banner", info=info)
+
+    sys_profile_banner = QtWidgets.QLabel(_format_sys_banner(sys_profile_cache))
+    sys_profile_banner.setWordWrap(True)
+    sys_profile_banner.setStyleSheet("color: #0284c7; font-weight: bold;")
+    editor_layout.addWidget(sys_profile_banner)
+
     selected_label = QtWidgets.QLabel(t("select_game_prompt"))
     selected_label.setWordWrap(True)
     editor_layout.addWidget(selected_label)
@@ -2856,16 +3237,38 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     vrr_row.addWidget(vrr_edit)
     editor_layout.addLayout(vrr_row)
 
+    preset_row = QtWidgets.QHBoxLayout()
+    preset_auto_btn = QtWidgets.QPushButton(t("preset_auto"))
+    preset_bal_btn = QtWidgets.QPushButton(t("preset_balanced"))
+    preset_ac_btn = QtWidgets.QPushButton(t("preset_safe_ac"))
+    preset_wl_btn = QtWidgets.QPushButton(t("preset_wayland_hdr"))
+    preset_cons_btn = QtWidgets.QPushButton(t("preset_conservative"))
+    for pb in (preset_auto_btn, preset_bal_btn, preset_ac_btn, preset_wl_btn, preset_cons_btn):
+        preset_row.addWidget(pb)
+    editor_layout.addLayout(preset_row)
+
     btn_row = QtWidgets.QHBoxLayout()
     save_btn = QtWidgets.QPushButton(t("btn_save_profile"))
     save_btn.setToolTip(t("tip_save_profile"))
+    save_global_btn = QtWidgets.QPushButton(t("btn_save_global"))
     dry_run_btn = QtWidgets.QPushButton(t("btn_dry_run"))
     dry_run_btn.setToolTip(t("tip_dry_run"))
     bench_jump_btn = QtWidgets.QPushButton(t("btn_benchmarks"))
     reset_btn = QtWidgets.QPushButton(t("btn_reset_profile"))
-    for b in (save_btn, dry_run_btn, bench_jump_btn, reset_btn):
+    for b in (save_btn, save_global_btn, dry_run_btn, bench_jump_btn, reset_btn):
         btn_row.addWidget(b)
     editor_layout.addLayout(btn_row)
+
+    preview_label = QtWidgets.QLabel(t("preview_label"))
+    preview_label.setStyleSheet("font-weight: bold;")
+    editor_layout.addWidget(preview_label)
+
+    preview_box = QtWidgets.QPlainTextEdit()
+    preview_box.setReadOnly(True)
+    preview_box.setPlaceholderText(t("preview_placeholder"))
+    preview_box.setMaximumHeight(260)
+    preview_box.setStyleSheet("font-family: monospace;")
+    editor_layout.addWidget(preview_box)
 
     dry_run_box = QtWidgets.QPlainTextEdit()
     dry_run_box.setReadOnly(True)
@@ -2880,7 +3283,55 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     updating_ui = False
     library_worker: Any = None
     library_in_flight = False
+    preview_worker: Any = None
+    preview_gen = 0
     last_telemetry_data: dict[str, Any] | None = None
+
+    preview_timer = QtCore.QTimer(win)
+    preview_timer.setSingleShot(True)
+    preview_timer.setInterval(400)
+
+    def on_preview_ready(gen: int, text: str) -> None:
+        if shutting_down or backend.is_cancelled() or gen != preview_gen:
+            return
+        preview_box.setPlainText(text)
+
+    bridge.preview_ready.connect(on_preview_ready, QtCore.Qt.ConnectionType.QueuedConnection)
+
+    def schedule_preview() -> None:
+        if shutting_down or backend.is_cancelled() or not current_game:
+            return
+        preview_timer.start()
+
+    def start_preview() -> None:
+        nonlocal preview_gen, preview_worker
+        if shutting_down or backend.is_cancelled() or not current_game:
+            return
+        preview_gen += 1
+        gen = preview_gen
+        appid = str(current_game.get("appid", ""))
+        is_vr = bool(current_game.get("is_vr"))
+        prof_snap = collect_editor_profile()
+
+        def _run_preview() -> None:
+            if shutting_down or backend.is_cancelled():
+                return
+            try:
+                out = backend.preview_env(appid, prof_snap, is_vr=is_vr)
+            except Exception as exc:
+                out = f"Preview error: {exc}"
+            if shutting_down or backend.is_cancelled():
+                return
+            try:
+                bridge.preview_ready.emit(gen, out)
+            except RuntimeError:
+                pass
+
+        worker = threading.Thread(target=_run_preview, name="steam-auto-ui-preview", daemon=True)
+        preview_worker = worker
+        worker.start()
+
+    preview_timer.timeout.connect(start_preview)
 
     def collect_editor_profile() -> dict[str, str]:
         prof = {key: ("1" if cb.isChecked() else "0") for key, cb in checkboxes.items()}
@@ -2921,6 +3372,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             warning_label.setText("\n".join(warns))
         finally:
             updating_ui = False
+        schedule_preview()
 
     def on_toggle_changed(changed_key: str | None = None) -> None:
         if updating_ui or not current_game:
@@ -3022,8 +3474,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         if idx < 0 or idx >= len(filtered_games):
             return
         current_game = filtered_games[idx]
+        runtime_str = current_game.get("runtime", "proton")
         selected_label.setText(
-            f"{current_game['name']} ({t('col_appid')} {current_game['appid']} | {t('col_source')}: {current_game['source']}) — "
+            f"{current_game['name']} ({t('col_appid')} {current_game['appid']} | {t('col_source')}: {current_game['source']} | {runtime_str}) — "
             f"{t('col_auto_class')}: {current_game['class']} | {t('col_synced')}: {current_game['synced']}"
         )
         uinfo = current_game.get("upscaler_info", "None detected")
@@ -3093,10 +3546,54 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         dry_run_box.setPlainText(out)
         status_bar.showMessage(msg)
 
+    def on_save_global() -> None:
+        path, warns = backend.save_global_config(collect_editor_profile())
+        warning_label.setText("\n".join(warns))
+        status_bar.showMessage(t("status_saved_global", path=path))
+
+    def apply_quick_preset(mode: str) -> None:
+        gid = current_game.get("appid", "") if current_game else ""
+        gcls = current_game.get("class", "standard") if current_game else "standard"
+        base = backend._compute_smart_defaults(gid, game=current_game or None)
+        if mode == "auto":
+            base.update({"USE_FSR4": "1", "USE_GAME_PERFORMANCE": "1"})
+        elif mode == "balanced":
+            base.update({
+                "USE_BLEEDING_EDGE": "0",
+                "USE_AFMF": "0",
+                "USE_REFLEX_LAYER": "0",
+                "USE_XWAYLAND": "0",
+                "USE_SAFEDX12": "0",
+                "USE_FSR4": "1",
+                "USE_GAME_PERFORMANCE": "1",
+            })
+        elif mode == "wayland_hdr":
+            base.update({"USE_XWAYLAND": "0", "AUTO_HDR_SWITCH": "1", "USE_FSR4": "1", "USE_GAME_PERFORMANCE": "1"})
+        elif mode == "safe_ac":
+            base.update({
+                "USE_NET_OPT": "1", "USE_BLEEDING_EDGE": "0", "USE_OPTISCALER": "0",
+                "USE_MLFG": "0", "USE_AFMF": "0", "USE_REFLEX_LAYER": "0", "USE_GAME_PERFORMANCE": "1",
+            })
+        elif mode == "conservative":
+            base.update({
+                "USE_XWAYLAND": "1", "USE_SAFEDX12": "1", "USE_BLEEDING_EDGE": "0",
+                "USE_OPTISCALER": "0", "USE_MLFG": "0", "USE_AFMF": "0",
+                "USE_TRANSFER_QUEUE": "0", "USE_REFLEX_LAYER": "0", "USE_VK_VIDEO_DECODE": "0",
+                "AUTO_HDR_SWITCH": "0", "USE_GAME_PERFORMANCE": "1",
+            })
+        norm, warns = validate_profile(base, gcls, appid=gid)
+        apply_editor_profile(norm, warns)
+
     search_edit.textChanged.connect(lambda _txt: populate_table())
     refresh_games_btn.clicked.connect(reload_games)
     table.itemSelectionChanged.connect(on_row_selected)
+    preset_auto_btn.clicked.connect(lambda: apply_quick_preset("auto"))
+    preset_bal_btn.clicked.connect(lambda: apply_quick_preset("balanced"))
+    preset_ac_btn.clicked.connect(lambda: apply_quick_preset("safe_ac"))
+    preset_wl_btn.clicked.connect(lambda: apply_quick_preset("wayland_hdr"))
+    preset_cons_btn.clicked.connect(lambda: apply_quick_preset("conservative"))
     save_btn.clicked.connect(on_save_profile)
+    save_global_btn.clicked.connect(on_save_global)
     dry_run_btn.clicked.connect(on_dry_run)
     reset_btn.clicked.connect(on_reset_profile)
     tabs.addTab(tab_games, t("tab_games"))
@@ -3381,13 +3878,20 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             t("col_auto_class"), t("col_synced"), t("col_profile"),
         ])
         if current_game:
+            runtime_str = current_game.get("runtime", "proton")
             selected_label.setText(
-                f"{current_game['name']} ({t('col_appid')} {current_game['appid']} | {t('col_source')}: {current_game['source']}) — "
+                f"{current_game['name']} ({t('col_appid')} {current_game['appid']} | {t('col_source')}: {current_game['source']} | {runtime_str}) — "
                 f"{t('col_auto_class')}: {current_game['class']} | {t('col_synced')}: {current_game['synced']}"
             )
             upscaler_badge.setText(t("upscaler_sdk_label", info=current_game.get("upscaler_info", "None detected")))
         else:
             selected_label.setText(t("select_game_prompt"))
+        sys_profile_banner.setText(_format_sys_banner(sys_profile_cache))
+        preset_auto_btn.setText(t("preset_auto"))
+        preset_bal_btn.setText(t("preset_balanced"))
+        preset_wl_btn.setText(t("preset_wayland_hdr"))
+        preset_ac_btn.setText(t("preset_safe_ac"))
+        preset_cons_btn.setText(t("preset_conservative"))
         for key, cb in checkboxes.items():
             cb.setText(t(f"toggle_{key}"))
         update_afmf_lock_state()
@@ -3401,10 +3905,13 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         vrr_edit.setPlaceholderText(t("vrr_cap_placeholder"))
         save_btn.setText(t("btn_save_profile"))
         save_btn.setToolTip(t("tip_save_profile"))
+        save_global_btn.setText(t("btn_save_global"))
         dry_run_btn.setText(t("btn_dry_run"))
         dry_run_btn.setToolTip(t("tip_dry_run"))
         bench_jump_btn.setText(t("btn_benchmarks"))
         reset_btn.setText(t("btn_reset_profile"))
+        preview_label.setText(t("preview_label"))
+        preview_box.setPlaceholderText(t("preview_placeholder"))
         dry_run_box.setPlaceholderText(t("dry_run_placeholder"))
         populate_table()
 
@@ -3452,13 +3959,14 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         nonlocal shutting_down
         already_shutting_down = shutting_down
         shutting_down = True
+        preview_timer.stop()
         tel_timer.stop()
         sigint_timer.stop()
         backend.cancel(grace_sec=0.0 if already_shutting_down else 0.05)
         if already_shutting_down:
             return
         deadline = time.monotonic() + 0.15
-        for worker in (telemetry_worker, library_worker):
+        for worker in (telemetry_worker, library_worker, preview_worker):
             if worker is not None and worker.is_alive():
                 remaining = deadline - time.monotonic()
                 if remaining > 0:
@@ -3607,7 +4115,7 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         f"SDK: {cur.get('upscaler_info', 'None detected')}",
                         max_x - split_x - 1,
                     )
-                    hotkeys = ("x", "f", "m", "g", "b", "d", "n", "l", "o", "u", "h", "t", "a", "r", "V", "e", "c")
+                    hotkeys = ("x", "f", "m", "g", "b", "d", "n", "l", "o", "u", "h", "t", "a", "r", "V", "e", "c", "P")
                     for i, ((k, _label), hk) in enumerate(zip(PROFILE_TOGGLES, hotkeys)):
                         if 4 + i >= max_y - 2:
                             break
@@ -3740,6 +4248,7 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         ord("V"): "USE_VK_VIDEO_DECODE",
                         ord("e"): "USE_BLEEDING_EDGE",
                         ord("c"): "USE_STEAM_CONTROLLER",
+                        ord("P"): "USE_GAME_PERFORMANCE",
                     }
                     if ch in hk_map:
                         k = hk_map[ch]

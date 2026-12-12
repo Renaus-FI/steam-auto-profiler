@@ -112,6 +112,8 @@ RETIRED_PROTON_VARS = {
     "PROTON_ENABLE_HDR",
     "PROTON_VKREFLEX",
     "PROTON_MEDIA_USE_GST",
+    "PROTON_MEDIA_FORCE_GST",
+    "PROTON_ENABLE_MEDIACONV",
     "PROTON_FSR3_UPGRADE",
     "PROTON_VKD3D_HEAP",
     "WINEPULSE_FAST_POLLING",
@@ -527,9 +529,6 @@ def sanitize_launch_option(
                 wayland_disabled = True
         elif key == "PROTON_NO_NTSYNC":
             profile["PROTON_NO_NTSYNC"] = "1" if value in ("1", "true", "TRUE") else "0"
-        elif key == "PROTON_ENABLE_MEDIACONV":
-            if value in ("1", "true", "TRUE"):
-                profile["USE_VIDEO_FIX"] = "1"
         elif key in RETIRED_PROTON_VARS:
             continue
         elif key == "RADV_PERFTEST":
@@ -542,6 +541,8 @@ def sanitize_launch_option(
             parts = {p.strip().lower() for p in value.split(",") if p.strip()}
             if "video_decode" in parts:
                 profile["USE_VK_VIDEO_DECODE"] = "1"
+            if "transfer_queue" in parts:
+                profile["USE_TRANSFER_QUEUE"] = "1"
         elif key in ("TRANSFER_QUEUE", "USE_TRANSFER_QUEUE"):
             if value in ("1", "true", "TRUE"):
                 profile["USE_TRANSFER_QUEUE"] = "1"

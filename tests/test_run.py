@@ -1,5 +1,7 @@
 import json
 import os
+import socket
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -877,7 +879,7 @@ class RunTests(unittest.TestCase):
                 "SAP_DRM_DIR": str(rdna4_drm),
             })
 
-            # Mesa 27 / RDNA 4 defaults to RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc + radv_enable_transfer_queue=true
+            # Mesa 27 / RDNA 4 places transfer_queue in RADV_EXPERIMENTAL (+ radv_enable_transfer_queue=true) and keeps RADV_PERFTEST=sam clean
             res_default = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env=base_env,
@@ -886,7 +888,8 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_default.returncode, 0, res_default.stderr)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc\n", res_default.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_default.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,", res_default.stdout)
             self.assertIn("radv_enable_transfer_queue=true\n", res_default.stdout)
 
             # Explicit env opt-out TRANSFER_QUEUE=0 strips transfer_queue & unsets radv_enable_transfer_queue
@@ -898,7 +901,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_optout.returncode, 0, res_optout.stderr)
-            self.assertIn("RADV_PERFTEST=sam,lowlatencydec,lowlatencyenc\n", res_optout.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_optout.stdout)
             self.assertNotIn("transfer_queue", res_optout.stdout)
 
             # Profile USE_TRANSFER_QUEUE=0 overrides smart default on RDNA 4
@@ -913,7 +916,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
-            self.assertIn("RADV_PERFTEST=sam,lowlatencydec,lowlatencyenc\n", res_prof.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_prof.stdout)
             self.assertNotIn("transfer_queue", res_prof.stdout)
 
             # Older non-RDNA3/4 AMD GPU does not append transfer_queue or RDNA 4 lowlatencydec
@@ -1046,6 +1049,7 @@ class RunTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "NO_GUI": "1",
                 "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_DISCORD_IPC": "1",
                 "PROTON_ENABLE_HDR": "1",
                 "PROTON_VKREFLEX": "1",
                 "PROTON_MEDIA_USE_GST": "1",
@@ -1062,34 +1066,35 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_vid.returncode, 0, res_vid.stderr)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode,hic,bfloat16,msrtss\n", res_vid.stdout)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc\n", res_vid.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode,hic,bfloat16,msrtss\n", res_vid.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_vid.stdout)
             self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_vid.stdout)
             self.assertIn("VKD3D_LOW_LATENCY_OFFSET=150\n", res_vid.stdout)
             for retired in (
                 "PROTON_ENABLE_HDR=",
                 "PROTON_VKREFLEX=",
                 "PROTON_MEDIA_USE_GST=",
+                "PROTON_MEDIA_FORCE_GST=",
                 "PROTON_FSR3_UPGRADE=",
                 "PROTON_VKD3D_HEAP=",
                 "WINEPULSE_FAST_POLLING=",
             ):
                 self.assertNotIn(retired, res_vid.stdout)
 
-            # Legacy RADV_PERFTEST=sam,cswave32,video_decode strips cswave32 and migrates video_decode to RADV_EXPERIMENTAL
+            # Legacy RADV_PERFTEST=sam,cswave32,video_decode,transfer_queue strips cswave32 and migrates video_decode/transfer_queue to RADV_EXPERIMENTAL
             res_mig = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
-                env={**env, "RADV_PERFTEST": "sam,cswave32,video_decode"},
+                env={**env, "RADV_PERFTEST": "sam,cswave32,video_decode,transfer_queue"},
                 text=True,
                 capture_output=True,
                 check=False,
             )
             self.assertEqual(res_mig.returncode, 0, res_mig.stderr)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode,hic,bfloat16,msrtss\n", res_mig.stdout)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue,lowlatencydec,lowlatencyenc\n", res_mig.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode,hic,bfloat16,msrtss\n", res_mig.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_mig.stdout)
             self.assertNotIn("cswave32", res_mig.stdout)
 
-            # Explicit VK_VIDEO_DECODE=0 disables video_decode/video_encode and lowlatencydec/lowlatencyenc
+            # Explicit VK_VIDEO_DECODE=0 disables video_decode in RADV_EXPERIMENTAL
             res_off = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**env, "VK_VIDEO_DECODE": "0"},
@@ -1099,7 +1104,6 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_off.returncode, 0, res_off.stderr)
             self.assertNotIn("video_decode", res_off.stdout)
-            self.assertNotIn("lowlatencydec", res_off.stdout)
 
     def test_bleeding_edge_mode_exports_and_guards(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1133,8 +1137,8 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue", res.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode", res.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res.stdout)
             self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res.stdout)
             self.assertIn("VKD3D_FEATURE_LEVEL=12_2", res.stdout)
@@ -1142,12 +1146,14 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_FSR4_UPGRADE=1", res.stdout)
             self.assertIn("PROTON_NATIVE_AGS=1", res.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res.stdout)
-            self.assertIn("PROTON_MEDIA_FORCE_GST=1", res.stdout)
+            self.assertNotIn("PROTON_ENABLE_MEDIACONV=", res.stdout)
+            self.assertNotIn("PROTON_MEDIA_FORCE_GST=", res.stdout)
             self.assertIn("WAYLANDDRV_RAWINPUT=1", res.stdout)
             self.assertIn("ENABLE_VKBASALT=0", res.stdout)
             self.assertIn("wow64", res.stdout)
+            self.assertNotIn("mediaconv", res.stdout)
 
-            # RDNA 3 defaults to PROTON_FSR4_RDNA3_UPGRADE=1 + transfer_queue + bleeding-edge
+            # RDNA 3 defaults to PROTON_FSR4_RDNA3_UPGRADE=1 + transfer_queue (in RADV_EXPERIMENTAL) + bleeding-edge
             rdna3_drm = self._make_mock_drm(home / "rdna3", "0x1002", "0x744c")
             res_rdna3 = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
@@ -1158,7 +1164,8 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_rdna3.returncode, 0, res_rdna3.stderr)
             self.assertIn("PROTON_FSR4_RDNA3_UPGRADE=1", res_rdna3.stdout)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue", res_rdna3.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_rdna3.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_rdna3.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res_rdna3.stdout)
 
             # With XWAYLAND=1, WAYLANDDRV_RAWINPUT is explicitly unset/omitted even if pre-set
@@ -1195,6 +1202,7 @@ class RunTests(unittest.TestCase):
                 env={
                     **env,
                     "USE_BLEEDING_EDGE": "1",
+                    "SAP_DISCORD_IPC": "1",
                     "RADV_PERFTEST": "sam,transfer_queue,sam,gpl,transfer_queue",
                     "RADV_EXPERIMENTAL": "video_decode,video_decode",
                 },
@@ -1203,8 +1211,8 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_dedupe.returncode, 0, res_dedupe.stderr)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue,gpl,lowlatencydec,lowlatencyenc\n", res_dedupe.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode,hic,bfloat16,msrtss\n", res_dedupe.stdout)
+            self.assertIn("RADV_PERFTEST=sam,gpl\n", res_dedupe.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,transfer_queue,hic,bfloat16,msrtss\n", res_dedupe.stdout)
             self.assertIn("SDL_VIDEO_DRIVER=wayland\n", res_dedupe.stdout)
             self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_dedupe.stdout)
 
@@ -1230,14 +1238,15 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_ac.returncode, 0, res_ac.stderr)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue", res_ac.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode", res_ac.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_ac.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_ac.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res_ac.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_ac.stdout)
             self.assertIn("PROTON_MLFG_UPGRADE=0", res_ac.stdout)
             self.assertIn("PROTON_USE_OPTISCALER=0", res_ac.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res_ac.stdout)
             self.assertNotIn("PROTON_MEDIA_FORCE_GST=", res_ac.stdout)
+            self.assertNotIn("PROTON_ENABLE_MEDIACONV=", res_ac.stdout)
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res_ac.stdout)
             self.assertNotIn("VKD3D_SHADER_MODEL=", res_ac.stdout)
             self.assertNotIn("WAYLANDDRV_RAWINPUT=", res_ac.stdout)
@@ -1358,7 +1367,8 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_inherit.returncode, 0, res_inherit.stderr)
             self.assertIn("PROTON_USE_SDL=1", res_inherit.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res_inherit.stdout)
-            self.assertIn("RADV_PERFTEST=sam,transfer_queue", res_inherit.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_inherit.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_inherit.stdout)
             self.assertIn("LOW_LATENCY_LAYER=1", res_inherit.stdout)
 
             (profiles / "4101.env").write_text(
@@ -2426,7 +2436,8 @@ class RunTests(unittest.TestCase):
             res_ue = subprocess.run([str(RUN), "--dry-run", "8201"], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(res_ue.returncode, 0, res_ue.stderr)
             self.assertIn("Unreal Engine: detected", res_ue.stdout)
-            self.assertIn("RADV_PERFTEST=sam,lowlatencydec,lowlatencyenc\n", res_ue.stdout)
+            self.assertIn("RADV_PERFTEST=sam\n", res_ue.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_ue.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_ue.stdout)
             self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res_ue.stdout)
             self.assertNotIn("transfer_queue", res_ue.stdout)
@@ -2544,9 +2555,12 @@ class RunTests(unittest.TestCase):
             res1 = subprocess.run(
                 [str(RUN), "/bin/false"],
                 env={**env, "SAP_FORCE_LAUNCH_DURATION": "35"},
+                preexec_fn=lambda: os.umask(0o077),
                 text=True, capture_output=True, check=False,
             )
             self.assertNotEqual(res1.returncode, 0)
+            self.assertEqual(stat.S_IMODE((profile_dir / "8301.env").stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE((state_dir / "recovery-8301.state").stat().st_mode), 0o644)
             prof1 = (profile_dir / "8301.env").read_text(encoding="utf-8")
             for expected in (
                 "USE_AFMF=0", "USE_OPTISCALER=0", "USE_BLEEDING_EDGE=0",
@@ -3202,6 +3216,332 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("opti_files", upscaler_data_after)
             self.assertNotIn("nvsl_files", upscaler_data_after)
             self.assertIn("dlss_files", upscaler_data_after)
+
+    def test_phase5_steam_stripped_path_polluted_env_spaces_inline_args_and_no_double_wrap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            mock_bin = root / "mock-bin"
+            mock_bin.mkdir()
+            gp_log = root / "gp.log"
+            game_dir = root / "Game Dir With Spaces"
+            game_dir.mkdir()
+            target_exe = game_dir / "My Game Launcher.sh"
+            target_exe.write_text(
+                "#!/usr/bin/env bash\n"
+                "echo \"ARGV:$*\"\n"
+                "echo \"PYHOME:${PYTHONHOME:-UNSET}\"\n"
+                "echo \"PYPATH:${PYTHONPATH:-UNSET}\"\n"
+                "exit 42\n",
+                encoding="utf-8",
+            )
+            target_exe.chmod(0o755)
+            gp = mock_bin / "game-performance"
+            gp.write_text(
+                "#!/usr/bin/env bash\n"
+                f"echo \"GP_CALL:$#:$1\" >> \"{gp_log}\"\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            gp.chmod(0o755)
+
+            env = {
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "NO_GUI": "1",
+                "PATH": f"{mock_bin}:/usr/bin:/bin",
+                "LD_LIBRARY_PATH": "/nonexistent/steamrt/lib:/nonexistent/steamrt/usr/lib",
+                "LD_PRELOAD": "/tmp/mock_missing_overlay.so",
+                "PYTHONHOME": "/tmp/broken_pythonhome",
+                "PYTHONPATH": "/tmp/broken_pythonpath",
+                "WAYLAND_DISPLAY": "wayland-1",
+            }
+            res = subprocess.run(
+                [
+                    str(RUN),
+                    "GAMEID=361420",
+                    "GAME_PERFORMANCE=1",
+                    str(target_exe),
+                    "--windowed",
+                    "-arg with spaces",
+                ],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 42)
+            self.assertIn("ARGV:--windowed -arg with spaces", res.stdout)
+            self.assertIn("PYHOME:UNSET", res.stdout)
+            self.assertIn("PYPATH:UNSET", res.stdout)
+            gp_calls = gp_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(gp_calls), 1)
+            self.assertIn(str(target_exe), gp_calls[0])
+
+            # Ensure explicit game-performance prefix in command is NOT double-wrapped
+            gp_log.unlink()
+            res2 = subprocess.run(
+                [str(RUN), "GAMEID=361420", str(gp), str(target_exe), "--ok"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res2.returncode, 42)
+            self.assertEqual(len(gp_log.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_phase5_native_vs_proton_flavors_and_4layer_precedence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            cfg_dir = home / ".config" / "steam-auto-profiler"
+            prof_dir = cfg_dir / "profiles"
+            prof_dir.mkdir(parents=True)
+            rdna4_drm = self._make_mock_drm(root / "rdna4", "0x1002", "0x7550")
+            env = {
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "NO_GUI": "1",
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "WAYLAND_DISPLAY": "wayland-1",
+                "SAP_DRM_DIR": str(rdna4_drm),
+            }
+
+            # Native Linux binary: strips all Proton/Wine/DXVK/VKD3D/WAYLANDDRV variables
+            res_native = subprocess.run(
+                [str(RUN), "--dry-run", "361420", "--", "/games/native/game.x86_64"],
+                env={
+                    **env,
+                    "WAYLANDDRV_SHORTCUT_INHIBIT": "0",
+                    "WAYLANDDRV_RAWINPUT": "1",
+                    "WINE_FOO": "1",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_native.returncode, 0, res_native.stderr)
+            self.assertIn("Runtime target: native\n", res_native.stdout)
+            self.assertIn("Proton flavor: native\n", res_native.stdout)
+            self.assertNotIn("PROTON_ENABLE_WAYLAND=", res_native.stdout)
+            self.assertNotIn("DXVK_HDR=", res_native.stdout)
+            self.assertNotIn("VKD3D_CONFIG=", res_native.stdout)
+            exported_section = res_native.stdout.split("Exported launch variables:\n", 1)[-1]
+            for line in exported_section.splitlines():
+                self.assertFalse(
+                    line.startswith(("PROTON_", "WINE_", "WAYLANDDRV_", "DXVK_", "VKD3D_")),
+                    f"Unexpected leaked native launch var: {line}",
+                )
+
+            # Proton-CachyOS-SLR vs Valve Proton Experimental
+            res_slr = subprocess.run(
+                [str(RUN), "--dry-run", "361420", "--", "/usr/share/steam/compatibilitytools.d/proton-cachyos-slr/proton", "waitforexitandrun", "/g/game.exe"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_slr.returncode, 0, res_slr.stderr)
+            self.assertIn("Proton flavor: proton-cachyos-slr\n", res_slr.stdout)
+            self.assertIn("PROTON_ADD_CONFIG=", res_slr.stdout)
+            self.assertNotIn("PROTON_ENABLE_MEDIACONV=", res_slr.stdout)
+
+            res_valve = subprocess.run(
+                [str(RUN), "--dry-run", "361420", "--", "/home/.local/share/Steam/steamapps/common/Proton - Experimental/proton", "waitforexitandrun", "/g/game.exe"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_valve.returncode, 0, res_valve.stderr)
+            self.assertIn("Proton flavor: valve-proton\n", res_valve.stdout)
+            self.assertNotIn("PROTON_ADD_CONFIG=", res_valve.stdout)
+            self.assertNotIn("PROTON_ENABLE_MEDIACONV=", res_valve.stdout)
+
+            # 4-layer precedence: Launch Options > profile > global config.env > smart defaults
+            (cfg_dir / "config.env").write_text("USE_XWAYLAND=1\nUSE_GAME_PERFORMANCE=0\n", encoding="utf-8")
+            res_global = subprocess.run([str(RUN), "--dry-run", "361420"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_global.returncode, 0, res_global.stderr)
+            self.assertIn("Profile source: global\n", res_global.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_global.stdout)
+            self.assertIn("game-performance: 0\n", res_global.stdout)
+
+            (prof_dir / "361420.env").write_text("USE_XWAYLAND=0\n", encoding="utf-8")
+            res_prof = subprocess.run([str(RUN), "--dry-run", "361420"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
+            self.assertIn("Profile source: profile\n", res_prof.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1\n", res_prof.stdout)
+
+            res_caller = subprocess.run(
+                [str(RUN), "--dry-run", "GAMEID=361420", "XWAYLAND=1", "GAME_PERFORMANCE=1"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_caller.returncode, 0, res_caller.stderr)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_caller.stdout)
+            self.assertIn("game-performance: 1\n", res_caller.stdout)
+
+    def test_phase5_anticheat_command_detection_guardrail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            home.mkdir()
+            env = {
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "NO_GUI": "1",
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "WAYLAND_DISPLAY": "wayland-1",
+                "DXVK_ASYNC": "1",
+                "PROTON_DXVK_GPLASYNC": "1",
+                "BLEEDING_EDGE": "1",
+                "OPTISCALER": "1",
+                "MLFG": "1",
+            }
+            res = subprocess.run(
+                [
+                    str(RUN),
+                    "--dry-run",
+                    "998877",
+                    "--",
+                    "/path/proton",
+                    "waitforexitandrun",
+                    "/games/Unknown/EasyAntiCheat/start_protected_game.exe",
+                ],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("Class: competitive-anticheat\n", res.stdout)
+            self.assertIn("Anti-cheat: 1\n", res.stdout)
+            self.assertIn("DXVK_ASYNC=0\n", res.stdout)
+            self.assertIn("PROTON_DXVK_GPLASYNC=0\n", res.stdout)
+            self.assertIn("PROTON_USE_OPTISCALER=0\n", res.stdout)
+            self.assertIn("PROTON_MLFG_UPGRADE=0\n", res.stdout)
+            self.assertNotIn("PROTON_USE_WOW64=1\n", res.stdout)
+            self.assertIn("Guard: anti-cheat", res.stdout)
+
+    def test_mediaconv_discord_cache_ffx4_and_slr_metadata(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            rdna4_drm = self._make_mock_drm(home / "rdna4", "0x1002", "0x7550")
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            empty_rt = home / "rt-empty"
+            empty_rt.mkdir()
+            sock_rt = home / "rt-sock"
+            sock_rt.mkdir()
+            env = os.environ.copy()
+            for key in (
+                "RADV_PERFTEST", "RADV_EXPERIMENTAL", "VKD3D_CONFIG",
+                "PROTON_ENABLE_MEDIACONV", "PROTON_MEDIA_FORCE_GST",
+                "PROTON_DISCORD_BRIDGE", "SAP_DISCORD_IPC", "SAP_DISCORD_PROC_CHECK",
+                "MESA_SHADER_CACHE_MAX_SIZE", "PROTON_FFX4_UPGRADE", "PROTON_FSR4_UPGRADE",
+                "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "CONSERVATIVE", "XWAYLAND", "SAFEDX12",
+                "GAMESCOPE_WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_RUNTIME_DIR": str(empty_rt),
+                "NO_GUI": "1",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_DISCORD_PROC_CHECK": "0",
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+            })
+
+            # Explicit PROTON_ENABLE_MEDIACONV=1 is preserved only when caller-explicit
+            res_mc = subprocess.run(
+                [str(RUN), "--dry-run", "361420"],
+                env={**env, "PROTON_ENABLE_MEDIACONV": "1"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_mc.returncode, 0, res_mc.stderr)
+            self.assertIn("PROTON_ENABLE_MEDIACONV=1\n", res_mc.stdout)
+            self.assertIn("mediaconv", res_mc.stdout)
+
+            # SAP_DISCORD_IPC=0 disables PROTON_DISCORD_BRIDGE; MESA cache defaults to 16G when unset; FFX4 enabled on RDNA4
+            res_default = subprocess.run(
+                [str(RUN), "--dry-run", "361420"],
+                env={**env, "SAP_DISCORD_IPC": "0"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_default.returncode, 0, res_default.stderr)
+            self.assertNotIn("PROTON_DISCORD_BRIDGE=", res_default.stdout)
+            self.assertIn("MESA_SHADER_CACHE_MAX_SIZE=16G\n", res_default.stdout)
+            self.assertIn("PROTON_FFX4_UPGRADE=1\n", res_default.stdout)
+
+            # Inherited 100G MESA cache is never downgraded; empty runtime dir with proc check disabled leaves Discord bridge off
+            res_100g = subprocess.run(
+                [str(RUN), "--dry-run", "361420"],
+                env={**env, "MESA_SHADER_CACHE_MAX_SIZE": "100G"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_100g.returncode, 0, res_100g.stderr)
+            self.assertIn("MESA_SHADER_CACHE_MAX_SIZE=100G\n", res_100g.stdout)
+            self.assertNotIn("PROTON_DISCORD_BRIDGE=", res_100g.stdout)
+
+            # Live UNIX socket discord-ipc-0 enables PROTON_DISCORD_BRIDGE=1 dynamically
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                srv.bind(str(sock_rt / "discord-ipc-0"))
+                srv.listen(1)
+                res_ipc = subprocess.run(
+                    [str(RUN), "--dry-run", "361420"],
+                    env={**env, "XDG_RUNTIME_DIR": str(sock_rt)},
+                    text=True, capture_output=True, check=False,
+                )
+            finally:
+                srv.close()
+            self.assertEqual(res_ipc.returncode, 0, res_ipc.stderr)
+            self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_ipc.stdout)
+            self.assertIn("Discord bridge: enabled (Discord IPC client detected)\n", res_ipc.stdout)
+
+            # Sibling version metadata distinguishes SLR vs native under custom folder names
+            slr_dir = home / "Proton-CachyOS Latest"
+            slr_dir.mkdir()
+            (slr_dir / "version").write_text("1 cachyos-11.0-20261015-slr\n", encoding="utf-8")
+            (slr_dir / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
+            res_slr_meta = subprocess.run(
+                [str(RUN), "--dry-run", "361420", "--", str(slr_dir / "proton"), "waitforexitandrun", "/g/game.exe"],
+                env=env,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_slr_meta.returncode, 0, res_slr_meta.stderr)
+            self.assertIn("Proton flavor: proton-cachyos-slr\n", res_slr_meta.stdout)
+
+            nat_dir = home / "Proton-CachyOS NativeCustom"
+            nat_dir.mkdir()
+            (nat_dir / "version").write_text("1 cachyos-11.0-20261015-native\n", encoding="utf-8")
+            (nat_dir / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
+            res_nat_meta = subprocess.run(
+                [str(RUN), "--dry-run", "361420", "--", str(nat_dir / "proton"), "waitforexitandrun", "/g/game.exe"],
+                env=env,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_nat_meta.returncode, 0, res_nat_meta.stderr)
+            self.assertIn("Proton flavor: proton-cachyos\n", res_nat_meta.stdout)
+
+            # Known anti-cheat AppID prints explicit Guard line
+            res_hunt = subprocess.run(
+                [str(RUN), "--dry-run", "594650"],
+                env=env,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_hunt.returncode, 0, res_hunt.stderr)
+            self.assertIn("Guard: anti-cheat", res_hunt.stdout)
 
 
 if __name__ == "__main__":

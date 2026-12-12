@@ -928,10 +928,17 @@ class UiTests(unittest.TestCase):
                 self.assertTrue(isinstance(val, str) and val.strip(), f"Empty translation {code}.{k}")
             # Verify fallback for unknown key gracefully returns key itself
             self.assertEqual(ui.tr(code, "__nonexistent_key__"), "__nonexistent_key__")
-            # v2.4.0: Verify AFMF toggle and locked tooltip exist in all 27 languages
-            for afmf_key in ("toggle_USE_AFMF", "tip_afmf_locked"):
-                self.assertNotEqual(ui.tr(code, afmf_key), afmf_key)
-                self.assertTrue(ui.tr(code, afmf_key).strip())
+            # v2.4.0: Verify AFMF toggle, locked tooltip, presets and preview keys exist in all 27 languages
+            for extra_key in (
+                "toggle_USE_AFMF",
+                "tip_afmf_locked",
+                "preset_auto",
+                "preset_balanced",
+                "preview_label",
+                "preview_placeholder",
+            ):
+                self.assertNotEqual(ui.tr(code, extra_key), extra_key)
+                self.assertTrue(ui.tr(code, extra_key).strip())
 
         # Locale normalization & env precedence
         self.assertEqual(ui.normalize_lang("zh_CN.UTF-8"), "zh-CN")
@@ -1060,6 +1067,114 @@ class UiTests(unittest.TestCase):
                         os.environ.pop(k, None)
                     else:
                         os.environ[k] = val
+
+    def test_phase5_global_config_atomic_reload_and_system_profile_check(self):
+        ui = _load_ui_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            drm = home / "drm"
+            card = drm / "card0" / "device"
+            card.mkdir(parents=True)
+            (card / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (card / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+            ntsync = home / "ntsync"
+            ntsync.write_text("", encoding="utf-8")
+
+            orig_env = {k: os.environ.get(k) for k in ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "SAP_DRM_DIR", "SAP_NTSYNC_DEV")}
+            os.environ["XDG_CONFIG_HOME"] = str(home / ".config")
+            os.environ["XDG_STATE_HOME"] = str(home / ".local" / "state")
+            os.environ["SAP_DRM_DIR"] = str(drm)
+            os.environ["SAP_NTSYNC_DEV"] = str(ntsync)
+            try:
+                backend = ui.ProfilerBackend(home=home)
+                sys_prof = backend.detect_system_profile()
+                self.assertEqual(sys_prof["gpu_vendor"], "amd")
+                self.assertTrue(sys_prof["rdna4"])
+                self.assertTrue(sys_prof["ntsync_available"])
+
+                gpath, _warns = backend.save_global_config({"USE_XWAYLAND": "1", "USE_GAME_PERFORMANCE": "0"})
+                self.assertTrue(gpath.is_file())
+                self.assertEqual(gpath.stat().st_mode & 0o777, 0o644)
+
+                loaded_default = backend.load_profile("999001", game={"appid": "999001", "class": "standard"})
+                self.assertEqual(loaded_default["USE_XWAYLAND"], "1")
+                self.assertEqual(loaded_default["USE_GAME_PERFORMANCE"], "0")
+
+                ppath, _pwarns = backend.save_profile("999001", {"USE_XWAYLAND": "0", "USE_GAME_PERFORMANCE": "1"}, game_class="standard")
+                self.assertEqual(ppath.stat().st_mode & 0o777, 0o644)
+                loaded_override = backend.load_profile("999001", game={"appid": "999001", "class": "standard"})
+                self.assertEqual(loaded_override["USE_XWAYLAND"], "0")
+                self.assertEqual(loaded_override["USE_GAME_PERFORMANCE"], "1")
+
+                log_file = home / ".local" / "state" / "steam-auto-profiler" / "last-999001.log"
+                log_file.parent.mkdir(parents=True, exist_ok=True)
+                log_file.write_text(
+                    "appid=999001\nruntime_target=proton\nproton_flavor=proton-cachyos-slr\n"
+                    "anticheat_detected=0\nprofile_source=profile\nexit_code=0\n",
+                    encoding="utf-8",
+                )
+                parsed_log = backend.read_log(log_file)
+                self.assertEqual(parsed_log["runtime_target"], "proton")
+                self.assertEqual(parsed_log["proton_flavor"], "proton-cachyos-slr")
+                self.assertEqual(parsed_log["profile_source"], "profile")
+            finally:
+                for k, val in orig_env.items():
+                    if val is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = val
+
+        chk = subprocess.run([sys.executable, str(ROOT / "bin" / "steam-auto-ui"), "--check"], text=True, capture_output=True, check=False)
+        self.assertEqual(chk.returncode, 0, chk.stderr)
+        data = json.loads(chk.stdout)
+        self.assertEqual(data["status"], "ok")
+        self.assertEqual(data["qt_binding"], "PyQt6")
+        self.assertIn("system_profile", data)
+
+    def test_preview_env_passes_in_memory_toggles_without_writing_profile(self):
+        ui = _load_ui_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            mock_run = home / "mock-steam-auto-run"
+            mock_run.write_text(
+                "#!/bin/sh\n"
+                'printf "ARGS:%s\\n" "$*"\n'
+                "env | grep -E '^(USE_[A-Z0-9_]+|VRR_CAP|NO_GUI|LD_PRELOAD)=' | sort\n",
+                encoding="utf-8",
+            )
+            mock_run.chmod(0o755)
+
+            orig_xdg = os.environ.get("XDG_CONFIG_HOME")
+            orig_ld = os.environ.get("LD_PRELOAD")
+            os.environ["XDG_CONFIG_HOME"] = str(home / ".config")
+            os.environ.pop("LD_PRELOAD", None)
+            try:
+                backend = ui.ProfilerBackend(home=home)
+                backend.find_tool = lambda name: str(mock_run) if name == "steam-auto-run" else None
+                out = backend.preview_env(
+                    "361420",
+                    {
+                        "USE_BLEEDING_EDGE": "0",
+                        "USE_XWAYLAND": "1",
+                        "VRR_CAP": "",
+                        "LD_PRELOAD": "/tmp/evil.so",
+                    },
+                )
+            finally:
+                if orig_xdg is None:
+                    os.environ.pop("XDG_CONFIG_HOME", None)
+                else:
+                    os.environ["XDG_CONFIG_HOME"] = orig_xdg
+                if orig_ld is not None:
+                    os.environ["LD_PRELOAD"] = orig_ld
+
+            self.assertIn("ARGS:--dry-run 361420", out)
+            self.assertIn("USE_BLEEDING_EDGE=0", out)
+            self.assertIn("USE_XWAYLAND=1", out)
+            self.assertIn("NO_GUI=1", out)
+            self.assertNotIn("VRR_CAP=", out)
+            self.assertNotIn("LD_PRELOAD=/tmp/evil.so", out)
+            self.assertFalse((home / ".config" / "steam-auto-profiler" / "profiles").exists())
 
 
 if __name__ == "__main__":

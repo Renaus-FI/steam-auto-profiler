@@ -355,6 +355,7 @@ class SyncTests(unittest.TestCase):
 
         messy = (
             "PROTON_ENABLE_HDR=1 PROTON_VKREFLEX=1 PROTON_MEDIA_USE_GST=1 "
+            "PROTON_ENABLE_MEDIACONV=1 "
             "PROTON_FSR3_UPGRADE=1 PROTON_VKD3D_HEAP=1 WINEPULSE_FAST_POLLING=1 "
             "RADV_PERFTEST=sam,video_decode,transfer_queue "
             "LOW_LATENCY_LAYER=1 LOW_LATENCY_LAYER_REFLEX=1 "
@@ -362,6 +363,8 @@ class SyncTests(unittest.TestCase):
         )
         replacement, profile = module.sanitize_launch_option("730", messy, profile_dir)
         self.assertEqual(replacement, "steam-auto-run %command% -dx12")
+        self.assertNotIn("USE_VIDEO_FIX", profile)
+        self.assertNotIn("PROTON_ENABLE_MEDIACONV", profile)
         self.assertEqual(profile.get("USE_TRANSFER_QUEUE"), "1")
         self.assertEqual(profile.get("USE_VK_VIDEO_DECODE"), "1")
         self.assertEqual(profile.get("USE_REFLEX_LAYER"), "1")

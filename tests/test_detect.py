@@ -1043,6 +1043,46 @@ class DetectTests(unittest.TestCase):
                 self.assertNotIn(blocked, tokens)
 
 
+    def test_proton_cachyos_slr_metadata_and_stale_fallback(self):
+        self.create_game("1001", "SLR Metadata Test", files=("Game.exe",))
+        compat_root = self.home / "compat-tools"
+        latest_dir = compat_root / "Proton-CachyOS Latest"
+        latest_dir.mkdir(parents=True)
+        (latest_dir / "version").write_text("1792530497 cachyos-11.0-20261015-slr\n", encoding="utf-8")
+        (latest_dir / "compatibilitytool.vdf").write_text(
+            '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "Proton-CachyOS Latest"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+            encoding="utf-8",
+        )
+        cfg_vdf = self.steam / "config" / "config.vdf"
+        cfg_vdf.parent.mkdir(parents=True, exist_ok=True)
+        cfg_vdf.write_text(
+            '"InstallConfigStore"\n{\n  "Software"\n  {\n    "Valve"\n    {\n      "Steam"\n      {\n        "CompatToolMapping"\n        {\n          "1001"\n          {\n            "name" "Proton-CachyOS Latest"\n          }\n        }\n      }\n    }\n  }\n}\n',
+            encoding="utf-8",
+        )
+
+        def run_detect():
+            env = os.environ.copy()
+            env["HOME"] = str(self.home)
+            env["SAP_STEAM_CONFIG_VDF"] = str(cfg_vdf)
+            env["SAP_COMPAT_TOOLS_DIRS"] = str(compat_root)
+            env.pop("SAP_PROTON_FLAVOR", None)
+            res = subprocess.run([str(DETECT), "--json", "1001"], env=env, text=True, capture_output=True, check=True)
+            return json.loads(res.stdout)
+
+        self.assertEqual(run_detect()["proton_flavor"], "proton-cachyos-slr")
+
+        # Stale uninstalled "proton-cachyos" falls back to default "0" ("Proton-CachyOS Latest") -> SLR
+        cfg_vdf.write_text(
+            '"InstallConfigStore"\n{\n  "Software"\n  {\n    "Valve"\n    {\n      "Steam"\n      {\n        "CompatToolMapping"\n        {\n          "0"\n          {\n            "name" "Proton-CachyOS Latest"\n          }\n          "1001"\n          {\n            "name" "proton-cachyos"\n          }\n        }\n      }\n    }\n  }\n}\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(run_detect()["proton_flavor"], "proton-cachyos-slr")
+
+        # Non-SLR native version metadata classifies cleanly as proton-cachyos
+        (latest_dir / "version").write_text("1792545198 cachyos-11.0-20261015-native\n", encoding="utf-8")
+        self.assertEqual(run_detect()["proton_flavor"], "proton-cachyos")
+
+
 if __name__ == "__main__":
     unittest.main()
 

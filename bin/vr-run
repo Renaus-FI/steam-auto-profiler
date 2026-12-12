@@ -640,7 +640,7 @@ detect_amd_vr_profile_method() {
         echo "disabled"
         return
     fi
-    if [[ -n "$LACT_BIN" ]] && "$LACT_BIN" cli profile list 2>/dev/null | grep -qx 'VR'; then
+    if [[ -n "$LACT_BIN" ]] && grep -qx 'VR' < <("$LACT_BIN" cli profile list 2>/dev/null || true); then
         echo "lact"
         return
     fi

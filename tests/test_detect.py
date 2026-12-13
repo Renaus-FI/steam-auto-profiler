@@ -245,9 +245,12 @@ class DetectTests(unittest.TestCase):
         self.assertFalse(report["native_ags"])
         self.assertTrue(report["net_qos_hook"])
         self.assertFalse(report["bleeding_edge"])
+        self.assertFalse(report["transfer_queue"])
+        self.assertFalse(report["vk_video_decode"])
         tokens = report["proton_add_config"].split(",")
         self.assertNotIn("wayland", tokens)
         self.assertNotIn("vkd3dbindlesstb", tokens)
+        self.assertNotIn("vkd3dlowlatency", tokens)
         self.assertNotIn("nativeags", tokens)
         self.assertNotIn("wow64", tokens)
 

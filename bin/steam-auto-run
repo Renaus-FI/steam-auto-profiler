@@ -45,7 +45,7 @@ if [[ $# -gt 0 ]]; then
         esac
     fi
     for _arg in "$@"; do
-        if [[ "$_arg" == "-vr" || "$_arg" == "--vr" ]]; then
+        if [[ "$_arg" == "-vr" || "$_arg" == "--vr" || "${_arg##*/}" == "vr-run" ]]; then
             unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
             export DISABLE_AFMF=1
             exec "$@"
@@ -57,8 +57,11 @@ PROFILE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/profiles"
 
 PROFILE_AUTO_HDR_SWITCH_SET=0
 PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0
+PROFILE_KEEP_OVERLAY_SET=0
+PROFILE_NO_OVERLAY_SET=0
 load_profile_safe() {
     local file="$1" line key value
+    [[ -f "$file" && -r "$file" ]] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"
         line="${line#"${line%%[![:space:]]*}"}"
@@ -84,12 +87,18 @@ load_profile_safe() {
             PROFILE_AUTO_HDR_SWITCH_SET=1
         elif [[ "$key" == "WAYLANDDRV_SHORTCUT_INHIBIT" ]]; then
             PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET=1
-        elif [[ "$key" == "KEEP_OVERLAY" ]]; then
+        elif [[ "$key" == "KEEP_OVERLAY" || "$key" == "USE_KEEP_OVERLAY" ]]; then
+            PROFILE_KEEP_OVERLAY_SET=1
             apply_bool_override USE_KEEP_OVERLAY "$value"
-        elif [[ "$key" == "NO_OVERLAY" ]]; then
+        elif [[ "$key" == "NO_OVERLAY" || "$key" == "USE_NO_OVERLAY" ]]; then
+            PROFILE_NO_OVERLAY_SET=1
             apply_bool_override USE_NO_OVERLAY "$value"
         elif [[ "$key" == "GAME_PERFORMANCE" ]]; then
             apply_bool_override USE_GAME_PERFORMANCE "$value"
+        elif [[ "$key" == "SAFE_BASELINE" ]]; then
+            apply_bool_override USE_SAFE_BASELINE "$value"
+        elif [[ "$key" == "CONSERVATIVE" ]]; then
+            apply_bool_override USE_CONSERVATIVE "$value"
         fi
         printf -v "$key" '%s' "$value"
     done < "$file"
@@ -124,7 +133,7 @@ _parse_env_file_into_ambient() {
         AMBIENT_ENVD["$key"]="$value"
         if [[ "$export_missing" -eq 1 ]]; then
             case "$key" in
-                KEEP_OVERLAY|NO_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|VRR_MINUS_MARGIN|VRR_CAP)
+                KEEP_OVERLAY|NO_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|VRR_MINUS_MARGIN|VRR_CAP)
                     if [[ -z "${!key+x}" ]]; then
                         export "$key=$value"
                         case "$key" in
@@ -143,7 +152,7 @@ load_ambient_env_map() {
     local env_dir="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d"
     local env_file real_home=""
     if [[ "${SAP_IGNORE_REAL_ENVD:-0}" != "1" ]]; then
-        real_home="$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6 || true)"
+        real_home="$(run_host_cmd getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6 || true)"
         if [[ -n "$real_home" && "$real_home" != "$HOME" && -d "$real_home/.config/environment.d" ]]; then
             for env_file in "$real_home/.config/environment.d"/*.conf; do
                 _parse_env_file_into_ambient "$env_file" 0
@@ -305,7 +314,7 @@ is_steam_ipc_ready() {
     local steam_bin
     steam_bin="$(command -v steam 2>/dev/null || true)"
     [[ -n "$steam_bin" ]] || return 1
-    pgrep -x steam >/dev/null 2>&1 || return 1
+    run_host_cmd pgrep -x steam >/dev/null 2>&1 || return 1
     if [[ "$steam_bin" == /usr/* || "$steam_bin" == /bin/* || "$steam_bin" == /opt/* ]] &&
        [[ ! -e "$HOME/.steam/steam.pipe" && ! -e "$HOME/.var/app/com.valvesoftware.Steam/.steam/steam.pipe" ]]; then
         return 1
@@ -407,7 +416,7 @@ run_doctor() {
         echo "[INFO] sched-ext loader: not detected"
     fi
 
-    if (pgrep -x gamemoded >/dev/null 2>&1) &&
+    if (run_host_cmd pgrep -x gamemoded >/dev/null 2>&1) &&
        systemctl is-active --quiet ananicy-cpp.service 2>/dev/null; then
         echo "[WARN] gamemode and ananicy-cpp are both active; this may cause process-niceness conflicts"
     elif systemctl is-active --quiet ananicy-cpp.service 2>/dev/null; then
@@ -900,6 +909,18 @@ PY
     else
         echo "[INFO] Overlay routing: Clean LD_PRELOAD (Steam Overlay stripped; set KEEP_OVERLAY=1 per-game if needed)"
     fi
+
+    local openxr_active="${XDG_CONFIG_HOME:-$HOME/.config}/openxr/1/active_runtime.json"
+    if [[ -L "$openxr_active" && ! -e "$openxr_active" ]]; then
+        echo "[WARN] Broken OpenXR active_runtime.json symlink: $openxr_active"
+    else
+        echo "[OK] Non-VR OpenXR/OpenVR runtime isolation enabled (vr-run manages VR sessions)"
+    fi
+
+    if [[ -f "$HOME/.local/bin/steam-auto-run" && -f "/usr/local/bin/steam-auto-run" ]] &&
+       ! cmp -s "$HOME/.local/bin/steam-auto-run" "/usr/local/bin/steam-auto-run"; then
+        echo "[INFO] /usr/local/bin/steam-auto-run differs from ~/.local/bin/steam-auto-run (~/.local/bin has PATH priority; run './install.sh --with-net-boost' to sync)"
+    fi
 }
 
 ORIG_NO_GUI_SET=0
@@ -937,7 +958,7 @@ case "${1:-}" in
             echo "Error: steam executable not found in PATH." >&2
             exit 1
         fi
-        if ! pgrep -x steam >/dev/null 2>&1; then
+        if ! run_host_cmd pgrep -x steam >/dev/null 2>&1; then
             echo "Error: Steam is not running." >&2
             exit 1
         fi
@@ -1192,7 +1213,7 @@ detect_vrr_cap() {
     local hz=""
     if command -v kscreen-doctor >/dev/null 2>&1; then
         hz=$(
-            get_kscreen_output | awk '
+            { get_kscreen_output || true; } | awk '
                 {
                     gsub(/\033\[[0-9;]*[A-Za-z]/, "")
                     for (i = 1; i <= NF; i++) {
@@ -1211,11 +1232,11 @@ detect_vrr_cap() {
                     res = (max_star > 0 ? max_star : max_hz)
                     if (res > 0) printf "%.0f\n", res
                 }
-            '
+            ' || true
         )
     elif command -v wlr-randr >/dev/null 2>&1; then
         hz=$(
-            wlr-randr 2>/dev/null \
+            { run_host_cmd wlr-randr 2>/dev/null || true; } \
                 | awk '/current/ {
                     for (i = 1; i <= NF; i++) {
                         if ($i ~ /Hz/) {
@@ -1224,16 +1245,16 @@ detect_vrr_cap() {
                             if (v + 0 > best) best = v + 0
                         }
                     }
-                    } END {if (best > 0) printf "%.0f\n", best}'
+                    } END {if (best > 0) printf "%.0f\n", best}' || true
         )
     elif command -v xrandr >/dev/null 2>&1; then
         hz=$(
-            xrandr --current 2>/dev/null \
-                | grep -oE '[0-9]+(\.[0-9]+)?\*' \
+            { run_host_cmd xrandr --current 2>/dev/null || true; } \
+                | { grep -oE '[0-9]+(\.[0-9]+)?\*' || true; } \
                 | tr -d '*' \
                 | sort -nr \
                 | head -n1 \
-                | awk '{printf "%.0f\n", $1}'
+                | awk '{if ($1 != "") printf "%.0f\n", $1}' || true
         )
     fi
 
@@ -1248,7 +1269,7 @@ detect_vrr_cap() {
 
 detect_primary_hdr_output() {
     command -v kscreen-doctor >/dev/null 2>&1 || return 0
-    get_kscreen_output | awk '
+    { get_kscreen_output || true; } | awk '
         function commit() {
             if (cur_name == "") return
             if (cur_enabled == 1 && (best_name == "" || cur_prio < best_prio)) {
@@ -1299,7 +1320,7 @@ detect_rdna3() {
         fi
     done
     if [[ -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
-        grep -qiE '1002:(744c|745e|747e|7480|740f)' < <(lspci -nn </dev/null 2>/dev/null || true); then
+        grep -qiE '1002:(744c|745e|747e|7480|740f)' < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
         echo 1
         return
     fi
@@ -1316,7 +1337,7 @@ detect_rdna4() {
         fi
     done
     if [[ -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
-        grep -qiE '1002:(7550|7590)' < <(lspci -nn </dev/null 2>/dev/null || true); then
+        grep -qiE '1002:(7550|7590)' < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
         echo 1
         return
     fi
@@ -1410,37 +1431,48 @@ for _exp_k in \
     NATIVE_ANTILAG USE_NATIVE_ANTILAG REFLEX_LAYER USE_REFLEX_LAYER \
     VK_VIDEO_DECODE USE_VK_VIDEO_DECODE NETOPT USE_NET_OPT SDL USE_SDL \
     CEF USE_CEF_FIX VULKAN USE_VULKAN NO_NTSYNC USE_NO_NTSYNC \
-    NO_DECORATION USE_NO_DECORATION STEAM_CONTROLLER USE_STEAM_CONTROLLER vblank_mode; do
+    NO_DECORATION USE_NO_DECORATION STEAM_CONTROLLER USE_STEAM_CONTROLLER vblank_mode \
+    XR_RUNTIME_JSON VR_OVERRIDE VR_PATHREG_OVERRIDE PROTON_VR_RUNTIME; do
     _record_caller_explicit "$_exp_k"
 done
 
 # Snapshot caller-explicit env overrides BEFORE importing ~/.config/environment.d/*.conf
 ORIG_KEEP_OVERLAY_SET=0; ORIG_KEEP_OVERLAY=""
-if [[ -n "${KEEP_OVERLAY+x}" ]]; then ORIG_KEEP_OVERLAY_SET=1; ORIG_KEEP_OVERLAY="$KEEP_OVERLAY"; fi
+if [[ "${IS_CALLER_EXPLICIT[KEEP_OVERLAY]:-0}" -eq 1 ]]; then ORIG_KEEP_OVERLAY_SET=1; ORIG_KEEP_OVERLAY="${CALLER_EXPLICIT_VAL[KEEP_OVERLAY]}"; fi
 ORIG_NO_OVERLAY_SET=0; ORIG_NO_OVERLAY=""
-if [[ -n "${NO_OVERLAY+x}" ]]; then ORIG_NO_OVERLAY_SET=1; ORIG_NO_OVERLAY="$NO_OVERLAY"; fi
+if [[ "${IS_CALLER_EXPLICIT[NO_OVERLAY]:-0}" -eq 1 ]]; then ORIG_NO_OVERLAY_SET=1; ORIG_NO_OVERLAY="${CALLER_EXPLICIT_VAL[NO_OVERLAY]}"; fi
 ORIG_PROTON_ENABLE_WAYLAND_SET=0; ORIG_PROTON_ENABLE_WAYLAND=""
-if [[ -n "${PROTON_ENABLE_WAYLAND+x}" ]]; then ORIG_PROTON_ENABLE_WAYLAND_SET=1; ORIG_PROTON_ENABLE_WAYLAND="$PROTON_ENABLE_WAYLAND"; fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_ENABLE_WAYLAND]:-0}" -eq 1 ]]; then ORIG_PROTON_ENABLE_WAYLAND_SET=1; ORIG_PROTON_ENABLE_WAYLAND="${CALLER_EXPLICIT_VAL[PROTON_ENABLE_WAYLAND]}"; fi
 ORIG_PROTON_USE_PIPEWIRE_SET=0; ORIG_PROTON_USE_PIPEWIRE=""
-if [[ -n "${PROTON_USE_PIPEWIRE+x}" ]]; then ORIG_PROTON_USE_PIPEWIRE_SET=1; ORIG_PROTON_USE_PIPEWIRE="$PROTON_USE_PIPEWIRE"; fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_USE_PIPEWIRE]:-0}" -eq 1 ]]; then ORIG_PROTON_USE_PIPEWIRE_SET=1; ORIG_PROTON_USE_PIPEWIRE="${CALLER_EXPLICIT_VAL[PROTON_USE_PIPEWIRE]}"; fi
 ORIG_PROTON_USE_NTSYNC_SET=0; ORIG_PROTON_USE_NTSYNC=""
-if [[ -n "${PROTON_USE_NTSYNC+x}" ]]; then ORIG_PROTON_USE_NTSYNC_SET=1; ORIG_PROTON_USE_NTSYNC="$PROTON_USE_NTSYNC"; fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_USE_NTSYNC]:-0}" -eq 1 ]]; then ORIG_PROTON_USE_NTSYNC_SET=1; ORIG_PROTON_USE_NTSYNC="${CALLER_EXPLICIT_VAL[PROTON_USE_NTSYNC]}"; fi
 ORIG_PROTON_DISCORD_BRIDGE_SET=0; ORIG_PROTON_DISCORD_BRIDGE=""
-if [[ -n "${PROTON_DISCORD_BRIDGE+x}" ]]; then ORIG_PROTON_DISCORD_BRIDGE_SET=1; ORIG_PROTON_DISCORD_BRIDGE="$PROTON_DISCORD_BRIDGE"; fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_DISCORD_BRIDGE]:-0}" -eq 1 ]]; then ORIG_PROTON_DISCORD_BRIDGE_SET=1; ORIG_PROTON_DISCORD_BRIDGE="${CALLER_EXPLICIT_VAL[PROTON_DISCORD_BRIDGE]}"; fi
 ORIG_SDL_VIDEO_DRIVER_SET=0; ORIG_SDL_VIDEO_DRIVER=""
-if [[ -n "${SDL_VIDEO_DRIVER+x}" ]]; then ORIG_SDL_VIDEO_DRIVER_SET=1; ORIG_SDL_VIDEO_DRIVER="$SDL_VIDEO_DRIVER"; fi
+if [[ "${IS_CALLER_EXPLICIT[SDL_VIDEO_DRIVER]:-0}" -eq 1 ]]; then ORIG_SDL_VIDEO_DRIVER_SET=1; ORIG_SDL_VIDEO_DRIVER="$(dedupe_csv_tokens "${CALLER_EXPLICIT_VAL[SDL_VIDEO_DRIVER]}")"; fi
 ORIG_SDL_VIDEODRIVER_SET=0; ORIG_SDL_VIDEODRIVER=""
-if [[ -n "${SDL_VIDEODRIVER+x}" ]]; then ORIG_SDL_VIDEODRIVER_SET=1; ORIG_SDL_VIDEODRIVER="$SDL_VIDEODRIVER"; fi
+if [[ "${IS_CALLER_EXPLICIT[SDL_VIDEODRIVER]:-0}" -eq 1 ]]; then ORIG_SDL_VIDEODRIVER_SET=1; ORIG_SDL_VIDEODRIVER="$(dedupe_csv_tokens "${CALLER_EXPLICIT_VAL[SDL_VIDEODRIVER]}")"; fi
 ORIG_VRR_CAP_SET=0; ORIG_VRR_CAP=""
-if [[ -n "${VRR_CAP+x}" ]]; then ORIG_VRR_CAP_SET=1; ORIG_VRR_CAP="$VRR_CAP"; fi
+if [[ "${IS_CALLER_EXPLICIT[VRR_CAP]:-0}" -eq 1 ]]; then ORIG_VRR_CAP_SET=1; ORIG_VRR_CAP="${CALLER_EXPLICIT_VAL[VRR_CAP]}"; fi
 ORIG_VRR_MINUS_MARGIN_SET=0; ORIG_VRR_MINUS_MARGIN=""
 if [[ "${IS_CALLER_EXPLICIT[VRR_MINUS_MARGIN]:-0}" -eq 1 ]]; then
     ORIG_VRR_MINUS_MARGIN_SET=1; ORIG_VRR_MINUS_MARGIN="${CALLER_EXPLICIT_VAL[VRR_MINUS_MARGIN]}"
 fi
 ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0; ORIG_WAYLANDDRV_SHORTCUT_INHIBIT=""
-if [[ -n "${WAYLANDDRV_SHORTCUT_INHIBIT+x}" ]]; then ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=1; ORIG_WAYLANDDRV_SHORTCUT_INHIBIT="$WAYLANDDRV_SHORTCUT_INHIBIT"; fi
+if [[ "${IS_CALLER_EXPLICIT[WAYLANDDRV_SHORTCUT_INHIBIT]:-0}" -eq 1 ]]; then ORIG_WAYLANDDRV_SHORTCUT_INHIBIT_SET=1; ORIG_WAYLANDDRV_SHORTCUT_INHIBIT="${CALLER_EXPLICIT_VAL[WAYLANDDRV_SHORTCUT_INHIBIT]}"; fi
+ORIG_AUTO_HDR_SWITCH_SET=0; ORIG_AUTO_HDR_SWITCH=""
+if [[ "${IS_CALLER_EXPLICIT[AUTO_HDR_SWITCH]:-0}" -eq 1 ]]; then ORIG_AUTO_HDR_SWITCH_SET=1; ORIG_AUTO_HDR_SWITCH="${CALLER_EXPLICIT_VAL[AUTO_HDR_SWITCH]}"; fi
 
 load_environment_d_defaults
+if [[ -n "${SDL_VIDEODRIVER:-}" ]]; then
+    SDL_VIDEODRIVER="$(dedupe_csv_tokens "$SDL_VIDEODRIVER")"
+    export SDL_VIDEODRIVER
+fi
+if [[ -n "${SDL_VIDEO_DRIVER:-}" ]]; then
+    SDL_VIDEO_DRIVER="$(dedupe_csv_tokens "$SDL_VIDEO_DRIVER")"
+    export SDL_VIDEO_DRIVER
+fi
 
 export LD_PRELOAD=""
 
@@ -1488,12 +1520,33 @@ APPID="${APPID#umu-}"
 PROFILE_FILE=""
 [[ -n "$APPID" ]] && PROFILE_FILE="$PROFILE_DIR/$APPID.env"
 
-ORIG_AUTO_HDR_SWITCH_SET=0
-ORIG_AUTO_HDR_SWITCH=""
-if [[ -n "${AUTO_HDR_SWITCH+x}" ]]; then
-    ORIG_AUTO_HDR_SWITCH_SET=1
-    ORIG_AUTO_HDR_SWITCH="$AUTO_HDR_SWITCH"
+LAST_LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler"
+RECOVERY_STATE_FILE=""
+if [[ -n "$APPID" && "$APPID" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    RECOVERY_STATE_FILE="$LAST_LOG_DIR/recovery-${APPID}.state"
 fi
+
+read_recovery_stage() {
+    local state_file="$1" stage=0
+    if [[ -n "$state_file" && -f "$state_file" && -r "$state_file" ]]; then
+        stage="$(sed -n 's/^RECOVERY_STAGE=\([0-9][0-9]*\)$/\1/p' "$state_file" 2>/dev/null | head -n1 || true)"
+        [[ "$stage" =~ ^[0-9]+$ ]] || stage=0
+    fi
+    printf '%s' "$stage"
+}
+
+read_consecutive_crashes() {
+    local state_file="$1" count=""
+    if [[ -n "$state_file" && -f "$state_file" && -r "$state_file" ]]; then
+        count="$(sed -n 's/^CONSECUTIVE_CRASHES=\([0-9][0-9]*\)$/\1/p' "$state_file" 2>/dev/null | head -n1 || true)"
+        if [[ ! "$count" =~ ^[0-9]+$ ]]; then
+            count="$(read_recovery_stage "$state_file")"
+        fi
+    fi
+    [[ "${count:-}" =~ ^[0-9]+$ ]] || count=0
+    printf '%s' "$count"
+}
+
 ORIG_USE_TRANSFER_QUEUE_SET=0; ORIG_USE_TRANSFER_QUEUE=""
 if [[ -n "${USE_TRANSFER_QUEUE+x}" ]]; then ORIG_USE_TRANSFER_QUEUE_SET=1; ORIG_USE_TRANSFER_QUEUE="$USE_TRANSFER_QUEUE"; fi
 ORIG_USE_NATIVE_ANTILAG_SET=0; ORIG_USE_NATIVE_ANTILAG=""
@@ -1634,9 +1687,30 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
 fi
 
 if [[ -n "$DETECT_BIN" ]]; then
-    eval "$("$DETECT_BIN" "$APPID")"
+    _detect_out=""
+    if _detect_out="$("$DETECT_BIN" "$APPID" 2>/dev/null)"; then
+        eval "$_detect_out" || true
+    else
+        add_guard_note "detector fallback: steam-auto-detect failed; using safe built-in defaults"
+    fi
 fi
 [[ "$ENVD_PROTON_ENABLE_WAYLAND" == "0" ]] && AUTO_XWAYLAND=1
+
+EARLY_RECOVERY_STAGE=0
+EARLY_CRASH_COUNT=0
+if [[ -n "$RECOVERY_STATE_FILE" && -f "$RECOVERY_STATE_FILE" ]]; then
+    EARLY_RECOVERY_STAGE="$(read_recovery_stage "$RECOVERY_STATE_FILE")"
+    EARLY_CRASH_COUNT="$(read_consecutive_crashes "$RECOVERY_STATE_FILE")"
+    if (( EARLY_RECOVERY_STAGE > 0 )); then
+        AUTO_RECOVERY_STAGE="$EARLY_RECOVERY_STAGE"
+        AUTO_CRASH_COUNT="$EARLY_CRASH_COUNT"
+        case "$EARLY_RECOVERY_STAGE" in
+            1) AUTO_RECOVERY_MODE="SAFE_LAYERS" ;;
+            2) AUTO_RECOVERY_MODE="CONSERVATIVE_XWAYLAND" ;;
+            *) AUTO_RECOVERY_MODE="SAFE_BASELINE" ;;
+        esac
+    fi
+fi
 
 # Live launch command footprint overrides static directory heuristics for runtime & anti-cheat
 ANTICHEAT_DETECTED=0
@@ -1821,8 +1895,9 @@ if [[ "$SKIP_GUI" -eq 0 &&
     DIALOG_TEXT="Detected class: [$AUTO_CLASS] - ${AUTO_REASON:-Ready}\nSelect launch options:"
 
     if command -v kdialog >/dev/null 2>&1; then
+        EXIT_CODE=0
         SELECTED=$(
-            env -u LD_LIBRARY_PATH -u LD_PRELOAD LC_ALL=C.UTF-8 QT_QPA_PLATFORM="wayland;xcb" \
+            run_host_cmd env LC_ALL=C.UTF-8 QT_QPA_PLATFORM="wayland;xcb" \
                 kdialog --title "Steam Auto-Profiler (AppID: ${APPID:-Local})" \
                 --separate-output --checklist "$DIALOG_TEXT" \
                 xwayland "Use XWayland instead of native Wayland" "$(flag_kd "$USE_XWAYLAND")" \
@@ -1837,11 +1912,11 @@ if [[ "$SKIP_GUI" -eq 0 &&
                 nodecor "Disable window decorations" "$(flag_kd "$USE_NO_DECORATION")" \
                 vrrmargin "Enable optional 6% VRR safety margin" "$(flag_kd "$VRR_MINUS_MARGIN")" \
                 remember "Save profile for future launches" off 2>/dev/null
-        )
-        EXIT_CODE=$?
+        ) || EXIT_CODE=$?
     elif command -v zenity >/dev/null 2>&1; then
+        EXIT_CODE=0
         SELECTED=$(
-            env -u LD_LIBRARY_PATH -u LD_PRELOAD GDK_BACKEND="wayland,x11" \
+            run_host_cmd env GDK_BACKEND="wayland,x11" \
                 zenity --list --checklist --title="Steam Auto-Profiler" \
                 --text="$DIALOG_TEXT" --column="" --column="Code" --column="Setting" \
                 --hide-column=2 --separator=$'\n' \
@@ -1857,8 +1932,7 @@ if [[ "$SKIP_GUI" -eq 0 &&
                 "$(flag_zn "$USE_NO_DECORATION")" nodecor "Disable window decorations" \
                 "$(flag_zn "$VRR_MINUS_MARGIN")" vrrmargin "Enable optional 6% VRR safety margin" \
                 FALSE remember "Save profile for future launches" 2>/dev/null
-        )
-        EXIT_CODE=$?
+        ) || EXIT_CODE=$?
     fi
 
     if [[ "$EXIT_CODE" -eq 0 ]]; then
@@ -1893,9 +1967,10 @@ if [[ "$SKIP_GUI" -eq 0 &&
         done
 
         if [[ "$SAVE_PROFILE" -eq 1 && -n "$PROFILE_FILE" ]]; then
-            mkdir -p "$PROFILE_DIR"
             _tmp_prof="${PROFILE_FILE}.tmp.$$"
-            cat >"$_tmp_prof" <<EOF
+            {
+                mkdir -p "$PROFILE_DIR" &&
+                cat >"$_tmp_prof" <<EOF
 USE_XWAYLAND=$USE_XWAYLAND
 USE_MLFG=$USE_MLFG
 USE_AFMF=$USE_AFMF
@@ -1911,8 +1986,9 @@ VRR_CAP=${VRR_CAP:-}
 VRR_MINUS_MARGIN=$VRR_MINUS_MARGIN
 AUTO_PRESET=$AUTO_PRESET
 EOF
-            chmod 644 "$_tmp_prof"
-            mv -f "$_tmp_prof" "$PROFILE_FILE"
+                chmod 644 "$_tmp_prof" &&
+                mv -f "$_tmp_prof" "$PROFILE_FILE"
+            } 2>/dev/null || rm -f "$_tmp_prof" 2>/dev/null || true
         fi
     fi
 fi
@@ -1943,6 +2019,28 @@ EOF
     fi
     echo "Configuration completed for AppID ${APPID} (${PROFILE_FILE})."
     exit 0
+fi
+
+# Enforce active crash-recovery state before explicit caller overrides.
+if (( EARLY_RECOVERY_STAGE >= 3 )); then
+    if [[ "$ORIG_SAFE_BASELINE_SET" -eq 0 && "$ORIG_USE_SAFE_BASELINE_SET" -eq 0 ]]; then
+        USE_SAFE_BASELINE=1
+    fi
+elif (( EARLY_RECOVERY_STAGE == 2 )); then
+    if [[ "$ORIG_CONSERVATIVE_SET" -eq 0 && "$ORIG_USE_CONSERVATIVE_SET" -eq 0 ]]; then
+        USE_CONSERVATIVE=1
+        USE_SAFEDX12=1
+        USE_XWAYLAND=1
+        USE_FSR4=0
+        AUTO_HDR_SWITCH=0
+    fi
+elif (( EARLY_RECOVERY_STAGE == 1 )); then
+    USE_AFMF=0
+    USE_OPTISCALER=0
+    USE_BLEEDING_EDGE=0
+    USE_REFLEX_LAYER=0
+    USE_TRANSFER_QUEUE=0
+    USE_VK_VIDEO_DECODE=0
 fi
 
 # Master conservative / safe-baseline switches disable experimental defaults before explicit per-flag env overrides.
@@ -2087,7 +2185,7 @@ if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
 elif [[ "$STEAM_CONTROLLER_MODE" == "xwayland" ]]; then
     USE_XWAYLAND=1
     USE_SDL=0
-    [[ "$USE_NO_OVERLAY" -eq 0 && "$ORIG_USE_KEEP_OVERLAY_SET" -eq 0 ]] && USE_KEEP_OVERLAY=1
+    [[ "$USE_NO_OVERLAY" -eq 0 && "$ORIG_USE_KEEP_OVERLAY_SET" -eq 0 && "$PROFILE_KEEP_OVERLAY_SET" -eq 0 && "$PROFILE_NO_OVERLAY_SET" -eq 0 ]] && USE_KEEP_OVERLAY=1
     export PROTON_USE_SDL=0
     export PROTON_PREFER_SDL=0
     export PROTON_NO_STEAMINPUT=0
@@ -2098,21 +2196,29 @@ fi
 # Enforces CryEngine/EAC safe defaults and prevents Wine 11 Wayland focus/input lockup.
 if [[ "$APPID" == "594650" ]]; then
     AUTO_CLASS="competitive-anticheat"
+    ANTICHEAT_DETECTED=1
     USE_XWAYLAND=1
     USE_SAFEDX12=1
     USE_MLFG=0
     USE_AFMF=0
     USE_BLEEDING_EDGE=0
+    USE_TRANSFER_QUEUE=0
+    USE_VK_VIDEO_DECODE=0
     USE_REFLEX_LAYER=0
     USE_OPTISCALER=0
     USE_SHARPEN=0
     USE_NET_OPT=1
+    AUTO_HDR_SWITCH=0
     export PROTON_NATIVE_AGS=0
+    export PROTON_VKD3D_LOWLATENCY=0
+    export PROTON_USE_OPTISCALER=0
     export LOW_LATENCY_LAYER=0
     export LOW_LATENCY_LAYER_REFLEX=0
     unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
     export DISABLE_AFMF=1
-    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL
+    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL RADV_EXPERIMENTAL radv_enable_transfer_queue
+    unset PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG
+    unset PROTON_USE_WOW64 PROTON_ENABLE_MEDIACONV PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
     add_guard_note "AppID 594650 per-title guard: bleeding-edge overrides disabled"
 fi
 
@@ -2229,6 +2335,11 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     add_guard_note "Rockstar RDR guard: SafeDX12, XWayland and CEF fix forced; bleeding-edge and WoW64 disabled"
 fi
 
+# Reconcile Steam Controller 2026 mode if a per-AppID guard forced XWayland
+if [[ "$USE_XWAYLAND" -eq 1 && "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
+    STEAM_CONTROLLER_MODE="xwayland"
+fi
+
 # Mutual exclusion: never stack OptiScaler + VK_LAYER_AFMF simultaneously (swapchain/DXGI conflict)
 if [[ "$USE_OPTISCALER" -eq 1 && "$USE_AFMF" -eq 1 ]]; then
     if [[ ( "$ORIG_USE_AFMF_SET" -eq 1 || -n "${AFMF+x}" ) && "$ORIG_USE_OPTISCALER_SET" -eq 0 && -z "${OPTISCALER+x}" ]]; then
@@ -2252,6 +2363,7 @@ if [[ "$AUTO_CLASS" == "competitive-anticheat" ]]; then
     USE_REFLEX_LAYER=0
     USE_BLEEDING_EDGE=0
     export PROTON_USE_OPTISCALER=0
+    unset PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG
     export LOW_LATENCY_LAYER=0
     export LOW_LATENCY_LAYER_REFLEX=0
     unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
@@ -2267,7 +2379,7 @@ if [[ "$AUTO_CLASS" == "competitive-anticheat" ]]; then
     export PROTON_NO_WM_DECORATION=0
     export WINE_NO_WM_DECORATION=0
     export PROTON_DXVK_LOWLATENCY=1
-    if [[ "$APPID" != "1172620" && "$APPID" != "2483190" ]]; then
+    if [[ "$APPID" != "594650" && "$APPID" != "1172620" && "$APPID" != "2483190" ]]; then
         export PROTON_VKD3D_LOWLATENCY=1
     else
         export PROTON_VKD3D_LOWLATENCY=0
@@ -2322,7 +2434,14 @@ fi
 
 if [[ "$GAMESCOPE_SESSION" -eq 1 ]]; then
     unset WAYLANDDRV_RAWINPUT
-    : # Gamescope owns display backend and window flags.
+    if [[ -n "${SDL_VIDEODRIVER:-}" ]]; then
+        SDL_VIDEODRIVER="$(dedupe_csv_tokens "$SDL_VIDEODRIVER")"
+        export SDL_VIDEODRIVER
+    fi
+    if [[ -n "${SDL_VIDEO_DRIVER:-}" ]]; then
+        SDL_VIDEO_DRIVER="$(dedupe_csv_tokens "$SDL_VIDEO_DRIVER")"
+        export SDL_VIDEO_DRIVER
+    fi
 elif [[ "$USE_XWAYLAND" -eq 1 ]]; then
     unset WAYLANDDRV_RAWINPUT DXVK_HDR WINE_DISABLE_VULKAN_OPWR
     export PROTON_ENABLE_WAYLAND=0
@@ -2342,12 +2461,14 @@ else
         export WAYLANDDRV_SHORTCUT_INHIBIT=0
     fi
     if [[ "$ORIG_SDL_VIDEO_DRIVER_SET" -eq 1 && "$ORIG_SDL_VIDEO_DRIVER" != "wayland,x11" ]]; then
-        export SDL_VIDEO_DRIVER="$ORIG_SDL_VIDEO_DRIVER"
+        SDL_VIDEO_DRIVER="$(dedupe_csv_tokens "$ORIG_SDL_VIDEO_DRIVER")"
+        export SDL_VIDEO_DRIVER
     else
         export SDL_VIDEO_DRIVER=wayland
     fi
     if [[ "$ORIG_SDL_VIDEODRIVER_SET" -eq 1 && -n "$ORIG_SDL_VIDEODRIVER" ]]; then
-        export SDL_VIDEODRIVER="$ORIG_SDL_VIDEODRIVER"
+        SDL_VIDEODRIVER="$(dedupe_csv_tokens "$ORIG_SDL_VIDEODRIVER")"
+        export SDL_VIDEODRIVER
     else
         export SDL_VIDEODRIVER="wayland,x11"
     fi
@@ -2373,9 +2494,12 @@ elif [[ "${NTSYNC_AVAILABLE:-0}" -eq 1 ]]; then
 else
     unset PROTON_USE_NTSYNC PROTON_NO_NTSYNC
 fi
-if [[ -n "${PROTON_DISCORD_BRIDGE:-}" ]]; then
-    export PROTON_DISCORD_BRIDGE
+if [[ "$ORIG_PROTON_DISCORD_BRIDGE_SET" -eq 1 ]]; then
+    export PROTON_DISCORD_BRIDGE="$ORIG_PROTON_DISCORD_BRIDGE"
     DISCORD_BRIDGE_REASON="explicit"
+elif [[ "${PROTON_DISCORD_BRIDGE:-}" == "0" ]]; then
+    export PROTON_DISCORD_BRIDGE=0
+    DISCORD_BRIDGE_REASON="disabled (profile)"
 elif detect_discord_ipc; then
     export PROTON_DISCORD_BRIDGE=1
     DISCORD_BRIDGE_REASON="enabled (Discord IPC client detected)"
@@ -2642,7 +2766,7 @@ if [[ "${PROTON_FSR4_UPGRADE:-0}" -eq 1 || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" -eq
 if [[ "${PROTON_USE_WOW64:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("wow64"); fi
 if [[ "$USE_MLFG" -eq 1 ]]; then COMPAT_TOKENS+=("mlfg"); fi
 if [[ "${PROTON_FFX4_UPGRADE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("ffx4"); fi
-if [[ "${PROTON_ENABLE_MEDIACONV:-0}" -eq 1 && "${IS_CALLER_EXPLICIT[PROTON_ENABLE_MEDIACONV]:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("mediaconv"); fi
+if [[ "$ANTICHEAT_DETECTED" -ne 1 && "${PROTON_ENABLE_MEDIACONV:-0}" -eq 1 && "${IS_CALLER_EXPLICIT[PROTON_ENABLE_MEDIACONV]:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("mediaconv"); fi
 if [[ "$USE_MLFG" -eq 0 && "$GPU_VENDOR" == "nvidia" && "${DXVK_NVAPI_VKREFLEX:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("vkreflex"); fi
 if [[ "$USE_NO_NTSYNC" -eq 1 || "${PROTON_NO_NTSYNC:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("nontsync"); fi
 if [[ "$USE_NO_DECORATION" -eq 1 ]]; then COMPAT_TOKENS+=("nowmdecoration"); fi
@@ -2655,7 +2779,7 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "wayland")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "noopwr")"
     fi
-    if [[ "${IS_CALLER_EXPLICIT[PROTON_ENABLE_MEDIACONV]:-0}" -ne 1 ]]; then
+    if [[ "$ANTICHEAT_DETECTED" -eq 1 || "${IS_CALLER_EXPLICIT[PROTON_ENABLE_MEDIACONV]:-0}" -ne 1 ]]; then
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "mediaconv")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "mediaconv")"
     fi
@@ -2693,7 +2817,7 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
             STEAM_COMPAT_CONFIG="${STEAM_COMPAT_CONFIG:+$STEAM_COMPAT_CONFIG,}${compat_token}"
         fi
     done
-    if [[ "$APPID" == "1172620" || "$APPID" == "2483190" || "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
+    if [[ "$APPID" == "594650" || "$APPID" == "1172620" || "$APPID" == "2483190" || "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
         if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
             _strip_re='wayland|noopwr|vkd3dbindlesstb|vkd3dlowlatency|lowlatencylayer|wow64'
         else
@@ -2769,16 +2893,53 @@ if [[ "$AUTO_NATIVE_LINUX" -eq 1 && "${NATIVE_RUNTIME:-0}" -eq 1 ]]; then
     done < <(env)
     add_guard_note "native Linux runtime: Proton, Wine, DXVK, VKD3D and Wayland-driver variables stripped"
 elif [[ "$PROTON_FLAVOR" == "valve-proton" || "$PROTON_FLAVOR" == "ge-proton" ]]; then
-    # Valve Proton and GE-Proton do not consume CachyOS proton_add_config/steam_compat_config or CachyOS mediaconv/upscaler wrappers.
+    # Valve Proton and GE-Proton do not consume CachyOS proton_add_config/steam_compat_config or CachyOS mediaconv/upscaler/async/discord wrappers.
     for _cachy_var in PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG PROTON_NATIVE_AGS PROTON_ENABLE_MEDIACONV \
                       PROTON_MEDIA_FORCE_GST PROTON_LOCAL_SHADER_CACHE PROTON_FSR4_UPGRADE \
-                      PROTON_FSR4_RDNA3_UPGRADE PROTON_MLFG_UPGRADE MLFG_UPGRADE PROTON_FFX3_UPGRADE \
-                      PROTON_FFX4_UPGRADE PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_USE_OPTISCALER; do
-        if [[ "${IS_CALLER_EXPLICIT[$_cachy_var]:-0}" -ne 1 ]]; then
+                      PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_INDICATOR PROTON_DLSS_INDICATOR \
+                      PROTON_MLFG_UPGRADE MLFG_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE \
+                      PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE \
+                      PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY VKD3D_LOW_LATENCY_OFFSET \
+                      PROTON_DXVK_GPLASYNC PROTON_DXVK_LLASYNC PROTON_DXVK_SAREK \
+                      PROTON_USE_OPTISCALER PROTON_OPTISCALER_STREAMLINE PROTON_OPTISCALER_NAME PROTON_OPTISCALER_CONFIG \
+                      PROTON_DISCORD_BRIDGE PROTON_USE_WAYLAND; do
+        if [[ "$ANTICHEAT_DETECTED" -eq 1 || "${IS_CALLER_EXPLICIT[$_cachy_var]:-0}" -ne 1 ]]; then
             unset "$_cachy_var"
+            if [[ "$_cachy_var" == "PROTON_DISCORD_BRIDGE" ]]; then
+                DISCORD_BRIDGE_REASON="disabled (Valve/GE Proton)"
+            fi
         fi
     done
+    if [[ "$PROTON_FLAVOR" == "valve-proton" && "$ANTICHEAT_DETECTED" -eq 1 && "${IS_CALLER_EXPLICIT[RADV_EXPERIMENTAL]:-0}" -ne 1 ]]; then
+        unset RADV_EXPERIMENTAL radv_enable_transfer_queue
+    fi
     add_guard_note "Valve/GE Proton: CachyOS-only compat tokens and upscaler wrappers dropped"
+fi
+
+# Isolate non-VR launches from OpenXR and OpenVR/XRizer runtimes without affecting vr-run.
+# Exporting empty VR_PATHREG_OVERRIDE causes Proton setup_openvr_paths() to delete it and return
+# cleanly without reading ~/.config/openvr/openvrpaths.vrpath (preventing XRizer FFI panics when
+# no active OpenXR runtime is configured for flatscreen sessions).
+IS_VR_LAUNCH=0
+if [[ "$AUTO_CLASS" == "vr" || "${AUTO_IS_VR:-0}" -eq 1 ]]; then
+    IS_VR_LAUNCH=1
+fi
+if [[ "$IS_VR_LAUNCH" -eq 0 ]]; then
+    _had_vr_runtime=0
+    if [[ -n "${XR_RUNTIME_JSON:-}" || -n "${VR_OVERRIDE:-}" || -n "${PROTON_VR_RUNTIME:-}" ]] ||
+       [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/openvr/openvrpaths.vrpath" ]] ||
+       [[ -f "$HOME/.config/openvr/openvrpaths.vrpath" ]]; then
+        _had_vr_runtime=1
+    fi
+    unset XR_RUNTIME_JSON VR_OVERRIDE PROTON_VR_RUNTIME
+    if [[ "$RUNTIME_TARGET" == "proton" ]]; then
+        export VR_PATHREG_OVERRIDE=""
+    else
+        unset VR_PATHREG_OVERRIDE
+    fi
+    if [[ "$_had_vr_runtime" -eq 1 ]]; then
+        add_guard_note "non-VR launch: OpenXR/OpenVR runtime isolated (XR_RUNTIME_JSON unset, VR_PATHREG_OVERRIDE isolated)"
+    fi
 fi
 
 BENCH_ACTIVE=0
@@ -2909,56 +3070,33 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     exit 0
 fi
 
-LAST_LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler"
-RECOVERY_STATE_FILE=""
-if [[ -n "$APPID" && "$APPID" =~ ^[A-Za-z0-9_-]+$ ]]; then
-    RECOVERY_STATE_FILE="$LAST_LOG_DIR/recovery-${APPID}.state"
-fi
 LAUNCH_DURATION=0
 CRASH_HINT=""
 CRASH_RECOVERY=""
 
-read_recovery_stage() {
-    local state_file="$1" stage=0
-    if [[ -n "$state_file" && -f "$state_file" ]]; then
-        stage="$(sed -n 's/^RECOVERY_STAGE=\([0-9][0-9]*\)$/\1/p' "$state_file" | head -n1)"
-        [[ "$stage" =~ ^[0-9]+$ ]] || stage=0
-    fi
-    printf '%s' "$stage"
-}
-
-read_consecutive_crashes() {
-    local state_file="$1" count=""
-    if [[ -n "$state_file" && -f "$state_file" ]]; then
-        count="$(sed -n 's/^CONSECUTIVE_CRASHES=\([0-9][0-9]*\)$/\1/p' "$state_file" | head -n1)"
-        if [[ ! "$count" =~ ^[0-9]+$ ]]; then
-            count="$(read_recovery_stage "$state_file")"
-        fi
-    fi
-    [[ "${count:-}" =~ ^[0-9]+$ ]] || count=0
-    printf '%s' "$count"
-}
-
 write_recovery_state() {
     local state_file="$1" stage="$2" mode="$3" crashes="$4" reason="${5:-}" tmp_file
     [[ -n "$state_file" ]] || return 0
-    mkdir -p "$(dirname "$state_file")"
+    mkdir -p "$(dirname "$state_file")" 2>/dev/null || return 0
     tmp_file="${state_file}.tmp.$$"
-    {
+    if {
         printf 'RECOVERY_STAGE=%s\n' "$stage"
         printf 'RECOVERY_MODE=%s\n' "$mode"
         printf 'CONSECUTIVE_CRASHES=%s\n' "$crashes"
         if [[ -n "$reason" ]]; then
             printf 'LAST_CRASH_REASON=%s\n' "$reason"
         fi
-    } > "$tmp_file"
-    chmod 0644 "$tmp_file"
-    mv -f "$tmp_file" "$state_file"
+    } > "$tmp_file" 2>/dev/null; then
+        chmod 0644 "$tmp_file" 2>/dev/null || true
+        mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+    else
+        rm -f "$tmp_file" 2>/dev/null || true
+    fi
 }
 
 clear_recovery_stage() {
     local state_file="$1"
-    [[ -n "$state_file" ]] && rm -f "$state_file"
+    [[ -n "$state_file" ]] && rm -f "$state_file" 2>/dev/null || true
 }
 
 list_steam_library_paths() {
@@ -3085,6 +3223,20 @@ PY
         fi
     done < <(list_steam_library_paths)
     (( prev_nullglob == 1 )) || shopt -u nullglob
+}
+
+cleanup_stale_prefix_openvr() {
+    local appid="$1"
+    [[ "${IS_VR_LAUNCH:-0}" -eq 0 ]] || return 0
+    [[ -n "$appid" && "$appid" =~ ^[0-9]+$ ]] || return 0
+    local lib vrpath_file
+    while IFS= read -r lib; do
+        [[ -n "$lib" && -d "$lib/steamapps/compatdata/${appid}" ]] || continue
+        vrpath_file="$lib/steamapps/compatdata/${appid}/pfx/drive_c/users/steamuser/AppData/Local/openvr/openvrpaths.vrpath"
+        if [[ -f "$vrpath_file" || -L "$vrpath_file" ]]; then
+            rm -f -- "$vrpath_file" 2>/dev/null || true
+        fi
+    done < <(list_steam_library_paths)
 }
 
 configure_rockstar_optiscaler_ini() {
@@ -3233,15 +3385,17 @@ repair_prefix_vcruntime140() {
         if command -v bsdtar >/dev/null 2>&1; then
             for cab_path in "$lib/steamapps/compatdata/${appid}/pfx/drive_c/ProgramData/Package Cache"/*/packages/vcRuntimeMinimum_amd64/cab1.cab; do
                 [[ -f "$cab_path" ]] || continue
-                tmp_vc="$(mktemp -d)"
-                if bsdtar -xf "$cab_path" -C "$tmp_vc" msvcp140.dll_amd64 vcruntime140.dll_amd64 vcruntime140_1.dll_amd64 2>/dev/null; then
-                    for dll_name in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
-                        if [[ ! -f "$sys32/$dll_name" && -f "$tmp_vc/${dll_name}_amd64" ]]; then
-                            install -m 644 "$tmp_vc/${dll_name}_amd64" "$sys32/$dll_name" 2>/dev/null || true
-                        fi
-                    done
+                tmp_vc="$(mktemp -d 2>/dev/null || true)"
+                if [[ -n "$tmp_vc" && -d "$tmp_vc" ]]; then
+                    if run_host_cmd bsdtar -xf "$cab_path" -C "$tmp_vc" msvcp140.dll_amd64 vcruntime140.dll_amd64 vcruntime140_1.dll_amd64 2>/dev/null; then
+                        for dll_name in msvcp140.dll vcruntime140.dll vcruntime140_1.dll; do
+                            if [[ ! -f "$sys32/$dll_name" && -f "$tmp_vc/${dll_name}_amd64" ]]; then
+                                install -m 644 "$tmp_vc/${dll_name}_amd64" "$sys32/$dll_name" 2>/dev/null || true
+                            fi
+                        done
+                    fi
+                    rm -rf -- "$tmp_vc" 2>/dev/null || true
                 fi
-                rm -rf -- "$tmp_vc"
                 break
             done
         fi
@@ -3337,30 +3491,30 @@ detect_crash_signals() {
 
 save_recovery_stage1_profile() {
     local target="$1" tmp_file
-    [[ -n "$target" ]] || return 1
-    mkdir -p "$(dirname "$target")"
+    [[ -n "$target" ]] || return 0
+    mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
     tmp_file="${target}.tmp.$$"
     if [[ -f "$target" ]]; then
-        grep -vE '^[[:space:]]*(USE_AFMF|USE_OPTISCALER|USE_BLEEDING_EDGE|USE_REFLEX_LAYER|USE_TRANSFER_QUEUE|USE_VK_VIDEO_DECODE)=' "$target" > "$tmp_file" || true
+        grep -vE '^[[:space:]]*(USE_AFMF|USE_OPTISCALER|USE_BLEEDING_EDGE|USE_REFLEX_LAYER|USE_TRANSFER_QUEUE|USE_VK_VIDEO_DECODE)=' "$target" > "$tmp_file" 2>/dev/null || true
     else
-        : > "$tmp_file"
+        : > "$tmp_file" 2>/dev/null || return 0
     fi
-    printf 'USE_AFMF=0\nUSE_OPTISCALER=0\nUSE_BLEEDING_EDGE=0\nUSE_REFLEX_LAYER=0\nUSE_TRANSFER_QUEUE=0\nUSE_VK_VIDEO_DECODE=0\n' >> "$tmp_file"
-    chmod 0644 "$tmp_file"
-    mv -f "$tmp_file" "$target"
+    printf 'USE_AFMF=0\nUSE_OPTISCALER=0\nUSE_BLEEDING_EDGE=0\nUSE_REFLEX_LAYER=0\nUSE_TRANSFER_QUEUE=0\nUSE_VK_VIDEO_DECODE=0\n' >> "$tmp_file" 2>/dev/null || { rm -f "$tmp_file" 2>/dev/null || true; return 0; }
+    chmod 0644 "$tmp_file" 2>/dev/null || true
+    mv -f "$tmp_file" "$target" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
 }
 
 save_recovery_stage2_profile() {
     local target="$1" tmp_file
-    [[ -n "$target" ]] || return 1
-    mkdir -p "$(dirname "$target")"
+    [[ -n "$target" ]] || return 0
+    mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
     tmp_file="${target}.tmp.$$"
     if [[ -f "$target" ]]; then
-        grep -vE '^[[:space:]]*(CONSERVATIVE|USE_CONSERVATIVE|USE_AFMF|USE_XWAYLAND|USE_SAFEDX12|USE_OPTISCALER|USE_BLEEDING_EDGE|USE_REFLEX_LAYER|USE_TRANSFER_QUEUE|USE_VK_VIDEO_DECODE|USE_FSR4|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST)=' "$target" > "$tmp_file" || true
+        grep -vE '^[[:space:]]*(CONSERVATIVE|USE_CONSERVATIVE|USE_AFMF|USE_XWAYLAND|USE_SAFEDX12|USE_OPTISCALER|USE_BLEEDING_EDGE|USE_REFLEX_LAYER|USE_TRANSFER_QUEUE|USE_VK_VIDEO_DECODE|USE_FSR4|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST)=' "$target" > "$tmp_file" 2>/dev/null || true
     else
-        : > "$tmp_file"
+        : > "$tmp_file" 2>/dev/null || return 0
     fi
-    cat >> "$tmp_file" <<'EOF'
+    cat >> "$tmp_file" 2>/dev/null <<'EOF' || { rm -f "$tmp_file" 2>/dev/null || true; return 0; }
 CONSERVATIVE=1
 USE_CONSERVATIVE=1
 USE_AFMF=0
@@ -3377,21 +3531,21 @@ PROTON_USE_WOW64=0
 PROTON_FSR4_UPGRADE=0
 RADV_PERFTEST=sam
 EOF
-    chmod 0644 "$tmp_file"
-    mv -f "$tmp_file" "$target"
+    chmod 0644 "$tmp_file" 2>/dev/null || true
+    mv -f "$tmp_file" "$target" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
 }
 
 save_recovery_stage3_profile() {
     local target="$1" tmp_file
-    [[ -n "$target" ]] || return 1
-    mkdir -p "$(dirname "$target")"
+    [[ -n "$target" ]] || return 0
+    mkdir -p "$(dirname "$target")" 2>/dev/null || return 0
     tmp_file="${target}.tmp.$$"
     if [[ -f "$target" ]]; then
-        grep -vE '^[[:space:]]*(USE_SAFE_BASELINE|SAFE_BASELINE|CONSERVATIVE|USE_CONSERVATIVE|USE_AFMF|USE_XWAYLAND|USE_SAFEDX12|USE_OPTISCALER|USE_BLEEDING_EDGE|USE_REFLEX_LAYER|USE_TRANSFER_QUEUE|USE_VK_VIDEO_DECODE|USE_NATIVE_ANTILAG|USE_FSR4|USE_MLFG|USE_SHARPEN|AUTO_HDR_SWITCH|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST)=' "$target" > "$tmp_file" || true
+        grep -vE '^[[:space:]]*(USE_SAFE_BASELINE|SAFE_BASELINE|CONSERVATIVE|USE_CONSERVATIVE|USE_AFMF|USE_XWAYLAND|USE_SAFEDX12|USE_OPTISCALER|USE_BLEEDING_EDGE|USE_REFLEX_LAYER|USE_TRANSFER_QUEUE|USE_VK_VIDEO_DECODE|USE_NATIVE_ANTILAG|USE_FSR4|USE_MLFG|USE_SHARPEN|AUTO_HDR_SWITCH|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST)=' "$target" > "$tmp_file" 2>/dev/null || true
     else
-        : > "$tmp_file"
+        : > "$tmp_file" 2>/dev/null || return 0
     fi
-    cat >> "$tmp_file" <<'EOF'
+    cat >> "$tmp_file" 2>/dev/null <<'EOF' || { rm -f "$tmp_file" 2>/dev/null || true; return 0; }
 USE_SAFE_BASELINE=1
 CONSERVATIVE=1
 USE_CONSERVATIVE=1
@@ -3413,8 +3567,8 @@ PROTON_USE_WOW64=0
 PROTON_FSR4_UPGRADE=0
 RADV_PERFTEST=sam
 EOF
-    chmod 0644 "$tmp_file"
-    mv -f "$tmp_file" "$target"
+    chmod 0644 "$tmp_file" 2>/dev/null || true
+    mv -f "$tmp_file" "$target" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
 }
 
 notify_recovery() {
@@ -3429,10 +3583,11 @@ notify_recovery() {
 
 write_last_log() {
     local app_log="$LAST_LOG_DIR/last-${APPID:-launch}.log"
+    local tmp_log="${app_log}.tmp.$$"
     local exit_code="${1:-0}"
     shift || true
-    mkdir -p "$LAST_LOG_DIR"
-    {
+    mkdir -p "$LAST_LOG_DIR" 2>/dev/null || return 0
+    if {
         printf 'timestamp=%s\n' "$(date -Is)"
         printf 'appid=%s\n' "${APPID:-unknown}"
         printf 'runtime_target=%s\n' "${RUNTIME_TARGET:-proton}"
@@ -3473,10 +3628,13 @@ write_last_log() {
         if [[ -n "$CRASH_RECOVERY" ]]; then
             printf 'crash_recovery=%s\n' "$CRASH_RECOVERY"
         fi
-    } > "$app_log"
-    tail -n 200 "$app_log" > "$app_log.tmp"
-    mv -f "$app_log.tmp" "$app_log"
-    cp "$app_log" "$LAST_LOG_DIR/last-launch.log"
+    } > "$tmp_log" 2>/dev/null; then
+        tail -n 200 "$tmp_log" > "$app_log" 2>/dev/null || true
+        rm -f "$tmp_log" 2>/dev/null || true
+        cp "$app_log" "$LAST_LOG_DIR/last-launch.log" 2>/dev/null || true
+    else
+        rm -f "$tmp_log" 2>/dev/null || true
+    fi
 }
 
 run_with_scheduler() {
@@ -3493,7 +3651,28 @@ run_with_scheduler() {
     fi
 
     if [[ "${USE_GAME_PERFORMANCE:-1}" -eq 1 && "$_already_wrapped" -eq 0 ]]; then
-        if command -v game-performance >/dev/null 2>&1; then
+        local _gp_bin="" _gp_usable=0 _pp_bin="" _pp_usable=0
+        _gp_bin="$(command -v game-performance 2>/dev/null || true)"
+        if [[ -n "$_gp_bin" ]]; then
+            if [[ "$_gp_bin" != "/usr/bin/game-performance" && "$_gp_bin" != "/bin/game-performance" ]]; then
+                _gp_usable=1
+            elif { command -v powerprofilesctl >/dev/null 2>&1 && run_host_cmd powerprofilesctl list >/dev/null 2>&1; } ||
+                 { command -v tlpctl >/dev/null 2>&1 && run_host_cmd tlpctl list >/dev/null 2>&1; }; then
+                _gp_usable=1
+            fi
+        fi
+        if [[ "$_gp_usable" -eq 0 ]]; then
+            _pp_bin="$(command -v powerprofilesctl 2>/dev/null || true)"
+            if [[ -n "$_pp_bin" ]]; then
+                if [[ "$_pp_bin" != "/usr/bin/powerprofilesctl" && "$_pp_bin" != "/bin/powerprofilesctl" ]]; then
+                    _pp_usable=1
+                elif run_host_cmd powerprofilesctl list >/dev/null 2>&1; then
+                    _pp_usable=1
+                fi
+            fi
+        fi
+
+        if [[ "$_gp_usable" -eq 1 ]]; then
             export IN_GAME_PERFORMANCE=1
             if [[ "${PRIME:-0}" -eq 1 ]] && command -v prime-run >/dev/null 2>&1; then
                 prime-run game-performance "$@"
@@ -3501,7 +3680,7 @@ run_with_scheduler() {
                 game-performance "$@"
             fi
             return $?
-        elif command -v powerprofilesctl >/dev/null 2>&1; then
+        elif [[ "$_pp_usable" -eq 1 ]]; then
             export IN_GAME_PERFORMANCE=1
             if [[ "${PRIME:-0}" -eq 1 ]] && command -v prime-run >/dev/null 2>&1; then
                 prime-run powerprofilesctl launch -p performance -- "$@"
@@ -3592,7 +3771,7 @@ start_steam_input_watcher() {
                     fi
                     ;;
             esac
-        done < <(udevadm monitor --udev --subsystem-match=hidraw --subsystem-match=usb 2>/dev/null)
+        done < <(env -u LD_PRELOAD -u LD_LIBRARY_PATH -u PYTHONHOME -u PYTHONPATH udevadm monitor --udev --subsystem-match=hidraw --subsystem-match=usb 2>/dev/null)
     '
 
     if command -v setsid >/dev/null 2>&1; then
@@ -3631,7 +3810,7 @@ cleanup_launch_hooks() {
         fi
         send_steam_force_input_appid 0
     fi
-    if [[ "$NET_BOOST_ACTIVE" -eq 1 && -n "$NET_BOOST_BIN" ]]; then
+    if [[ "$NET_BOOST_ACTIVE" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
         sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
     fi
     if [[ -n "$HDR_RESTORE_OUTPUT" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
@@ -3639,10 +3818,11 @@ cleanup_launch_hooks() {
     fi
 }
 
-if [[ "$USE_NET_OPT" -eq 1 && -n "$NET_BOOST_BIN" ]]; then
-    NET_BOOST_ACTIVE=1
-    trap cleanup_launch_hooks EXIT INT TERM
-    sudo -n "$NET_BOOST_BIN" on --pid "$$" >/dev/null 2>&1 || true
+if [[ "$USE_NET_OPT" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
+    if sudo -n "$NET_BOOST_BIN" on --pid "$$" >/dev/null 2>&1; then
+        NET_BOOST_ACTIVE=1
+        trap cleanup_launch_hooks EXIT INT TERM
+    fi
 fi
 
 if [[ -n "$HDR_AUTO_TARGET" && "$HDR_AUTO_STATE" == "disabled" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
@@ -3660,7 +3840,10 @@ if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$USE_XWAYLAND" -eq 0 && "$GA
 fi
 
 if [[ "$BENCH_ACTIVE" -eq 1 ]]; then
-    mkdir -p "$BENCH_CSV_DIR"
+    if ! mkdir -p "$BENCH_CSV_DIR" 2>/dev/null; then
+        BENCH_ACTIVE=0
+        unset MANGOHUD MANGOHUD_CONFIG
+    fi
 fi
 
 record_benchmark_results() {
@@ -3777,6 +3960,9 @@ if [[ "${USE_AFMF:-0}" -eq 1 || "${USE_OPTISCALER:-0}" -eq 1 || "${USE_BLEEDING_
 fi
 
 if [[ "$DRY_RUN" -eq 0 && "$CONFIGURE_ONLY" -eq 0 && "${NATIVE_RUNTIME:-0}" -ne 1 && "$APPID" =~ ^[0-9]+$ ]]; then
+    if [[ "${IS_VR_LAUNCH:-0}" -eq 0 ]]; then
+        cleanup_stale_prefix_openvr "$APPID"
+    fi
     if [[ "$USE_OPTISCALER" -eq 0 ]]; then
         cleanup_stale_prefix_optiscaler "$APPID"
     elif [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then

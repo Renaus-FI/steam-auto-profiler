@@ -1468,9 +1468,13 @@ def validate_profile(
         if norm["USE_NET_OPT"] != "1":
             norm["USE_NET_OPT"] = "1"
             hunt_adjusted = True
+        for hunt_zero_key in ("USE_TRANSFER_QUEUE", "USE_VK_VIDEO_DECODE"):
+            if norm.get(hunt_zero_key) != "0":
+                norm[hunt_zero_key] = "0"
+                hunt_adjusted = True
         if hunt_adjusted:
             warnings.append(
-                "Hunt: Showdown 1896 (AppID 594650) enforces XWayland, Safe DX12, and Session Network QoS for CryEngine/EAC stability."
+                "Hunt: Showdown 1896 (AppID 594650) enforces XWayland, Safe DX12, Session Network QoS, and disables experimental RADV transfer_queue/video_decode for CryEngine/EAC stability."
             )
 
     if str(appid).strip() == "2483190":
@@ -2167,7 +2171,7 @@ class ProfilerBackend:
         is_drg = aid == "548430"
         is_sot = aid == "1172620"
         is_rockstar = aid in ("2668510", "1174180")
-        is_guarded_rdna4 = is_fh6 or is_drg or is_sot or is_rockstar
+        is_guarded_rdna4 = is_hunt or is_fh6 or is_drg or is_sot or is_rockstar
         if game is not None:
             game_class = "competitive-anticheat" if (is_hunt or is_sot) else str(game.get("class", "standard"))
             is_native = bool(game.get("native_linux")) or str(game.get("runtime", "proton")) == "native_linux"

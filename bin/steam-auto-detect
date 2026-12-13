@@ -23,6 +23,7 @@ exec </dev/null
 
 load_profile_safe() {
     local file="$1" line key value
+    [[ -f "$file" && -r "$file" ]] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
         line="${line%$'\r'}"; line="${line#"${line%%[![:space:]]*}"}"
         [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
@@ -30,7 +31,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -372,42 +373,74 @@ find_steam_roots() {
 ENVD_KEEP_OVERLAY=""
 ENVD_NO_OVERLAY=""
 ENVD_PROTON_ENABLE_WAYLAND=""
+declare -A AMBIENT_ENVD=()
+declare -A IS_CALLER_EXPLICIT=()
+declare -A CALLER_EXPLICIT_VAL=()
+
+_parse_env_file_into_ambient() {
+    local env_file="$1" export_missing="${2:-0}" line key value
+    [[ -f "$env_file" && -r "$env_file" ]] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
+        line="${line#"${line%%[![:space:]]*}"}"
+        [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
+        key="${line%%=*}"; value="${line#*=}"
+        key="${key%"${key##*[![:space:]]}"}"
+        [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+        value="${value#"${value%%[![:space:]]*}"}"
+        value="${value%"${value##*[![:space:]]}"}"
+        if [[ "$value" == \"*\" && "$value" == *\" ]]; then
+            value="${value:1:${#value}-2}"
+        elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
+            value="${value:1:${#value}-2}"
+        fi
+        # shellcheck disable=SC2016
+        [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
+        AMBIENT_ENVD["$key"]="$value"
+        if [[ "$export_missing" -eq 1 ]]; then
+            case "$key" in
+                KEEP_OVERLAY|NO_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|VRR_MINUS_MARGIN|VRR_CAP)
+                    if [[ -z "${!key+x}" ]]; then
+                        export "$key=$value"
+                        case "$key" in
+                            KEEP_OVERLAY) ENVD_KEEP_OVERLAY="$value" ;;
+                            NO_OVERLAY) ENVD_NO_OVERLAY="$value" ;;
+                            PROTON_ENABLE_WAYLAND) ENVD_PROTON_ENABLE_WAYLAND="$value" ;;
+                        esac
+                    fi
+                    ;;
+            esac
+        fi
+    done < "$env_file"
+}
+
+load_ambient_env_map() {
+    local env_dir="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d"
+    local env_file real_home=""
+    if [[ "${SAP_IGNORE_REAL_ENVD:-0}" != "1" ]]; then
+        real_home="$(run_host_cmd getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6 || true)"
+        if [[ -n "$real_home" && "$real_home" != "$HOME" && -d "$real_home/.config/environment.d" ]]; then
+            for env_file in "$real_home/.config/environment.d"/*.conf; do
+                _parse_env_file_into_ambient "$env_file" 0
+            done
+        fi
+        if [[ "${SAP_IGNORE_ETC_ENV:-0}" != "1" && -r /etc/environment ]]; then
+            _parse_env_file_into_ambient /etc/environment 0
+        fi
+    fi
+    if [[ -d "$env_dir" ]]; then
+        for env_file in "$env_dir"/*.conf; do
+            _parse_env_file_into_ambient "$env_file" 0
+        done
+    fi
+}
 
 load_environment_d_defaults() {
     local env_dir="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d"
-    local env_file line key value
+    local env_file
     [[ -d "$env_dir" ]] || return 0
     for env_file in "$env_dir"/*.conf; do
-        [[ -f "$env_file" && -r "$env_file" ]] || continue
-        while IFS= read -r line || [ -n "$line" ]; do
-            line="${line%$'\r'}"
-            line="${line#"${line%%[![:space:]]*}"}"
-            [[ -z "$line" || "$line" == \#* || "$line" != *=* ]] && continue
-            key="${line%%=*}"; value="${line#*=}"
-            key="${key%"${key##*[![:space:]]}"}"
-            case "$key" in
-                KEEP_OVERLAY|NO_OVERLAY|PROTON_ENABLE_WAYLAND|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|SDL_AUDIO_DRIVER|ALSOFT_DRIVERS|VRR_MINUS_MARGIN|VRR_CAP)
-                    ;;
-                *) continue ;;
-            esac
-            value="${value#"${value%%[![:space:]]*}"}"
-            value="${value%"${value##*[![:space:]]}"}"
-            if [[ "$value" == \"*\" && "$value" == *\" ]]; then
-                value="${value:1:${#value}-2}"
-            elif [[ "$value" == \'*\' && "$value" == *\' ]]; then
-                value="${value:1:${#value}-2}"
-            fi
-            # shellcheck disable=SC2016
-            [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
-            if [[ -z "${!key+x}" ]]; then
-                export "$key=$value"
-                case "$key" in
-                    KEEP_OVERLAY) ENVD_KEEP_OVERLAY="$value" ;;
-                    NO_OVERLAY) ENVD_NO_OVERLAY="$value" ;;
-                    PROTON_ENABLE_WAYLAND) ENVD_PROTON_ENABLE_WAYLAND="$value" ;;
-                esac
-            fi
-        done < "$env_file"
+        _parse_env_file_into_ambient "$env_file" 1
     done
 }
 
@@ -439,7 +472,7 @@ if [[ -n "$APPID" ]]; then
                 seen_roots["$library_path"]=1
                 libs+=("$library_path")
             done < <(
-                grep -oE '"path"[[:space:]]+"[^"]+"' "$local_vdf" \
+                { grep -oE '"path"[[:space:]]+"[^"]+"' "$local_vdf" 2>/dev/null || true; } \
                     | sed -E 's/"path"[[:space:]]+"([^"]+)"/\1/'
             )
         fi
@@ -450,14 +483,13 @@ if [[ -n "$APPID" ]]; then
         [[ -f "$acf" ]] || continue
 
         GAME_NAME=$(
-            grep -m1 '"name"' "$acf" \
-                | sed -E 's/.*"name"[[:space:]]+"([^"]+)".*/\1/' \
-                || printf '%s' "$APPID"
+            { grep -m1 '"name"' "$acf" 2>/dev/null || true; } \
+                | sed -E 's/.*"name"[[:space:]]+"([^"]+)".*/\1/'
         )
+        [[ -n "$GAME_NAME" ]] || GAME_NAME="$APPID"
         install_dir=$(
-            grep -m1 '"installdir"' "$acf" \
-                | sed -E 's/.*"installdir"[[:space:]]+"([^"]+)".*/\1/' \
-                || true
+            { grep -m1 '"installdir"' "$acf" 2>/dev/null || true; } \
+                | sed -E 's/.*"installdir"[[:space:]]+"([^"]+)".*/\1/'
         )
         if [[ -n "$install_dir" ]] && is_safe_game_dir "$lib/steamapps/common/$install_dir"; then
             GAME_DIR="$lib/steamapps/common/$install_dir"
@@ -694,7 +726,7 @@ PY
     if [[ -n "$GAME_DIR" ]] && is_safe_game_dir "$GAME_DIR"; then
         if command -v df >/dev/null 2>&1; then
             MOUNT_FSTYPE=$(
-                df -T -- "$GAME_DIR" </dev/null 2>/dev/null \
+                { df -T -- "$GAME_DIR" </dev/null 2>/dev/null || true; } \
                     | awk 'NR == 2 {print tolower($2)}'
             )
             case "${MOUNT_FSTYPE:-}" in
@@ -1166,6 +1198,10 @@ if [[ "$GPU_VENDOR" == "amd" && "$AUTO_ENGINE_UE" -eq 1 ]]; then
     AUTO_TRANSFER_QUEUE=0
     AUTO_BLEEDING_EDGE=0
 fi
+if [[ "$APPID" == "594650" ]]; then
+    AUTO_TRANSFER_QUEUE=0
+    AUTO_VK_VIDEO_DECODE=0
+fi
 if [[ "$APPID" == "2483190" ]]; then
     AUTO_SAFEDX12=1
     AUTO_BLEEDING_EDGE=0
@@ -1289,18 +1325,27 @@ ORIG_USE_GAME_PERFORMANCE_SET=0; ORIG_USE_GAME_PERFORMANCE=""
 if [[ -n "${USE_GAME_PERFORMANCE+x}" ]]; then ORIG_USE_GAME_PERFORMANCE_SET=1; ORIG_USE_GAME_PERFORMANCE="$USE_GAME_PERFORMANCE"; fi
 ORIG_SAFE_BASELINE_SET=0; ORIG_SAFE_BASELINE=""
 if [[ -n "${SAFE_BASELINE+x}" ]]; then ORIG_SAFE_BASELINE_SET=1; ORIG_SAFE_BASELINE="$SAFE_BASELINE"; fi
+load_ambient_env_map
+for _exp_k in KEEP_OVERLAY NO_OVERLAY PROTON_ENABLE_WAYLAND PROTON_USE_PIPEWIRE; do
+    if [[ -n "${!_exp_k+x}" ]]; then
+        if [[ -z "${AMBIENT_ENVD[$_exp_k]+x}" || "${!_exp_k}" != "${AMBIENT_ENVD[$_exp_k]}" ]]; then
+            IS_CALLER_EXPLICIT["$_exp_k"]=1
+            CALLER_EXPLICIT_VAL["$_exp_k"]="${!_exp_k}"
+        fi
+    fi
+done
 ORIG_KEEP_OVERLAY_SET=0; ORIG_KEEP_OVERLAY=""
-if [[ -n "${KEEP_OVERLAY+x}" ]]; then ORIG_KEEP_OVERLAY_SET=1; ORIG_KEEP_OVERLAY="$KEEP_OVERLAY"; fi
+if [[ "${IS_CALLER_EXPLICIT[KEEP_OVERLAY]:-0}" -eq 1 ]]; then ORIG_KEEP_OVERLAY_SET=1; ORIG_KEEP_OVERLAY="${CALLER_EXPLICIT_VAL[KEEP_OVERLAY]}"; fi
 ORIG_USE_KEEP_OVERLAY_SET=0; ORIG_USE_KEEP_OVERLAY=""
 if [[ -n "${USE_KEEP_OVERLAY+x}" ]]; then ORIG_USE_KEEP_OVERLAY_SET=1; ORIG_USE_KEEP_OVERLAY="$USE_KEEP_OVERLAY"; fi
 ORIG_NO_OVERLAY_SET=0; ORIG_NO_OVERLAY=""
-if [[ -n "${NO_OVERLAY+x}" ]]; then ORIG_NO_OVERLAY_SET=1; ORIG_NO_OVERLAY="$NO_OVERLAY"; fi
+if [[ "${IS_CALLER_EXPLICIT[NO_OVERLAY]:-0}" -eq 1 ]]; then ORIG_NO_OVERLAY_SET=1; ORIG_NO_OVERLAY="${CALLER_EXPLICIT_VAL[NO_OVERLAY]}"; fi
 ORIG_USE_NO_OVERLAY_SET=0; ORIG_USE_NO_OVERLAY=""
 if [[ -n "${USE_NO_OVERLAY+x}" ]]; then ORIG_USE_NO_OVERLAY_SET=1; ORIG_USE_NO_OVERLAY="$USE_NO_OVERLAY"; fi
 ORIG_PROTON_ENABLE_WAYLAND_SET=0; ORIG_PROTON_ENABLE_WAYLAND=""
-if [[ -n "${PROTON_ENABLE_WAYLAND+x}" ]]; then ORIG_PROTON_ENABLE_WAYLAND_SET=1; ORIG_PROTON_ENABLE_WAYLAND="$PROTON_ENABLE_WAYLAND"; fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_ENABLE_WAYLAND]:-0}" -eq 1 ]]; then ORIG_PROTON_ENABLE_WAYLAND_SET=1; ORIG_PROTON_ENABLE_WAYLAND="${CALLER_EXPLICIT_VAL[PROTON_ENABLE_WAYLAND]}"; fi
 ORIG_PROTON_USE_PIPEWIRE_SET=0; ORIG_PROTON_USE_PIPEWIRE=""
-if [[ -n "${PROTON_USE_PIPEWIRE+x}" ]]; then ORIG_PROTON_USE_PIPEWIRE_SET=1; ORIG_PROTON_USE_PIPEWIRE="$PROTON_USE_PIPEWIRE"; fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_USE_PIPEWIRE]:-0}" -eq 1 ]]; then ORIG_PROTON_USE_PIPEWIRE_SET=1; ORIG_PROTON_USE_PIPEWIRE="${CALLER_EXPLICIT_VAL[PROTON_USE_PIPEWIRE]}"; fi
 
 load_environment_d_defaults
 [[ "$ENVD_PROTON_ENABLE_WAYLAND" == "0" ]] && AUTO_XWAYLAND=1
@@ -1511,11 +1556,19 @@ if [[ "$APPID" == "594650" ]]; then
     USE_SAFEDX12=1
     USE_MLFG=0
     USE_REFLEX_LAYER=0
+    USE_TRANSFER_QUEUE=0
+    USE_VK_VIDEO_DECODE=0
     AUTO_XWAYLAND=1
     AUTO_SAFEDX12=1
     AUTO_NATIVE_AGS=0
     AUTO_BLEEDING_EDGE=0
     AUTO_REFLEX_LAYER=0
+    AUTO_TRANSFER_QUEUE=0
+    AUTO_VK_VIDEO_DECODE=0
+    if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
+        AUTO_STEAM_CONTROLLER_MODE="xwayland"
+        SC_FORCE_XWAYLAND=1
+    fi
 fi
 if [[ "$APPID" == "2483190" || "$APPID" == "548430" ]]; then
     USE_BLEEDING_EDGE=0
@@ -1530,6 +1583,10 @@ if [[ "$APPID" == "2483190" || "$APPID" == "548430" ]]; then
     AUTO_VK_VIDEO_DECODE=0
     AUTO_AFMF=0
     AUTO_OPTISCALER=0
+fi
+if [[ "$APPID" == "594650" ]]; then
+    AUTO_TRANSFER_QUEUE=0
+    AUTO_VK_VIDEO_DECODE=0
 fi
 if [[ "$APPID" == "2483190" ]]; then
     USE_SAFEDX12=1
@@ -1600,6 +1657,9 @@ if [[ -n "$APPID" && "$APPID" =~ ^[A-Za-z0-9_-]+$ && -f "$RECOVERY_STATE_FILE" ]
     else
         AUTO_CRASH_COUNT="$AUTO_RECOVERY_STAGE"
     fi
+    if [[ "$AUTO_RECOVERY_STAGE" -ge 3 && "$ORIG_SAFE_BASELINE_SET" -eq 0 && "$ORIG_USE_SAFE_BASELINE_SET" -eq 0 ]]; then
+        USE_SAFE_BASELINE=1
+    fi
 fi
 
 COMPAT_TOKENS=()
@@ -1626,7 +1686,7 @@ if [[ "${USE_SAFEDX12:-0}" -eq 0 && "${AUTO_SAFEDX12:-0}" -eq 0 ]]; then
 fi
 if [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
     COMPAT_TOKENS+=("dxvklowlatency")
-    if [[ "$APPID" != "2483190" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
+    if [[ "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
         COMPAT_TOKENS+=("vkd3dlowlatency")
     fi
     if [[ "$GPU_VENDOR" == "nvidia" ]]; then

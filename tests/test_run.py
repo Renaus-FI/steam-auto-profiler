@@ -3543,6 +3543,411 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_hunt.returncode, 0, res_hunt.stderr)
             self.assertIn("Guard: anti-cheat", res_hunt.stdout)
 
+    def test_hunt_594650_eac_valve_proton_guardrails_and_openvr_xrizer_isolation(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            rdna4_drm = home / "drm-rdna4"
+            dev = rdna4_drm / "card0" / "device"
+            dev.mkdir(parents=True)
+            (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dev / "device").write_text("0x7550\n", encoding="utf-8")
+            (dev / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            empty_rt = home / "rt-empty"
+            empty_rt.mkdir()
+
+            envd = home / ".config" / "environment.d"
+            envd.mkdir(parents=True)
+            (envd / "gaming.conf").write_text(
+                "PROTON_ENABLE_WAYLAND=1\n"
+                "PROTON_DISCORD_BRIDGE=1\n"
+                "SDL_VIDEODRIVER=wayland,x11\n"
+                "SDL_VIDEO_DRIVER=wayland,x11\n",
+                encoding="utf-8",
+            )
+
+            # Simulate global OpenVR pointing to /opt/xrizer and stale prefix vrpath
+            openvr_cfg = home / ".config" / "openvr"
+            openvr_cfg.mkdir(parents=True)
+            (openvr_cfg / "openvrpaths.vrpath").write_text(
+                '{"runtime": ["/opt/xrizer"], "version": 1}\n',
+                encoding="utf-8",
+            )
+            compat_594650 = home / ".local" / "share" / "Steam" / "steamapps" / "compatdata" / "594650"
+            stale_vrpath = (
+                compat_594650
+                / "pfx"
+                / "drive_c"
+                / "users"
+                / "steamuser"
+                / "AppData"
+                / "Local"
+                / "openvr"
+                / "openvrpaths.vrpath"
+            )
+            stale_vrpath.parent.mkdir(parents=True)
+            stale_vrpath.write_text('{"runtime": ["C:\\\\vrclient"], "version": 1}\n', encoding="utf-8")
+
+            # Fake Valve Proton Experimental
+            proton_dir = home / "Proton - Experimental"
+            proton_dir.mkdir()
+            (proton_dir / "version").write_text("1765542000 experimental-11.0-20261212\n", encoding="utf-8")
+            probe_out = home / "probe_env.json"
+            proton_bin = proton_dir / "proton"
+            proton_bin.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, pathlib, sys\n"
+                f"pathlib.Path({str(probe_out)!r}).write_text(json.dumps(dict(os.environ)), encoding='utf-8')\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            proton_bin.chmod(0o755)
+
+            env = os.environ.copy()
+            for key in (
+                "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "PROTON_DISCORD_BRIDGE",
+                "PROTON_ENABLE_MEDIACONV", "PROTON_DXVK_GPLASYNC", "PROTON_DXVK_LLASYNC",
+                "PROTON_DXVK_SAREK", "PROTON_DXVK_LOWLATENCY", "PROTON_VKD3D_LOWLATENCY",
+                "PROTON_USE_OPTISCALER", "RADV_EXPERIMENTAL", "VKD3D_CONFIG",
+                "SDL_VIDEODRIVER", "SDL_VIDEO_DRIVER", "XWAYLAND", "USE_XWAYLAND",
+                "XR_RUNTIME_JSON", "VR_OVERRIDE", "VR_PATHREG_OVERRIDE", "PROTON_VR_RUNTIME",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "XDG_RUNTIME_DIR": str(empty_rt),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "GAME_PERFORMANCE": "0",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_DISCORD_PROC_CHECK": "0",
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "PROTON_ENABLE_WAYLAND": "1",
+                "PROTON_DISCORD_BRIDGE": "1",
+                "SDL_VIDEODRIVER": "wayland,x11",
+                "SDL_VIDEO_DRIVER": "wayland,x11",
+                "XR_RUNTIME_JSON": "/opt/wivrn/openxr.json",
+                "VR_OVERRIDE": "/opt/xrizer",
+                "PROTON_VR_RUNTIME": "/opt/xrizer",
+                "RADV_EXPERIMENTAL": "video_decode_av1",
+                "PROTON_ENABLE_MEDIACONV": "1",
+                "PROTON_DXVK_GPLASYNC": "1",
+                "VKD3D_CONFIG": "descriptor_heap,dxr12",
+            })
+
+            res_dry = subprocess.run(
+                [str(RUN), "--dry-run", "594650", "--", str(proton_bin), "waitforexitandrun", "/games/hunt.exe"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+            self.assertIn("Proton flavor: valve-proton\n", res_dry.stdout)
+            self.assertIn("Anti-cheat: 1\n", res_dry.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_dry.stdout)
+            self.assertIn("SDL_VIDEODRIVER=x11\n", res_dry.stdout)
+            self.assertIn("SDL_VIDEO_DRIVER=x11\n", res_dry.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
+            for forbidden in (
+                "PROTON_DXVK_LOWLATENCY=",
+                "PROTON_VKD3D_LOWLATENCY=",
+                "VKD3D_LOW_LATENCY_OFFSET=",
+                "PROTON_DXVK_GPLASYNC=",
+                "PROTON_DXVK_LLASYNC=",
+                "PROTON_DXVK_SAREK=",
+                "PROTON_USE_OPTISCALER=",
+                "PROTON_DISCORD_BRIDGE=",
+                "PROTON_ENABLE_MEDIACONV=",
+                "PROTON_USE_WAYLAND=",
+                "RADV_EXPERIMENTAL=",
+                "PROTON_ADD_CONFIG=",
+                "STEAM_COMPAT_CONFIG=",
+                "XR_RUNTIME_JSON=",
+                "VR_OVERRIDE=",
+                "PROTON_VR_RUNTIME=",
+            ):
+                self.assertNotIn(forbidden, res_dry.stdout, f"Unexpected {forbidden} in Hunt Valve Proton dry-run")
+
+            # Live exec probe: verifies VR_PATHREG_OVERRIDE="" isolation & stale prefix vrpath cleanup
+            live_env = {
+                **env,
+                "SteamAppId": "594650",
+                "STEAM_COMPAT_DATA_PATH": str(compat_594650),
+                "NETOPT": "0",
+            }
+            res_live = subprocess.run(
+                [str(RUN), str(proton_bin), "waitforexitandrun", "/games/hunt.exe"],
+                env=live_env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_live.returncode, 0, res_live.stderr)
+            self.assertTrue(probe_out.exists(), "Proton probe did not execute")
+            dumped = json.loads(probe_out.read_text(encoding="utf-8"))
+            self.assertNotIn("XR_RUNTIME_JSON", dumped)
+            self.assertNotIn("VR_OVERRIDE", dumped)
+            self.assertNotIn("PROTON_VR_RUNTIME", dumped)
+            self.assertEqual(dumped.get("VR_PATHREG_OVERRIDE"), "")
+            self.assertFalse(stale_vrpath.exists(), "Stale prefix openvrpaths.vrpath should be removed for non-VR launch")
+
+    def test_ambient_envd_inherited_session_precedence_and_recovery_override(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            rdna4_drm = home / "drm-rdna4"
+            dev = rdna4_drm / "card0" / "device"
+            dev.mkdir(parents=True)
+            (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dev / "device").write_text("0x7550\n", encoding="utf-8")
+            (dev / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+
+            # Fake Steam Controller 2026 dongle
+            usb_dir = home / "usb-sc26"
+            sc_dev = usb_dir / "1-1"
+            sc_dev.mkdir(parents=True)
+            (sc_dev / "idVendor").write_text("28de\n", encoding="utf-8")
+            (sc_dev / "idProduct").write_text("1304\n", encoding="utf-8")
+
+            envd = home / ".config" / "environment.d"
+            envd.mkdir(parents=True)
+            (envd / "gaming.conf").write_text(
+                "PROTON_ENABLE_WAYLAND=1\n"
+                "PROTON_DISCORD_BRIDGE=1\n"
+                "SDL_VIDEODRIVER=wayland,x11\n"
+                "SDL_VIDEO_DRIVER=wayland,x11\n",
+                encoding="utf-8",
+            )
+
+            profiles = home / ".config" / "steam-auto-profiler" / "profiles"
+            profiles.mkdir(parents=True)
+            (profiles / "2073850.env").write_text("USE_XWAYLAND=1\n", encoding="utf-8")
+
+            state_dir = home / ".local" / "state" / "steam-auto-profiler"
+            state_dir.mkdir(parents=True)
+            rec_file = state_dir / "recovery-998801.state"
+
+            env = os.environ.copy()
+            for key in (
+                "XWAYLAND", "USE_XWAYLAND", "SAFE_BASELINE", "USE_SAFE_BASELINE",
+                "CONSERVATIVE", "USE_CONSERVATIVE", "PROTON_USE_WAYLAND",
+                "PROTON_ENABLE_WAYLAND", "PROTON_DISCORD_BRIDGE",
+                "SDL_VIDEODRIVER", "SDL_VIDEO_DRIVER",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(usb_dir),
+                "SAP_DISCORD_PROC_CHECK": "0",
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                # Inherited ambient session values matching gaming.conf
+                "PROTON_ENABLE_WAYLAND": "1",
+                "PROTON_DISCORD_BRIDGE": "1",
+                "SDL_VIDEODRIVER": "wayland,x11",
+                "SDL_VIDEO_DRIVER": "wayland,x11",
+            })
+
+            # Per-game USE_XWAYLAND=1 must beat inherited ambient PROTON_ENABLE_WAYLAND=1
+            res_prof = subprocess.run(
+                [str(RUN), "--dry-run", "2073850"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_prof.stdout)
+            self.assertNotIn("PROTON_USE_WAYLAND=1\n", res_prof.stdout)
+            self.assertIn("SDL_VIDEODRIVER=x11\n", res_prof.stdout)
+            self.assertIn("SDL_VIDEO_DRIVER=x11\n", res_prof.stdout)
+            self.assertIn("Steam Controller 2026: xwayland (28de:1304)\n", res_prof.stdout)
+
+            # Recovery Stage 2 must beat inherited ambient PROTON_ENABLE_WAYLAND=1 even without a .env profile
+            rec_file.write_text(
+                "RECOVERY_STAGE=2\nRECOVERY_MODE=CONSERVATIVE_XWAYLAND\nCONSECUTIVE_CRASHES=2\n",
+                encoding="utf-8",
+            )
+            res_stg2 = subprocess.run(
+                [str(RUN), "--dry-run", "998801"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_stg2.returncode, 0, res_stg2.stderr)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_stg2.stdout)
+            self.assertIn("SDL_VIDEODRIVER=x11\n", res_stg2.stdout)
+
+            # Recovery Stage 3 must force SAFE_BASELINE (XWayland + FSR4=0) even without a .env profile
+            rec_file.write_text(
+                "RECOVERY_STAGE=3\nRECOVERY_MODE=SAFE_BASELINE\nCONSECUTIVE_CRASHES=3\n",
+                encoding="utf-8",
+            )
+            res_stg3 = subprocess.run(
+                [str(RUN), "--dry-run", "998801"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_stg3.returncode, 0, res_stg3.stderr)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_stg3.stdout)
+            self.assertIn("PROTON_FSR4_UPGRADE=0\n", res_stg3.stdout)
+
+    def test_sdl_videodriver_token_deduplication(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            env = os.environ.copy()
+            for key in ("XWAYLAND", "USE_XWAYLAND", "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND"):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "SDL_VIDEODRIVER": "wayland,x11,x11,windows",
+                "SDL_VIDEO_DRIVER": "wayland,x11,x11,windows",
+            })
+
+            res_wl = subprocess.run(
+                [str(RUN), "--dry-run", "998802"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_wl.returncode, 0, res_wl.stderr)
+            self.assertIn("SDL_VIDEODRIVER=wayland,x11,windows\n", res_wl.stdout)
+            self.assertIn("SDL_VIDEO_DRIVER=wayland,x11,windows\n", res_wl.stdout)
+
+            res_xw = subprocess.run(
+                [str(RUN), "--dry-run", "998802"],
+                env={**env, "XWAYLAND": "1"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_xw.returncode, 0, res_xw.stderr)
+            self.assertIn("SDL_VIDEODRIVER=x11\n", res_xw.stdout)
+            self.assertIn("SDL_VIDEO_DRIVER=x11\n", res_xw.stdout)
+
+    def test_fail_open_helpers_stripped_path_polluted_ld_and_unwritable_state(self):
+        import json
+        import shutil
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            mock_bin = home / "bin"
+            mock_bin.mkdir()
+            # Copy steam-auto-run beside a failing steam-auto-detect to verify fail-open detection
+            local_run = mock_bin / "steam-auto-run"
+            shutil.copy2(RUN, local_run)
+            local_run.chmod(0o755)
+            failing_detect = mock_bin / "steam-auto-detect"
+            failing_detect.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            failing_detect.chmod(0o755)
+            failing_ks = mock_bin / "kscreen-doctor"
+            failing_ks.write_text("#!/bin/sh\nexit 134\n", encoding="utf-8")
+            failing_ks.chmod(0o755)
+            failing_sudo = mock_bin / "sudo"
+            failing_sudo.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            failing_sudo.chmod(0o755)
+
+            state_home = home / "readonly_state"
+            state_home.mkdir()
+            state_home.chmod(0o555)
+
+            game_dir = home / "dir with spaces"
+            game_dir.mkdir()
+            probe_json = home / "target_probe.json"
+            target_cmd = game_dir / "game script.sh"
+            target_cmd.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, pathlib, sys\n"
+                f"pathlib.Path({str(probe_json)!r}).write_text("
+                "json.dumps({'argv': sys.argv[1:], 'ld': os.environ.get('LD_LIBRARY_PATH', '')}), encoding='utf-8')\n"
+                "sys.exit(37)\n",
+                encoding="utf-8",
+            )
+            target_cmd.chmod(0o755)
+
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            env = {
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(state_home),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "PATH": str(mock_bin),
+                "LD_LIBRARY_PATH": "/fake/steamrt/lib",
+                "LD_PRELOAD": "/nonexistent/fake_preload.so",
+                "PYTHONHOME": "/nonexistent/pyhome",
+                "PYTHONPATH": "/nonexistent/pypath",
+                "NO_GUI": "1",
+                "NETOPT": "1",
+                "AUTO_HDR_SWITCH": "1",
+                "GAME_PERFORMANCE": "0",
+                "SteamAppId": "998803",
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "SAP_DISCORD_PROC_CHECK": "0",
+            }
+            try:
+                res = subprocess.run(
+                    ["/usr/bin/bash", str(local_run), str(target_cmd), "arg one", "arg  two", "--flag=val with space"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 37, f"stderr={res.stderr}\nstdout={res.stdout}")
+                self.assertTrue(probe_json.exists(), "Target command was not executed")
+                data = json.loads(probe_json.read_text(encoding="utf-8"))
+                self.assertEqual(data["argv"], ["arg one", "arg  two", "--flag=val with space"])
+                self.assertEqual(data["ld"], "/fake/steamrt/lib")
+
+                # Also verify completely stripped PATH="" still finds standard system tools and launches target
+                env_empty_path = {**env, "PATH": ""}
+                probe_json.unlink()
+                res_empty = subprocess.run(
+                    ["/usr/bin/bash", str(local_run), str(target_cmd), "stripped path arg"],
+                    env=env_empty_path,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_empty.returncode, 37, f"stderr={res_empty.stderr}\nstdout={res_empty.stdout}")
+                data2 = json.loads(probe_json.read_text(encoding="utf-8"))
+                self.assertEqual(data2["argv"], ["stripped path arg"])
+            finally:
+                state_home.chmod(0o755)
+
 
 if __name__ == "__main__":
     unittest.main()

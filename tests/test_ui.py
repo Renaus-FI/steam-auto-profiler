@@ -390,14 +390,25 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(fh_prof["USE_OPTISCALER"], "0")
 
                 # Competitive anti-cheat titles (Hunt 594650, Overwatch 2357570) disable BLEEDING_EDGE & REFLEX_LAYER
+                # Hunt 594650 also disables experimental RADV transfer_queue & video_decode for CryEngine/EAC stability
                 hunt_prof = backend.load_profile("594650")
                 self.assertEqual(hunt_prof["USE_BLEEDING_EDGE"], "0")
                 self.assertEqual(hunt_prof["USE_REFLEX_LAYER"], "0")
                 self.assertEqual(hunt_prof["USE_XWAYLAND"], "1")
                 self.assertEqual(hunt_prof["USE_SAFEDX12"], "1")
-                self.assertEqual(hunt_prof["USE_TRANSFER_QUEUE"], "1")
+                self.assertEqual(hunt_prof["USE_TRANSFER_QUEUE"], "0")
                 self.assertEqual(hunt_prof["USE_NATIVE_ANTILAG"], "1")
-                self.assertEqual(hunt_prof["USE_VK_VIDEO_DECODE"], "1")
+                self.assertEqual(hunt_prof["USE_VK_VIDEO_DECODE"], "0")
+                hunt_norm, hunt_warns = ui.validate_profile(
+                    {"USE_XWAYLAND": "0", "USE_SAFEDX12": "0", "USE_TRANSFER_QUEUE": "1", "USE_VK_VIDEO_DECODE": "1"},
+                    game_class="competitive-anticheat",
+                    appid="594650",
+                )
+                self.assertEqual(hunt_norm["USE_XWAYLAND"], "1")
+                self.assertEqual(hunt_norm["USE_SAFEDX12"], "1")
+                self.assertEqual(hunt_norm["USE_TRANSFER_QUEUE"], "0")
+                self.assertEqual(hunt_norm["USE_VK_VIDEO_DECODE"], "0")
+                self.assertTrue(any("594650" in w for w in hunt_warns))
 
                 ow_prof = backend.load_profile("2357570")
                 self.assertEqual(ow_prof["USE_BLEEDING_EDGE"], "0")

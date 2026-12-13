@@ -191,7 +191,7 @@ class RunTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1", result.stdout)
+        self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0", result.stdout)
         self.assertIn("PROTON_NO_WM_DECORATION=0", result.stdout)
         self.assertIn("WINE_NO_WM_DECORATION=0", result.stdout)
 
@@ -405,8 +405,11 @@ class RunTests(unittest.TestCase):
     def test_wayland_shortcut_inhibit_default_and_profile_override(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
-            profile_dir = home / ".config/steam-auto-profiler/profiles"
+            cfg_dir = home / ".config/steam-auto-profiler"
+            profile_dir = cfg_dir / "profiles"
+            envd_dir = home / ".config/environment.d"
             profile_dir.mkdir(parents=True)
+            envd_dir.mkdir(parents=True)
             env = os.environ.copy()
             env.pop("WAYLANDDRV_SHORTCUT_INHIBIT", None)
             env.pop("GAMESCOPE_WAYLAND_DISPLAY", None)
@@ -414,20 +417,105 @@ class RunTests(unittest.TestCase):
             env.update({
                 "HOME": str(home),
                 "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "WAYLAND_DISPLAY": "wayland-0",
                 "NO_GUI": "1",
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
             })
-            # Base Wayland default is 0
-            res_default = subprocess.run(
-                [str(RUN), "--dry-run", "361420"],
+
+            # Base Wayland default is 0 for both standard and competitive-anticheat titles
+            for appid in ("361420", "553850", "2357570"):
+                res_default = subprocess.run(
+                    [str(RUN), "--dry-run", appid],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_default.returncode, 0, res_default.stderr)
+                self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", res_default.stdout)
+
+            # Regression test for f3dd666: inherited environment.d WAYLANDDRV_SHORTCUT_INHIBIT=0
+            # must keep WAYLANDDRV_SHORTCUT_INHIBIT=0 on competitive-anticheat Wayland titles (553850)
+            shortcuts_conf = envd_dir / "99-shortcuts.conf"
+            shortcuts_conf.write_text("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", encoding="utf-8")
+            env_inherited_0 = {**env, "WAYLANDDRV_SHORTCUT_INHIBIT": "0"}
+            res_envd_0 = subprocess.run(
+                [str(RUN), "--dry-run", "553850"],
+                env=env_inherited_0,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_envd_0.returncode, 0, res_envd_0.stderr)
+            self.assertIn("Class: competitive-anticheat\n", res_envd_0.stdout)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", res_envd_0.stdout)
+            self.assertNotIn("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", res_envd_0.stdout)
+
+            # Per-game profile WAYLANDDRV_SHORTCUT_INHIBIT=1 overrides inherited environment.d=0 and config.env=0
+            global_cfg = cfg_dir / "config.env"
+            global_cfg.write_text("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", encoding="utf-8")
+            (profile_dir / "553850.env").write_text("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", encoding="utf-8")
+            res_prof_1 = subprocess.run(
+                [str(RUN), "--dry-run", "553850"],
+                env=env_inherited_0,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_prof_1.returncode, 0, res_prof_1.stderr)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", res_prof_1.stdout)
+
+            # Explicit inline caller WAYLANDDRV_SHORTCUT_INHIBIT=0 overrides per-game profile=1
+            res_inline_0 = subprocess.run(
+                [str(RUN), "--dry-run", "553850", "WAYLANDDRV_SHORTCUT_INHIBIT=0"],
+                env=env_inherited_0,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_inline_0.returncode, 0, res_inline_0.stderr)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", res_inline_0.stdout)
+
+            # Explicit caller env WAYLANDDRV_SHORTCUT_INHIBIT=1 overrides per-game profile=0 and environment.d=0
+            (profile_dir / "553850.env").write_text("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", encoding="utf-8")
+            res_caller_1 = subprocess.run(
+                [str(RUN), "--dry-run", "553850"],
+                env={**env, "WAYLANDDRV_SHORTCUT_INHIBIT": "1"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_caller_1.returncode, 0, res_caller_1.stderr)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", res_caller_1.stdout)
+
+            # environment.d=1 opt-in applies when profile/config.env unset, and config.env/profile override it
+            (profile_dir / "553850.env").unlink()
+            global_cfg.unlink()
+            shortcuts_conf.write_text("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", encoding="utf-8")
+            res_envd_1 = subprocess.run(
+                [str(RUN), "--dry-run", "553850"],
                 env=env,
                 text=True,
                 capture_output=True,
                 check=False,
             )
-            self.assertEqual(res_default.returncode, 0, res_default.stderr)
-            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0", res_default.stdout)
+            self.assertEqual(res_envd_1.returncode, 0, res_envd_1.stderr)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", res_envd_1.stdout)
 
-            # Per-profile override enables 1 even in competitive-anticheat
+            global_cfg.write_text("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", encoding="utf-8")
+            res_global_0 = subprocess.run(
+                [str(RUN), "--dry-run", "553850"],
+                env={**env, "WAYLANDDRV_SHORTCUT_INHIBIT": "1"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_global_0.returncode, 0, res_global_0.stderr)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=0\n", res_global_0.stdout)
+
+            # Per-profile override enables 1 on competitive-anticheat (2357570) even when global config.env=0
             (profile_dir / "2357570.env").write_text(
                 "WAYLANDDRV_SHORTCUT_INHIBIT=1\n",
                 encoding="utf-8",
@@ -440,7 +528,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_profile.returncode, 0, res_profile.stderr)
-            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1", res_profile.stdout)
+            self.assertIn("WAYLANDDRV_SHORTCUT_INHIBIT=1\n", res_profile.stdout)
 
     def test_doctor_detects_root_cake_and_htb_cake(self):
         cases = (

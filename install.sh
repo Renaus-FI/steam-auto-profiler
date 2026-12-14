@@ -5,8 +5,17 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TARGET_DIR="${HOME}/.local/bin"
-APPLICATIONS_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+TARGET_HOME="${HOME}"
+if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    RESOLVED_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
+    if [[ -n "$RESOLVED_HOME" && -d "$RESOLVED_HOME" && ( -z "${TARGET_HOME:-}" || "$TARGET_HOME" == "/root" ) ]]; then
+        TARGET_HOME="$RESOLVED_HOME"
+    fi
+fi
+CONFIG_HOME="${XDG_CONFIG_HOME:-$TARGET_HOME/.config}"
+DATA_HOME="${XDG_DATA_HOME:-$TARGET_HOME/.local/share}"
+TARGET_DIR="${TARGET_HOME}/.local/bin"
+APPLICATIONS_DIR="${DATA_HOME}/applications"
 SYSTEM_BIN_DIR="${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-/usr/local/bin}"
 SUDOERS_DIR="${STEAM_AUTO_PROFILER_SUDOERS_DIR:-/etc/sudoers.d}"
 UDEV_RULES_DIR="${STEAM_AUTO_PROFILER_UDEV_DIR:-/etc/udev/rules.d}"
@@ -54,7 +63,7 @@ for arg in "$@"; do
 done
 
 if [[ "$UNINSTALL" -eq 1 ]]; then
-    SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    SYSTEMD_USER_DIR="$CONFIG_HOME/systemd/user"
     if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user disable --now steam-auto-profiler-sync.path 2>/dev/null || true
         systemctl --user disable --now steam-auto-proton-update.timer 2>/dev/null || true
@@ -77,7 +86,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             update-desktop-database "$APPLICATIONS_DIR" 2>/dev/null || true
         fi
     fi
-    GUI_VENV_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/venv"
+    GUI_VENV_DIR="$DATA_HOME/steam-auto-profiler/venv"
     if [[ -d "$GUI_VENV_DIR" ]]; then
         rm -rf "$GUI_VENV_DIR"
         echo "Removed $GUI_VENV_DIR"
@@ -101,11 +110,19 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         echo "Removed $SYSTEM_BIN_DIR/cachy-run.bak"
     fi
     if [[ -e "$SYSTEM_BIN_DIR/steam-net-boost" ]]; then
-        sudo rm -f "$SYSTEM_BIN_DIR/steam-net-boost"
+        if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]]; then
+            rm -f "$SYSTEM_BIN_DIR/steam-net-boost"
+        else
+            sudo rm -f "$SYSTEM_BIN_DIR/steam-net-boost"
+        fi
         echo "Removed $SYSTEM_BIN_DIR/steam-net-boost"
     fi
     if [[ -e "$SUDOERS_DIR/steam-net-boost" ]]; then
-        sudo rm -f "$SUDOERS_DIR/steam-net-boost"
+        if [[ -n "${STEAM_AUTO_PROFILER_SUDOERS_DIR:-}" ]]; then
+            rm -f "$SUDOERS_DIR/steam-net-boost"
+        else
+            sudo rm -f "$SUDOERS_DIR/steam-net-boost"
+        fi
         echo "Removed $SUDOERS_DIR/steam-net-boost"
     fi
     if [[ -e "$UDEV_RULES_DIR/61-steam-controller-2026.rules" ]]; then
@@ -141,8 +158,8 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     exit 0
 fi
 
-mkdir -p "$TARGET_DIR" "${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/profiles"
-VK_BASALT_PRESET_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vkBasalt/presets"
+mkdir -p "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler/profiles"
+VK_BASALT_PRESET_DIR="$CONFIG_HOME/vkBasalt/presets"
 mkdir -p "$VK_BASALT_PRESET_DIR"
 
 if [[ ! -e "$VK_BASALT_PRESET_DIR/competitive.conf" ]]; then
@@ -215,7 +232,7 @@ fi
 echo "Installed $APPLICATIONS_DIR/steam-auto-profiler.desktop"
 
 if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" && "${SAP_SKIP_GUI_VENV:-0}" != "1" ]] && command -v python3 >/dev/null 2>&1; then
-    GUI_VENV_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/venv"
+    GUI_VENV_DIR="$DATA_HOME/steam-auto-profiler/venv"
     if ! python3 -c "import PySide6" 2>/dev/null && ! python3 -c "import PyQt6" 2>/dev/null; then
         if ! "$GUI_VENV_DIR/bin/python" -c "import PyQt6" 2>/dev/null; then
             echo "Provisioning PyQt6 GUI runtime in $GUI_VENV_DIR..."
@@ -230,17 +247,36 @@ if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" && "${SAP_SKIP_GUI_VENV:-0}" 
 fi
 
 if [[ "$WITH_NET_BOOST" -eq 1 ]]; then
-    USER_NAME="$(id -un)"
-    sudo rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
-    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
-        sudo install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
-        echo "Installed $SYSTEM_BIN_DIR/$script"
-    done
-    sudo install -m 755 "$REPO_DIR/bin/steam-net-boost" "$SYSTEM_BIN_DIR/steam-net-boost"
-    printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" |
-        sudo tee "$SUDOERS_DIR/steam-net-boost" >/dev/null
-    sudo chmod 440 "$SUDOERS_DIR/steam-net-boost"
-    sudo visudo -cf "$SUDOERS_DIR/steam-net-boost"
+    USER_NAME="${SUDO_USER:-$(id -un)}"
+    if [[ -z "$USER_NAME" || "$USER_NAME" == "root" ]]; then
+        echo "Error: Refusing to generate $SUDOERS_DIR/steam-net-boost for root; run ./install.sh --with-net-boost as your regular user (without sudo)." >&2
+        exit 1
+    fi
+    if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" && -n "${STEAM_AUTO_PROFILER_SUDOERS_DIR:-}" ]]; then
+        mkdir -p "$SYSTEM_BIN_DIR" "$SUDOERS_DIR"
+        rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
+        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+            install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
+            echo "Installed $SYSTEM_BIN_DIR/$script"
+        done
+        install -m 755 "$REPO_DIR/bin/steam-net-boost" "$SYSTEM_BIN_DIR/steam-net-boost"
+        printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" >"$SUDOERS_DIR/steam-net-boost"
+        chmod 440 "$SUDOERS_DIR/steam-net-boost"
+        if command -v visudo >/dev/null 2>&1; then
+            visudo -cf "$SUDOERS_DIR/steam-net-boost"
+        fi
+    else
+        sudo rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
+        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+            sudo install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
+            echo "Installed $SYSTEM_BIN_DIR/$script"
+        done
+        sudo install -m 755 "$REPO_DIR/bin/steam-net-boost" "$SYSTEM_BIN_DIR/steam-net-boost"
+        printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" |
+            sudo tee "$SUDOERS_DIR/steam-net-boost" >/dev/null
+        sudo chmod 440 "$SUDOERS_DIR/steam-net-boost"
+        sudo visudo -cf "$SUDOERS_DIR/steam-net-boost"
+    fi
     echo "Installed optional network helper and sudoers rule"
 fi
 
@@ -266,7 +302,7 @@ EOF
 fi
 
 if [[ "$WITH_AUTO_SYNC" -eq 1 ]]; then
-    SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    SYSTEMD_USER_DIR="$CONFIG_HOME/systemd/user"
     mkdir -p "$SYSTEMD_USER_DIR"
     cat >"$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" <<EOF
 [Unit]
@@ -279,9 +315,9 @@ EOF
     LIBRARY_PATHS=()
     while IFS= read -r library; do
         [[ -n "$library" ]] && LIBRARY_PATHS+=("$library")
-    done < <(HOME="$HOME" python3 "$REPO_DIR/bin/steam-auto-sync" --print-library-paths 2>/dev/null || true)
+    done < <(HOME="$TARGET_HOME" python3 "$REPO_DIR/bin/steam-auto-sync" --print-library-paths 2>/dev/null || true)
     if ((${#LIBRARY_PATHS[@]} == 0)); then
-        LIBRARY_PATHS+=("$HOME/.local/share/Steam")
+        LIBRARY_PATHS+=("$TARGET_HOME/.local/share/Steam")
     fi
     {
         cat <<'EOF'
@@ -370,7 +406,7 @@ Exec = ${SYSTEM_BIN_DIR}/steam-auto-clean-shaders --hook"
 fi
 
 if [[ "$WITH_PROTON_UPDATER" -eq 1 ]]; then
-    SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    SYSTEMD_USER_DIR="$CONFIG_HOME/systemd/user"
     mkdir -p "$SYSTEMD_USER_DIR"
     cat >"$SYSTEMD_USER_DIR/steam-auto-proton-update.service" <<EOF
 [Unit]

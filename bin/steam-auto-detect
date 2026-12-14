@@ -845,11 +845,21 @@ PY
                     ;;
             esac
             case "$lower" in
-                *easyanticheat*|*battleye*|*beservice*|*randgrid*|*ricochet*.sys|*ace-base*|*anticheatexpert*|*nprotect*|*gameguard*|*xigncode*|*wellbia*|*mhyprot*|*hoyokprotect*|*equ8*|*fairfight*|*punkbuster*|*anticheat*.exe|*anticheat*.dll|*anticheat*.sys|*anticheat*.so)
+                *easyanticheat*|*battleye*|*beservice*|*randgrid*|*ricochet*.sys|*ace-base*|*anticheatexpert*|*nprotect*|*gameguard*|*xigncode*|*wellbia*|*mhyprot*|*hoyokprotect*|*equ8*|*fairfight*|*punkbuster*|*anticheat*.exe|*anticheat*.dll|*anticheat*.sys|*anticheat*.so|beclient*.dll|beclient*.so|start_protected_game*|eac_launcher*)
                     [[ -n "$AC_MATCH" ]] || AC_MATCH="$asset" ;;
                 *eadesktop*|*originthinsetup*|*ubisoftconnect*|*uplay*|*battle.net*|*rockstar-games-launcher*)
                     [[ -n "$CEF_MATCH" ]] || CEF_MATCH="$asset" ;;
             esac
+            case "$lower_asset" in
+                */easyanticheat/settings.json|*/easyanticheat_eos/settings.json|*/easyanticheat/certificates/*|*/battleye/*.dll|*/battleye/*.exe)
+                    [[ -n "$AC_MATCH" ]] || AC_MATCH="$asset"
+                    ;;
+            esac
+            if [[ "$lower" == "installscript.vdf" && -z "$AC_MATCH" && -r "$asset" ]]; then
+                if grep -qiE 'EasyAntiCheat|BattlEye|BEService' "$asset" </dev/null 2>/dev/null; then
+                    AC_MATCH="$asset"
+                fi
+            fi
             if [[ "$lower" == *.exe && -z "$EXE_MATCH" ]]; then
                 EXE_MATCH="$asset"
             fi
@@ -864,6 +874,8 @@ PY
                     -o -iname '*.vrmanifest' -o -iname '*steamvr*manifest*' -o -iname 'optiscaler.ini' \
                     -o -iname 'electron' -o -iname 'app.asar' \
                     -o -iname '*.ucas' -o -iname '*.utoc' -o -iname '*.pak' \
+                    -o -iname 'start_protected_game*' -o -iname 'beclient*.dll' -o -iname 'beclient*.so' -o -iname 'eac_launcher*' \
+                    -o -iname 'settings.json' -o -iname 'installscript.vdf' -o -ipath '*/easyanticheat/certificates/*' \
                     -o -iname '*easyanticheat*' -o -iname '*battleye*' -o -iname '*beservice*' -o -iname '*randgrid*' \
                     -o -iname '*ace-base*' -o -iname '*anticheatexpert*' -o -iname '*nprotect*' -o -iname '*gameguard*' \
                     -o -iname '*xigncode*' -o -iname '*wellbia*' -o -iname '*mhyprot*' -o -iname '*hoyokprotect*' \
@@ -889,7 +901,7 @@ PY
 
     # Detect Steam runtimes/tools and pure 2D/text/Electron/browser apps (AUTO_IS_TOOL_OR_2D)
     case "$APPID" in
-        480|4690330|228980|975370|1070560|1391110|1628350|1826330|858210|961940|1054830|1113280|1245040|1420170|1493710|1580130|1887720|2180100|2348590|2805730)
+        480|4690330|228980|975370|1070560|1391110|1628350|1826330|858210|961940|1054830|1113280|1245040|1420170|1493710|1580130|1887720|2180100|2348590|2805730|4183110|4628710)
             AUTO_IS_TOOL_OR_2D=1
             ;;
     esac
@@ -921,6 +933,26 @@ PY
         if [[ -n "$AC_MATCH" ]]; then
             IS_ANTICHEAT=1
             AUTO_REASON="Anti-cheat runtime detected: $(basename "$AC_MATCH")"
+        fi
+    fi
+
+    # Steam compatibility tools and runtimes (Proton, Steam Linux Runtime) are not VR games or anti-cheat titles
+    if [[ "$AUTO_IS_TOOL_OR_2D" -eq 1 && "$APPID" != "250820" ]]; then
+        _is_steam_compat_tool=0
+        case "$APPID" in
+            1070560|1161040|1391110|1493710|1628350|1826330|2180100|2805730|4183110|4628710|4690330)
+                _is_steam_compat_tool=1
+                ;;
+        esac
+        case "${GAME_NAME,,}" in
+            proton*|*"steam linux runtime"*|*"legacy steam runtime"*)
+                _is_steam_compat_tool=1
+                ;;
+        esac
+        if [[ "$_is_steam_compat_tool" -eq 1 ]]; then
+            AUTO_IS_VR=0
+            IS_ANTICHEAT=0
+            AUTO_REASON="Steam compatibility tool / runtime ($GAME_NAME)"
         fi
     fi
 

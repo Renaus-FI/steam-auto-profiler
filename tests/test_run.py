@@ -4036,6 +4036,206 @@ class RunTests(unittest.TestCase):
             finally:
                 state_home.chmod(0o755)
 
+    def test_sea_of_thieves_1172620_valve_proton_guardrails_and_doctor(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            steam_dir = home / ".local" / "share" / "Steam"
+            steamapps = steam_dir / "steamapps"
+            game_dir = steamapps / "common" / "Sea of Thieves"
+            (game_dir / "EasyAntiCheat").mkdir(parents=True)
+            (game_dir / "Athena" / "Binaries" / "Win64").mkdir(parents=True)
+            (game_dir / "SeaOfThieves.exe").touch()
+            (game_dir / "Athena" / "Binaries" / "Win64" / "SoTGame.exe").touch()
+            (game_dir / "EasyAntiCheat" / "Settings.json").write_text("{}", encoding="utf-8")
+            (steamapps / "appmanifest_1172620.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"1172620"\n\t"name"\t\t"Sea of Thieves"\n\t"installdir"\t\t"Sea of Thieves"\n}\n',
+                encoding="utf-8",
+            )
+            compat_dir = steam_dir / "compatibilitytools.d" / "Proton-CachyOS Latest"
+            compat_dir.mkdir(parents=True)
+            (compat_dir / "compatibilitytool.vdf").write_text(
+                '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "Proton-CachyOS Latest"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+                encoding="utf-8",
+            )
+            (compat_dir / "version").write_text("1792530497 cachyos-11.0-20261015-slr\n", encoding="utf-8")
+
+            cfg_vdf = steam_dir / "config" / "config.vdf"
+            cfg_vdf.parent.mkdir(parents=True)
+            cfg_vdf.write_text(
+                '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+                '\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"Proton-CachyOS Latest"\n\t\t\t\t\t}\n'
+                '\t\t\t\t\t"594650"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t}\n'
+                '\t\t\t\t}\n'
+                '\t\t\t}\n\t\t}\n\t}\n}\n',
+                encoding="utf-8",
+            )
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            env = os.environ.copy()
+            for key in (
+                "XWAYLAND", "USE_XWAYLAND", "BLEEDING_EDGE", "USE_BLEEDING_EDGE",
+                "SAP_PROTON_FLAVOR", "PROTON_ENABLE_WAYLAND", "VKD3D_CONFIG",
+                "PROTON_ADD_CONFIG", "STEAM_COMPAT_CONFIG", "PROTON_FSR4_UPGRADE",
+                "PROTON_NATIVE_AGS", "PROTON_DISCORD_BRIDGE",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_STEAM_CONFIG_VDF": str(cfg_vdf),
+                "SAP_STEAM_LIBRARIES": str(steam_dir),
+                "SAP_COMPAT_TOOLS_DIRS": str(steam_dir / "compatibilitytools.d"),
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "SAP_DISCORD_IPC": "0",
+                "SAP_DISCORD_PROC_CHECK": "0",
+            })
+
+            # 1) --doctor warns when 1172620 inherits pre-20261120 Proton-CachyOS Latest
+            doc_old = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(doc_old.returncode, 0, doc_old.stderr)
+            self.assertIn("[WARN] Sea of Thieves (AppID 1172620) uses 'Proton-CachyOS Latest'", doc_old.stdout)
+            self.assertIn("vkd3d-proton#3501", doc_old.stdout)
+
+            # 2) --doctor passes [OK] when Proton-CachyOS Latest is updated >= 20261120
+            (compat_dir / "version").write_text("1796000000 cachyos-11.0-20261203-slr\n", encoding="utf-8")
+            doc_new_cachy = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(doc_new_cachy.returncode, 0, doc_new_cachy.stderr)
+            self.assertIn("[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: Proton-CachyOS Latest", doc_new_cachy.stdout)
+
+            # 3) Explicit proton_experimental mapping -> [OK] in --doctor and clean valve-proton --dry-run
+            cfg_vdf.write_text(
+                '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+                '\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"Proton-CachyOS Latest"\n\t\t\t\t\t}\n'
+                '\t\t\t\t\t"594650"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t}\n'
+                '\t\t\t\t\t"1172620"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t}\n'
+                '\t\t\t\t}\n'
+                '\t\t\t}\n\t\t}\n\t}\n}\n',
+                encoding="utf-8",
+            )
+            doc_exp = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(doc_exp.returncode, 0, doc_exp.stderr)
+            self.assertIn("[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: proton_experimental", doc_exp.stdout)
+
+            dry_env = {
+                **env,
+                "PROTON_ENABLE_WAYLAND": "1",
+                "VKD3D_CONFIG": "descriptor_heap,dxr12",
+                "PROTON_ADD_CONFIG": "vkd3dlowlatency,wow64",
+                "XR_RUNTIME_JSON": "/tmp/fake_openxr.json",
+            }
+            probe_script = home / "probe_sot.py"
+            probe_out = home / "probe_sot.json"
+            probe_script.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, pathlib\n"
+                f"pathlib.Path({str(probe_out)!r}).write_text(json.dumps(dict(os.environ)), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            probe_script.chmod(0o755)
+            res_dry = subprocess.run(
+                [str(RUN), "--dry-run", "1172620"],
+                env=dry_env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+            self.assertIn("Proton flavor: valve-proton\n", res_dry.stdout)
+            self.assertIn("Anti-cheat: 1\n", res_dry.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_dry.stdout)
+            self.assertIn("SDL_VIDEODRIVER=x11\n", res_dry.stdout)
+            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
+            self.assertNotIn("descriptor_heap", res_dry.stdout)
+            for dropped in (
+                "PROTON_ADD_CONFIG=",
+                "STEAM_COMPAT_CONFIG=",
+                "PROTON_FSR4_UPGRADE=",
+                "PROTON_NATIVE_AGS=",
+                "PROTON_DISCORD_BRIDGE=",
+            ):
+                self.assertNotIn(dropped, res_dry.stdout)
+
+            res_live = subprocess.run(
+                [str(RUN), str(probe_script)],
+                env={**dry_env, "SteamAppId": "1172620"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_live.returncode, 0, res_live.stderr)
+            dumped = json.loads(probe_out.read_text(encoding="utf-8"))
+            self.assertNotIn("XR_RUNTIME_JSON", dumped)
+            self.assertEqual(dumped.get("VR_PATHREG_OVERRIDE"), "")
+
+    def test_sigint_130_ignored_and_proton_home_log_vkd3d_crash_detected(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            state_dir = home / ".local" / "state" / "steam-auto-profiler"
+            env = os.environ.copy()
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "NO_GUI": "1",
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "SAP_SKIP_JOURNAL_CHECK": "1",
+                "SAP_SKIP_COREDUMP_CHECK": "1",
+                "SAP_SKIP_COMPATDATA_CRASH_CHECK": "1",
+                "SAP_CRASH_THRESHOLD_SEC": "60",
+                "SAP_FORCE_LAUNCH_DURATION": "4",
+                "GAME_PERFORMANCE": "0",
+            })
+
+            # 1) Exit 130 (SIGINT) with no crash signature must NOT trigger recovery
+            sigint_cmd = home / "sigint.sh"
+            sigint_cmd.write_text("#!/bin/sh\nexit 130\n", encoding="utf-8")
+            sigint_cmd.chmod(0o755)
+            res_130 = subprocess.run(
+                [str(RUN), str(sigint_cmd)],
+                env={**env, "SteamAppId": "998810"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_130.returncode, 130)
+            self.assertFalse((state_dir / "recovery-998810.state").exists())
+
+            # 2) $HOME/steam-<appid>.log with vkd3d-proton#3501 signature triggers log_signature recovery even on exit 0
+            vkd3d_cmd = home / "vkd3d_crash.sh"
+            vkd3d_cmd.write_text(
+                "#!/bin/sh\n"
+                'printf "15663.082:0184:0214:err:vulkan:vkCreateGraphicsPipelines Exception 0xc0000005 in Unix call.\\n" > "$HOME/steam-998811.log"\n'
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            vkd3d_cmd.chmod(0o755)
+            res_vkd3d = subprocess.run(
+                [str(RUN), str(vkd3d_cmd)],
+                env={**env, "SteamAppId": "998811"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_vkd3d.returncode, 0)
+            rec_file = state_dir / "recovery-998811.state"
+            self.assertTrue(rec_file.is_file(), "Expected recovery state from steam-<appid>.log crash signature")
+            self.assertIn("LAST_CRASH_REASON=log_signature", rec_file.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

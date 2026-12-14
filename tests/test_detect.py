@@ -1085,6 +1085,35 @@ class DetectTests(unittest.TestCase):
         (latest_dir / "version").write_text("1792545198 cachyos-11.0-20261015-native\n", encoding="utf-8")
         self.assertEqual(run_detect()["proton_flavor"], "proton-cachyos")
 
+    def test_generic_anticheat_directory_and_script_heuristics(self):
+        # 1) EasyAntiCheat/Settings.json (filename itself has no *easyanticheat*)
+        self.create_game("991001", "Generic EAC Settings", files=("EasyAntiCheat/Settings.json", "Game.exe"))
+        self.assertEqual(self.classify("991001")["class"], "competitive-anticheat")
+
+        # 2) start_protected_game.exe in UE subdirectory
+        self.create_game("991002", "Generic Protected Launcher", files=("Athena/Binaries/Win64/start_protected_game.exe",))
+        self.assertEqual(self.classify("991002")["class"], "competitive-anticheat")
+
+        # 3) BattlEye/BEClient_x64.dll
+        self.create_game("991003", "Generic BattlEye DLL", files=("BattlEye/BEClient_x64.dll", "Game.exe"))
+        self.assertEqual(self.classify("991003")["class"], "competitive-anticheat")
+
+        # 4) installScript.vdf referencing EasyAntiCheat
+        g4 = self.create_game("991004", "Generic InstallScript EAC", files=("installScript.vdf", "Game.exe"))
+        (g4 / "installScript.vdf").write_text(
+            '"InstallScript"\n{\n\t"Run Process"\n\t{\n\t\t"EasyAntiCheat"\n\t\t{\n\t\t\t"process 1"\t\t"setup.exe"\n\t\t}\n\t}\n}\n',
+            encoding="utf-8",
+        )
+        self.assertEqual(self.classify("991004")["class"], "competitive-anticheat")
+
+        # 5) Steam Linux Runtime / Proton compatibility tools are never misclassified as VR or anti-cheat
+        self.create_game("4183110", "Steam Linux Runtime 4.0", files=("vrclient.dll",))
+        rep_slr = self.classify("4183110")
+        self.assertTrue(rep_slr["is_tool_or_2d"])
+        self.assertFalse(rep_slr["is_vr"])
+        self.assertNotEqual(rep_slr["class"], "vr")
+        self.assertNotEqual(rep_slr["class"], "competitive-anticheat")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2348,8 +2348,8 @@ class ProfilerBackend:
         self._atomic_write_text(path, "\n".join(lines) + "\n", mode=0o644)
         return path, warnings
 
-    def check_hunt_compat_tool(self, config_vdf: Path | str | None = None) -> dict[str, Any]:
-        """Inspect Steam config/config.vdf CompatToolMapping for Hunt: Showdown 1896 (AppID 594650)."""
+    def _read_compat_tool_mapping(self, config_vdf: Path | str | None = None) -> tuple[bool, dict[str, str]]:
+        """Read CompatToolMapping app->tool dictionary from Steam config/config.vdf."""
         target_vdf: Path | None = None
         if config_vdf is not None:
             cand = Path(config_vdf)
@@ -2371,12 +2371,12 @@ class ProfilerBackend:
                     break
 
         if target_vdf is None:
-            return {"found": False, "tool": "", "warning": None}
+            return False, {}
 
         try:
             text = target_vdf.read_text(encoding="utf-8", errors="ignore")
         except OSError:
-            return {"found": False, "tool": "", "warning": None}
+            return False, {}
 
         tokens: list[tuple[str, str]] = []
         i = 0
@@ -2414,16 +2414,14 @@ class ProfilerBackend:
 
         stack: list[str] = []
         pending: str | None = None
-        tool = ""
+        mapping: dict[str, str] = {}
         for kind, val in tokens:
             if kind == "S":
                 if pending is None:
                     pending = val
                 else:
-                    if len(stack) >= 2 and stack[-2] == "compattoolmapping" and stack[-1] == "594650":
-                        if pending.lower() == "name":
-                            tool = val.strip()
-                            break
+                    if len(stack) >= 2 and stack[-2] == "compattoolmapping" and pending.lower() == "name":
+                        mapping[stack[-1]] = val.strip()
                     pending = None
             elif kind == "B" and val == "{":
                 stack.append((pending or "").lower())
@@ -2433,6 +2431,60 @@ class ProfilerBackend:
                     stack.pop()
                 pending = None
 
+        return True, mapping
+
+    def _resolve_compat_tool_version(self, tool_name: str) -> str:
+        """Return the version string for a compatibility tool directory, if found."""
+        if not tool_name:
+            return ""
+        env_dirs = os.environ.get("SAP_COMPAT_TOOLS_DIRS")
+        if env_dirs:
+            roots = [Path(p) for p in env_dirs.split(":") if p]
+        else:
+            roots = [
+                self.home / ".local/share/Steam/compatibilitytools.d",
+                self.home / ".steam/root/compatibilitytools.d",
+                self.home / ".steam/steam/compatibilitytools.d",
+                self.home / ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d",
+                Path("/usr/local/share/steam/compatibilitytools.d"),
+                Path("/usr/share/steam/compatibilitytools.d"),
+            ]
+        for root in roots:
+            if not root.is_dir():
+                continue
+            try:
+                entries = sorted(root.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                matched = entry.name == tool_name
+                if not matched:
+                    vdf_path = entry / "compatibilitytool.vdf"
+                    if vdf_path.is_file():
+                        try:
+                            if f'"{tool_name}"' in vdf_path.read_text(encoding="utf-8", errors="ignore"):
+                                matched = True
+                        except OSError:
+                            pass
+                if matched:
+                    ver_file = entry / "version"
+                    if ver_file.is_file():
+                        try:
+                            return ver_file.read_text(encoding="utf-8", errors="ignore").strip()
+                        except OSError:
+                            return ""
+                    return ""
+        return ""
+
+    def check_hunt_compat_tool(self, config_vdf: Path | str | None = None) -> dict[str, Any]:
+        """Inspect Steam config/config.vdf CompatToolMapping for Hunt: Showdown 1896 (AppID 594650)."""
+        found, mapping = self._read_compat_tool_mapping(config_vdf)
+        if not found:
+            return {"found": False, "tool": "", "warning": None}
+
+        tool = mapping.get("594650", "")
         low_tool = tool.lower()
         warning: str | None = None
         if not tool:
@@ -2448,6 +2500,43 @@ class ProfilerBackend:
                 "Properties -> Compatibility to Valve's 'Proton 11.0-2' or 'Proton Hotfix'."
             )
         return {"found": True, "tool": tool, "warning": warning}
+
+    def check_sot_compat_tool(self, config_vdf: Path | str | None = None) -> dict[str, Any]:
+        """Inspect Steam config/config.vdf CompatToolMapping for Sea of Thieves (AppID 1172620)."""
+        found, mapping = self._read_compat_tool_mapping(config_vdf)
+        if not found:
+            return {"found": False, "tool": "", "version": "", "warning": None}
+
+        effective_tool = mapping.get("1172620") or mapping.get("0") or ""
+        version_str = ""
+        warning: str | None = None
+        if not effective_tool:
+            warning = (
+                "[WARN] Sea of Thieves (AppID 1172620) CompatToolMapping is unset in config.vdf; "
+                "set Properties -> Compatibility to 'Proton - Experimental' or 'Proton Hotfix' "
+                "(or Proton-CachyOS >= 20261203)."
+            )
+        elif "cachyos" in effective_tool.lower():
+            version_str = self._resolve_compat_tool_version(effective_tool)
+            m = re.search(r"(20\d{6})", version_str)
+            build_date = int(m.group(1)) if m else 0
+            if build_date < 20261120:
+                ver_desc = version_str or "unknown build"
+                warning = (
+                    f"[WARN] Sea of Thieves (AppID 1172620) uses '{effective_tool}' ({ver_desc}; "
+                    "pre-2026-11-20 vkd3d-proton#3501 DX12 crash); set Properties -> Compatibility "
+                    "to 'Proton - Experimental', 'Proton Hotfix', or update Proton-CachyOS to >= 20261203."
+                )
+        return {"found": True, "tool": effective_tool, "version": version_str, "warning": warning}
+
+    def check_title_compat_warning(self, appid: str, config_vdf: Path | str | None = None) -> str | None:
+        """Return compatibility-tool warning for titles with known Proton/vkd3d issues."""
+        aid = str(appid).strip()
+        if aid == "594650":
+            return self.check_hunt_compat_tool(config_vdf).get("warning")
+        if aid == "1172620":
+            return self.check_sot_compat_tool(config_vdf).get("warning")
+        return None
 
     def reset_profile(self, appid: str) -> str:
         path = self.profile_dir / f"{appid}.env"
@@ -3401,10 +3490,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             current_game.get("class", "standard"),
             appid=current_game.get("appid", ""),
         )
-        if current_game.get("appid") == "594650":
-            hunt_warn = backend.check_hunt_compat_tool().get("warning")
-            if hunt_warn:
-                warns = [hunt_warn, *warns]
+        compat_warn = backend.check_title_compat_warning(current_game.get("appid", ""))
+        if compat_warn:
+            warns = [compat_warn, *warns]
         apply_editor_profile(norm, warns)
 
     for key, cb in checkboxes.items():
@@ -3507,10 +3595,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             current_game.get("class", "standard"),
             appid=current_game["appid"],
         )
-        if current_game["appid"] == "594650":
-            hunt_warn = backend.check_hunt_compat_tool().get("warning")
-            if hunt_warn:
-                warns = [hunt_warn, *warns]
+        compat_warn = backend.check_title_compat_warning(current_game["appid"])
+        if compat_warn:
+            warns = [compat_warn, *warns]
         apply_editor_profile(norm, warns)
         details = current_game.get("rationale", "")
         if current_game.get("launch_options"):
@@ -3551,10 +3638,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             current_game.get("class", "standard"),
             appid=current_game["appid"],
         )
-        if current_game["appid"] == "594650":
-            hunt_warn = backend.check_hunt_compat_tool().get("warning")
-            if hunt_warn:
-                warns = [hunt_warn, *warns]
+        compat_warn = backend.check_title_compat_warning(current_game["appid"])
+        if compat_warn:
+            warns = [compat_warn, *warns]
         apply_editor_profile(norm, warns)
         out = backend.dry_run(current_game["appid"], is_vr=bool(current_game.get("is_vr")))
         dry_run_box.setPlainText(out)
@@ -4155,10 +4241,9 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                             max_x - split_x - 1,
                         )
                     tui_lines = list(output_lines)
-                    if cur["appid"] == "594650":
-                        hunt_warn = backend.check_hunt_compat_tool().get("warning")
-                        if hunt_warn:
-                            tui_lines = [hunt_warn, *tui_lines]
+                    compat_warn = backend.check_title_compat_warning(cur["appid"])
+                    if compat_warn:
+                        tui_lines = [compat_warn, *tui_lines]
                     for j, oline in enumerate(tui_lines[: max(0, max_y - base_y - 3)]):
                         stdscr.addnstr(base_y + 1 + j, split_x, oline, max_x - split_x - 1)
 

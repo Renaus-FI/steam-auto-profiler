@@ -618,8 +618,8 @@ run_doctor() {
         done
     fi
     if [[ -n "$steam_cfg_vdf" ]] && command -v python3 >/dev/null 2>&1; then
-        local hunt_tool=""
-        hunt_tool="$(run_host_cmd python3 - "$steam_cfg_vdf" <<'PY' 2>/dev/null || true
+        local compat_dump="" hunt_tool="" sot_tool="" default_tool=""
+        compat_dump="$(run_host_cmd python3 - "$steam_cfg_vdf" <<'PY' 2>/dev/null || true
 import sys
 from pathlib import Path
 
@@ -660,16 +660,21 @@ while i < n:
 
 stack = []
 pending = None
-tool = ""
+hunt_tool = ""
+sot_tool = ""
+default_tool = ""
 for kind, val in tokens:
     if kind == "S":
         if pending is None:
             pending = val
         else:
-            if len(stack) >= 2 and stack[-2] == "compattoolmapping" and stack[-1] == "594650":
-                if pending.lower() == "name":
-                    tool = val.strip()
-                    break
+            if len(stack) >= 2 and stack[-2] == "compattoolmapping" and pending.lower() == "name":
+                if stack[-1] == "594650":
+                    hunt_tool = val.strip()
+                elif stack[-1] == "1172620":
+                    sot_tool = val.strip()
+                elif stack[-1] == "0":
+                    default_tool = val.strip()
             pending = None
     elif kind == "B" and val == "{":
         stack.append((pending or "").lower())
@@ -678,9 +683,16 @@ for kind, val in tokens:
         if stack:
             stack.pop()
         pending = None
-print(tool)
+print(hunt_tool)
+print(sot_tool)
+print(default_tool)
 PY
         )"
+        {
+            IFS= read -r hunt_tool || true
+            IFS= read -r sot_tool || true
+            IFS= read -r default_tool || true
+        } <<<"$compat_dump"
         local hunt_tool_lower="${hunt_tool,,}"
         if [[ -z "$hunt_tool" ]]; then
             echo "[WARN] Hunt: Showdown 1896 (AppID 594650) CompatToolMapping is unset in config.vdf (proton-cachyos triggers late-2026 EAC launch/kick bug); set Hunt: Showdown 1896 -> Properties -> Compatibility to Valve's 'Proton 11.0-2' or 'Proton Hotfix'"
@@ -688,6 +700,82 @@ PY
             echo "[WARN] Hunt: Showdown 1896 (AppID 594650) is mapped to '$hunt_tool' in config.vdf (triggers late-2026 EAC launch/kick bug); set Hunt: Showdown 1896 -> Properties -> Compatibility to Valve's 'Proton 11.0-2' or 'Proton Hotfix'"
         else
             echo "[OK] Hunt: Showdown 1896 (AppID 594650) CompatToolMapping: $hunt_tool"
+        fi
+
+        local sot_installed=0
+        local -a _doc_libs=()
+        if [[ -n "${SAP_STEAM_LIBRARIES:-}" ]]; then
+            IFS=':' read -r -a _doc_libs <<<"$SAP_STEAM_LIBRARIES"
+        else
+            local _cfg_root=""
+            _cfg_root="$(dirname "$(dirname "$steam_cfg_vdf")")"
+            _doc_libs=(
+                "$_cfg_root"
+                "${HOME}/.local/share/Steam"
+                "${HOME}/.steam/steam"
+                "${HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam"
+            )
+            local _doc_root="" _doc_vdf="" _doc_extra=""
+            for _doc_root in "${_doc_libs[@]}"; do
+                for _doc_vdf in "$_doc_root/steamapps/libraryfolders.vdf" "$_doc_root/config/libraryfolders.vdf"; do
+                    [[ -r "$_doc_vdf" ]] || continue
+                    while IFS= read -r _doc_extra; do
+                        [[ -n "$_doc_extra" && -d "$_doc_extra/steamapps" ]] && _doc_libs+=("$_doc_extra")
+                    done < <(grep -oE '"path"[[:space:]]+"[^"]+"' "$_doc_vdf" 2>/dev/null | sed -E 's/"path"[[:space:]]+"([^"]+)"/\1/' || true)
+                done
+            done
+        fi
+        local _doc_lib=""
+        for _doc_lib in "${_doc_libs[@]}"; do
+            if [[ -f "$_doc_lib/steamapps/appmanifest_1172620.acf" ]]; then
+                sot_installed=1
+                break
+            fi
+        done
+        if [[ -n "$sot_tool" || "$sot_installed" -eq 1 ]]; then
+            local sot_effective="${sot_tool:-$default_tool}"
+            local sot_effective_low="${sot_effective,,}"
+            if [[ -z "$sot_effective" ]]; then
+                echo "[WARN] Sea of Thieves (AppID 1172620) CompatToolMapping is unset in config.vdf; set Properties -> Compatibility to 'Proton - Experimental' or 'Proton Hotfix' (or Proton-CachyOS >= 20261203)"
+            elif [[ "$sot_effective_low" == *cachyos* ]]; then
+                local -a _compat_roots=()
+                if [[ -n "${SAP_COMPAT_TOOLS_DIRS:-}" ]]; then
+                    IFS=':' read -r -a _compat_roots <<<"$SAP_COMPAT_TOOLS_DIRS"
+                else
+                    _compat_roots=(
+                        "$HOME/.local/share/Steam/compatibilitytools.d"
+                        "$HOME/.steam/root/compatibilitytools.d"
+                        "$HOME/.steam/steam/compatibilitytools.d"
+                        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
+                        "/usr/local/share/steam/compatibilitytools.d"
+                        "/usr/share/steam/compatibilitytools.d"
+                    )
+                fi
+                local _cdir="" _centry="" _cbase="" sot_ver="" sot_date=""
+                for _cdir in "${_compat_roots[@]}"; do
+                    [[ -n "$_cdir" && -d "$_cdir" ]] || continue
+                    for _centry in "$_cdir"/*; do
+                        [[ -d "$_centry" ]] || continue
+                        _cbase="$(basename -- "$_centry")"
+                        if [[ "$_cbase" == "$sot_effective" ]] || { [[ -r "$_centry/compatibilitytool.vdf" ]] && grep -qF "\"$sot_effective\"" "$_centry/compatibilitytool.vdf" 2>/dev/null; }; then
+                            if [[ -r "$_centry/version" ]]; then
+                                IFS= read -r sot_ver < "$_centry/version" || true
+                            fi
+                            if [[ "$sot_ver" =~ (20[0-9]{6}) ]]; then
+                                sot_date="${BASH_REMATCH[1]}"
+                            fi
+                            break 2
+                        fi
+                    done
+                done
+                if [[ -z "$sot_date" ]] || (( 10#$sot_date < 20261120 )); then
+                    echo "[WARN] Sea of Thieves (AppID 1172620) uses '${sot_effective}' (${sot_ver:-unknown build}; pre-2026-11-20 vkd3d-proton#3501 DX12 crash); set Properties -> Compatibility to 'Proton - Experimental', 'Proton Hotfix', or update Proton-CachyOS to >= 20261203"
+                else
+                    echo "[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: ${sot_effective} (${sot_ver})"
+                fi
+            else
+                echo "[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: ${sot_effective}"
+            fi
         fi
     fi
 
@@ -1356,8 +1444,8 @@ detect_discrete_gpu() {
     for card_dir in "$DRM_SYSFS_DIR"/card*/device; do
         [[ -d "$card_dir" ]] || continue
         [[ -r "$card_dir/vendor" && -r "$card_dir/device" ]] || continue
-        vendor="$(cat "$card_dir/vendor" 2>/dev/null)"
-        device="$(cat "$card_dir/device" 2>/dev/null)"
+        vendor="$(cat "$card_dir/vendor" 2>/dev/null)" || continue
+        device="$(cat "$card_dir/device" 2>/dev/null)" || continue
         [[ "$vendor" == "0x1002" || "$vendor" == "0x10de" ]] || continue
         vram=0
         if [[ -r "$card_dir/mem_info_vram_total" ]]; then
@@ -2261,9 +2349,14 @@ fi
 # working for Xbox Live login, and disables experimental overlays for EasyAntiCheat.
 if [[ "$APPID" == "1172620" ]]; then
     AUTO_CLASS="competitive-anticheat"
+    ANTICHEAT_DETECTED=1
     USE_XWAYLAND=1
     USE_SAFEDX12=1
     USE_CEF_FIX=1
+    USE_MLFG=0
+    USE_SHARPEN=0
+    USE_NET_OPT=1
+    AUTO_HDR_SWITCH=0
     USE_BLEEDING_EDGE=0
     USE_TRANSFER_QUEUE=0
     USE_REFLEX_LAYER=0
@@ -2276,7 +2369,7 @@ if [[ "$APPID" == "1172620" ]]; then
     export LOW_LATENCY_LAYER_REFLEX=0
     unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
     export DISABLE_AFMF=1
-    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL PROTON_USE_WOW64 PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
+    unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL RADV_EXPERIMENTAL radv_enable_transfer_queue PROTON_USE_WOW64 PROTON_ENABLE_MEDIACONV PROTON_MEDIA_FORCE_GST WAYLANDDRV_RAWINPUT
     add_guard_note "AppID 1172620 per-title guard: bleeding-edge overrides disabled"
 fi
 
@@ -3474,6 +3567,21 @@ detect_crash_signals() {
         has_log_sig=1
     fi
 
+    # 3b. Check Proton home log ($HOME/steam-<appid>.log) if written during this launch window
+    if [[ "$has_log_sig" -eq 0 && "$appid" =~ ^[0-9]+$ && "${SAP_SKIP_PROTON_HOME_LOG_CHECK:-0}" != "1" ]]; then
+        local proton_home_log="${HOME}/steam-${appid}.log"
+        if [[ -r "$proton_home_log" ]]; then
+            local plog_mtime=""
+            plog_mtime="$(stat -c %Y "$proton_home_log" 2>/dev/null || echo 0)"
+            if [[ "$plog_mtime" =~ ^[0-9]+$ ]] && (( plog_mtime >= start_epoch )); then
+                if grep -qiE 'vkCreateGraphicsPipelines.*Exception 0xc0000005|Invalid SPIR-V|VK_ERROR_DEVICE_LOST|DXGI_ERROR_DEVICE_(REMOVED|HUNG|RESET)|EXCEPTION_ACCESS_VIOLATION' < <(tail -n 2000 "$proton_home_log" 2>/dev/null); then
+                    signals+=("log_signature")
+                    has_log_sig=1
+                fi
+            fi
+        fi
+    fi
+
     # 4. In-prefix CrashReport.xml / HangReport.xml written during this run (e.g., Forza Horizon 6 FHC20 / 0x102)
     if [[ "$has_log_sig" -eq 0 && "$appid" =~ ^[0-9]+$ && "${SAP_SKIP_COMPATDATA_CRASH_CHECK:-0}" != "1" ]]; then
         local prev_nullglob=0
@@ -3815,12 +3923,12 @@ cleanup_launch_hooks() {
         STEAM_INPUT_FORCE_ACTIVE=0
         # Explicitly restore Steam Desktop layout (413080) so the right trackpad returns to
         # mouse mode immediately on Wayland, then release the URL force lock (0).
-        send_steam_force_input_appid 413080
+        send_steam_force_input_appid 413080 || true
         local _reset_delay="${SAP_FORCE_INPUT_RESET_DELAY:-0.2}"
         if [[ "$_reset_delay" != "0" ]]; then
             sleep "$_reset_delay" 2>/dev/null || true
         fi
-        send_steam_force_input_appid 0
+        send_steam_force_input_appid 0 || true
     fi
     if [[ "$NET_BOOST_ACTIVE" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
         sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
@@ -3962,7 +4070,7 @@ if out_file.is_file():
 existing.append(record)
 out_file.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
 PY
-    rm -rf "$BENCH_CSV_DIR"
+    rm -rf "$BENCH_CSV_DIR" 2>/dev/null || true
 }
 
 LAUNCH_HAD_STAGE1_EXPERIMENTAL=0
@@ -3973,14 +4081,14 @@ fi
 
 if [[ "$DRY_RUN" -eq 0 && "$CONFIGURE_ONLY" -eq 0 && "${NATIVE_RUNTIME:-0}" -ne 1 && "$APPID" =~ ^[0-9]+$ ]]; then
     if [[ "${IS_VR_LAUNCH:-0}" -eq 0 ]]; then
-        cleanup_stale_prefix_openvr "$APPID"
+        cleanup_stale_prefix_openvr "$APPID" || true
     fi
     if [[ "$USE_OPTISCALER" -eq 0 ]]; then
-        cleanup_stale_prefix_optiscaler "$APPID"
+        cleanup_stale_prefix_optiscaler "$APPID" || true
     elif [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
-        configure_rockstar_optiscaler_ini "$APPID"
+        configure_rockstar_optiscaler_ini "$APPID" || true
     fi
-    repair_prefix_vcruntime140 "$APPID"
+    repair_prefix_vcruntime140 "$APPID" || true
 fi
 
 LAUNCH_START_SEC="$SECONDS"
@@ -4014,8 +4122,8 @@ CRASH_REASON=""
 if [[ -n "$CRASH_SIG" ]]; then
     CRASH_DETECTED=1
     CRASH_REASON="$CRASH_SIG"
-elif [[ "$launch_exit" -eq 143 ]]; then
-    # Exit 143 (SIGTERM) without kernel/coredump/log crash signatures is a graceful stop or launcher handoff
+elif [[ "$launch_exit" -eq 143 || "$launch_exit" -eq 130 ]]; then
+    # Exit 143 (SIGTERM) or 130 (SIGINT) without kernel/coredump/log crash signatures is a graceful stop or launcher handoff
     CRASH_DETECTED=0
 elif [[ "$launch_exit" -ne 0 && "$LAUNCH_DURATION" -lt "$CRASH_THRESHOLD_SEC" ]]; then
     CRASH_DETECTED=1
@@ -4067,6 +4175,6 @@ elif [[ "$CRASH_DETECTED" -eq 1 && "${NATIVE_RUNTIME:-0}" -ne 1 ]]; then
     fi
 fi
 
-record_benchmark_results
-write_last_log "$launch_exit" "$@" "${EXTRA_ARGS[@]}"
+record_benchmark_results || true
+write_last_log "$launch_exit" "$@" "${EXTRA_ARGS[@]}" || true
 exit "$launch_exit"

@@ -295,6 +295,65 @@ class UiTests(unittest.TestCase):
             self.assertEqual(res_ok["tool"], "proton_11")
             self.assertIsNone(res_ok["warning"])
 
+    def test_sot_compat_tool_diagnostic_in_ui_backend(self):
+        ui = _load_ui_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            steam_dir = home / ".local" / "share" / "Steam"
+            cfg_vdf = steam_dir / "config" / "config.vdf"
+            cfg_vdf.parent.mkdir(parents=True)
+            compat_dir = steam_dir / "compatibilitytools.d" / "Proton-CachyOS Latest"
+            compat_dir.mkdir(parents=True)
+            (compat_dir / "compatibilitytool.vdf").write_text(
+                '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "Proton-CachyOS Latest"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+                encoding="utf-8",
+            )
+            (compat_dir / "version").write_text("1792530497 cachyos-11.0-20261015-slr\n", encoding="utf-8")
+
+            orig_compat_env = os.environ.get("SAP_COMPAT_TOOLS_DIRS")
+            os.environ["SAP_COMPAT_TOOLS_DIRS"] = str(steam_dir / "compatibilitytools.d")
+            try:
+                backend = ui.ProfilerBackend(home=home)
+
+                # 1) Inheriting pre-20261120 Proton-CachyOS Latest via "0" -> warning
+                cfg_vdf.write_text(
+                    '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                    '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n\t\t\t\t\t"0"\n\t\t\t\t\t{\n'
+                    '\t\t\t\t\t\t"name"\t\t"Proton-CachyOS Latest"\n\t\t\t\t\t}\n\t\t\t\t}\n'
+                    '\t\t\t}\n\t\t}\n\t}\n}\n',
+                    encoding="utf-8",
+                )
+                res_old = backend.check_sot_compat_tool()
+                self.assertTrue(res_old["found"])
+                self.assertEqual(res_old["tool"], "Proton-CachyOS Latest")
+                self.assertIsNotNone(res_old["warning"])
+                self.assertIn("vkd3d-proton#3501", res_old["warning"])
+
+                # 2) Updated Proton-CachyOS >= 20261120 -> no warning
+                (compat_dir / "version").write_text("1796000000 cachyos-11.0-20261203-slr\n", encoding="utf-8")
+                res_new = backend.check_sot_compat_tool()
+                self.assertEqual(res_new["tool"], "Proton-CachyOS Latest")
+                self.assertIsNone(res_new["warning"])
+
+                # 3) Explicit proton_experimental -> no warning
+                cfg_vdf.write_text(
+                    '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                    '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+                    '\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"Proton-CachyOS Latest"\n\t\t\t\t\t}\n'
+                    '\t\t\t\t\t"1172620"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton_experimental"\n\t\t\t\t\t}\n'
+                    '\t\t\t\t}\n'
+                    '\t\t\t}\n\t\t}\n\t}\n}\n',
+                    encoding="utf-8",
+                )
+                res_exp = backend.check_sot_compat_tool()
+                self.assertEqual(res_exp["tool"], "proton_experimental")
+                self.assertIsNone(res_exp["warning"])
+            finally:
+                if orig_compat_env is None:
+                    os.environ.pop("SAP_COMPAT_TOOLS_DIRS", None)
+                else:
+                    os.environ["SAP_COMPAT_TOOLS_DIRS"] = orig_compat_env
+
     def test_backend_profile_safe_mode_and_log_parsing(self):
         ui = _load_ui_module()
         with tempfile.TemporaryDirectory() as tmp:

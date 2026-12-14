@@ -1,0 +1,86 @@
+name: Game profile / anti-cheat guardrail
+description: Request or submit a per-game rule, anti-cheat guardrail, or VR detection fix.
+title: "[Profile]: "
+labels: ["game-profile"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share what works (or breaks) for a specific title so it can be added as a deterministic rule.
+        **Privacy:** redact usernames, home paths (use `~`), and Steam account IDs.
+  - type: dropdown
+    id: request-type
+    attributes:
+      label: Request type
+      options:
+        - New per-game rule
+        - Anti-cheat guardrail
+        - Change an existing rule
+        - VR title detection
+    validations:
+      required: true
+  - type: input
+    id: appid
+    attributes:
+      label: Steam AppID
+      placeholder: "e.g. 594650"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game name
+    validations:
+      required: true
+  - type: dropdown
+    id: anticheat
+    attributes:
+      label: Anti-cheat
+      options:
+        - None
+        - Easy Anti-Cheat
+        - BattlEye
+        - Other / unknown
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Tested runtime
+      options:
+        - Proton-CachyOS
+        - Proton-CachyOS (SLR)
+        - Valve Proton (stable)
+        - Proton Experimental
+        - Proton Hotfix
+        - GE-Proton
+        - Native Linux build
+        - Other
+  - type: textarea
+    id: settings
+    attributes:
+      label: Proposed settings
+      description: Per-game `.env` keys or environment overrides that fix the problem.
+      render: shell
+      placeholder: |
+        USE_SAFEDX12=1
+        USE_XWAYLAND=1
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence
+      description: ProtonDB links, crash logs, kernel `amdgpu` messages, or screenshots.
+  - type: textarea
+    id: inspect
+    attributes:
+      label: "`steam-auto-detect --inspect --json <APPID>` output"
+      render: json
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I tested the settings with `steam-auto-run --dry-run <APPID>`.
+          required: true
+        - label: I redacted personal paths and Steam account IDs.
+          required: true

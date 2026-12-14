@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: User Guide
+    url: https://github.com/Renaus-FI/steam-auto-profiler/blob/main/docs/USER_GUIDE.md
+    about: Installation, launch options, profile keys, and troubleshooting.
+  - name: Security policy
+    url: https://github.com/Renaus-FI/steam-auto-profiler/blob/main/SECURITY.md
+    about: Report vulnerabilities privately instead of opening a public issue.
+  - name: Questions & ideas
+    url: https://github.com/Renaus-FI/steam-auto-profiler/discussions
+    about: Ask questions or discuss ideas.

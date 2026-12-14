@@ -1,0 +1,124 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.5.0] - 2026-12-14
+
+### Added
+- Native Wayland Steam modernization with Mesa 27 / RDNA 4 defaults and Steam Controller 2026 BLE + udev support.
+- Bleeding-edge default tier, Steam Linux Runtime metadata detection, and a live resolved-environment preview in `steam-auto-ui`.
+- Isolated OptiScaler (`dbghelp.dll`) with FSR 4.1.1 for Red Dead Redemption 1 (`2668510`) and 2 (`1174180`).
+- GitHub issue forms (bug report, game profile), pull request template, release-note categories, `CONTRIBUTING.md`, and this changelog.
+- README hero header, launch-pipeline diagram, and `steam-auto-ui` screenshot.
+
+### Changed
+- Retired the debug-only `PROTON_ENABLE_MEDIACONV` export.
+- `WAYLANDDRV_SHORTCUT_INHIBIT=0` is now the default so desktop shortcuts such as `Alt+Tab` keep working on KDE Wayland.
+- Removed the Aurora overlay integration.
+- Updated the supported versions table in `SECURITY.md`.
+
+### Fixed
+- Forza Horizon 6 (`2483190`): enforce SafeDX12 and upstream vkd3d against gfx-ring hangs; harden crash detection and shader purge.
+- Added a Sea of Thieves (`1172620`) RADV SafeDX12, XWayland/CEF, and EAC guard.
+- Added Red Dead Redemption 1 / 2 SafeDX12, XWayland, and CEF guards with Visual C++ prefix self-healing.
+- `steam-net-boost`: prefer `/usr/local/bin/steam-net-boost` when matching the sudoers rule.
+- Enforce `LC_ALL=C.UTF-8` for `kscreen-doctor` and Qt6 tools.
+- Isolate OpenVR/xrizer for non-VR launches and harden Hunt: Showdown 1896 (`594650`) environment precedence.
+- Make doctor and Qt binding tests portable on headless CI runners.
+
+## [2.4.5] - 2026-12-01
+
+### Added
+- Aurora Wayland overlay support, official Steam XWayland bridge, and PipeWire routing.
+
+## [2.4.4] - 2026-11-30
+
+### Added
+- `vr-run` automatically enables the AMDGPU VR power profile.
+
+### Fixed
+- Auto-sync WiVRn Steam Linux Runtime libraries, self-heal `openvrpaths.vrpath`, and harden VR detection and sync.
+- Preserve the Aurora overlay and ignore graceful `SIGTERM` (`143`) exits during crash detection.
+
+## [2.4.3] - 2026-11-28
+
+### Added
+- Three-stage self-healing crash recovery.
+- Unreal Engine 4/5 and Deep Rock Galactic (`548430`) RDNA 4 guards; OptiScaler and AFMF are mutually excluded.
+
+## [2.4.2] - 2026-11-28
+
+### Fixed
+- Guard Forza Horizon 6 (`2483190`) against RDNA 4 compute-ring hangs.
+- Fix the Steam Controller 2026 right trackpad.
+
+## [2.4.1] - 2026-11-28
+
+### Fixed
+- Eliminate a `steam-auto-detect` hang on unsafe shortcut directories and parallelize the sync report.
+
+## [2.4.0] - 2026-11-28
+
+### Added
+- Zero-touch smart automatic AFMF routing via `afmf-linux`.
+
+## [2.3.0] - 2026-11-27
+
+### Added
+- Zero-touch silent automation, automatic OptiScaler and HDR switching, two-stage crash self-healing, and Mesa shader cache cleanup.
+
+## [2.2.0] - 2026-11-27
+
+### Added
+- Smart experimental-by-default Mesa 27 / RADV / Proton 11 matrix, Reflex to Anti-Lag auto-activation, explicit `=0` and `CONSERVATIVE` opt-outs, and UI smart defaults.
+
+## [2.1.0] - 2026-11-27
+
+### Added
+- Mesa 27 RDNA 4 transfer queue, native Anti-Lag, Reflex layer, and retired-flag purge.
+- Ultra bleeding-edge mode, Hunt: Showdown 1896 (`594650`) guard, and Steam Controller 2026 Wayland + HDR routing.
+- Enhanced `--doctor` and 27-language documentation updates.
+
+## [2.0.0] - 2026-11-27
+
+### Added
+- `vr-run` VR orchestrator with lifecycle hooks and HTB + CAKE QoS protection.
+- Unified Qt6 GUI and curses TUI control center (`steam-auto-ui`) with 27-language UI i18n and full multilingual docs.
+- Non-Steam `shortcuts.vdf` support, upscaler SDK hints, `AUTO_HDR_SWITCH`, `BENCH=1` benchmarks, and a stack watchdog.
+- Crash auto-recovery and hardened FSR 4 / MLFG / VKD3D guards.
+
+### Fixed
+- Cancel background workers and subprocesses cleanly on Qt6 close and `SIGINT`.
+- Keep read-only `steam-auto-run` commands free of profile directory creation.
+
+## [1.0.2] - 2026-11-20
+
+### Changed
+- Use the detected display refresh rate for the default VRR cap.
+
+## [1.0.1] - 2026-11-20
+
+### Changed
+- Expanded user guides and translations.
+
+## [1.0.0] - 2026-11-20
+
+### Added
+- Initial release: `steam-auto-run`, `steam-auto-detect`, and `steam-auto-sync` with a CachyOS system doctor, self-healing launch profiles, FSR 4 detection, Steam library sync, and CI.
+
+[2.5.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.5...v2.5.0
+[2.4.5]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.4...v2.4.5
+[2.4.4]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.3...v2.4.4
+[2.4.3]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.2...v2.4.3
+[2.4.2]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.1...v2.4.2
+[2.4.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.0...v2.4.1
+[2.4.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.3.0...v2.4.0
+[2.3.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.2.0...v2.3.0
+[2.2.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.1.0...v2.2.0
+[2.1.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v1.0.2...v2.0.0
+[1.0.2]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/Renaus-FI/steam-auto-profiler/releases/tag/v1.0.0

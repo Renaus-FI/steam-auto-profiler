@@ -1,0 +1,32 @@
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - invalid
+      - wontfix
+  categories:
+    - title: "🚀 Features"
+      labels:
+        - enhancement
+        - feature
+    - title: "🐛 Bug Fixes"
+      labels:
+        - bug
+        - fix
+    - title: "🛡️ Compatibility & Anti-Cheat"
+      labels:
+        - anti-cheat
+        - game-profile
+        - amd-rdna
+        - wayland
+        - vr
+    - title: "📚 Documentation & i18n"
+      labels:
+        - documentation
+        - i18n
+    - title: "🧰 Maintenance"
+      labels:
+        - ci
+        - gui
+        - dependencies
+        - "*"

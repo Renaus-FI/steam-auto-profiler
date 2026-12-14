@@ -1,17 +1,56 @@
+<div align="center">
+
 # Steam Auto-Profiler
+
+**Zero-touch Steam & Proton launch profiles for CachyOS / Arch Linux — native Wayland, HDR/VRR, AMD RDNA, anti-cheat and VR guardrails.**
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
-[![Release](https://img.shields.io/badge/Release-v2.4.5-brightgreen.svg)](https://github.com/Renaus-FI/steam-auto-profiler/releases/tag/v2.4.5)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/Renaus-FI/steam-auto-profiler?sort=semver&display_name=tag)](https://github.com/Renaus-FI/steam-auto-profiler/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Renaus-FI/steam-auto-profiler)](LICENSE)
+<br>
+[![Platform](https://img.shields.io/badge/platform-CachyOS%20%7C%20Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](docs/USER_GUIDE.md)
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](bin/steam-auto-ui)
+[![Bash](https://img.shields.io/badge/Bash-5%2B-4EAA25?logo=gnubash&logoColor=white)](bin/steam-auto-run)
+[![GUI](https://img.shields.io/badge/GUI-PyQt6%20%2F%20PySide6-41CD52?logo=qt&logoColor=white)](bin/steam-auto-ui)
 
-**Context-aware heuristic game classifier, VR/flatscreen pre-launch orchestrator, and unified Qt6/TUI control center for Steam on Linux.**
+[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture--guardrails) · [User Guide](docs/USER_GUIDE.md) · [27 Languages](docs/i18n/README.md) · [Security](SECURITY.md)
+
+</div>
 
 Steam Auto-Profiler inspects your local Steam libraries and Non-Steam `shortcuts.vdf` entries, classifies each title with deterministic priority rules, enforces driver/upscaler/anti-cheat mutual-exclusion guardrails, and launches flatscreen and VR games cleanly inside the official Steam launcher without hand-maintained launch option strings.
 
+<p align="center">
+  <img src="docs/assets/steam-auto-ui.png" alt="steam-auto-ui Qt6 control center showing the five classification tiers on a mock Steam library" width="900">
+</p>
+<p align="center"><sub><code>steam-auto-ui</code> Games &amp; Profiles view, rendered headless against a mock library with placeholder titles.</sub></p>
+
 ---
 
-## Highlights
+## How It Works
+
+```mermaid
+flowchart TD
+    S["Steam Launch Options: steam-auto-run %command%"] --> R["steam-auto-run (pre-launch orchestrator)"]
+    V["VR titles: vr-run %command%"] --> VR["vr-run (WiVRn / xrizer / OpenXR session)"]
+    R --> D["steam-auto-detect (5-tier classifier)"]
+    D --> G{"Runtime & class guardrails"}
+    G --> N["Native Linux: strip PROTON_ / WINE_ / DXVK_ / VKD3D_ / WAYLANDDRV_ vars"]
+    G --> P["Valve Proton / Proton-CachyOS: native Wayland, PipeWire, NTSync, compat tokens"]
+    G --> AC["Anti-Cheat: no OptiScaler, MLFG, AFMF or vkBasalt; low-latency + QoS"]
+    G --> OV["OpenVR isolation: scrub xrizer / OpenVR overrides on non-VR launches"]
+    N & P & AC & OV --> E["Execution: game-performance / powerprofilesctl / gamemoderun"]
+    VR --> E
+    E --> H{"Crash or GPU hang?"}
+    H -- "yes" --> SH["Self-healing: Stage 1 SAFE_LAYERS -> Stage 2 CONSERVATIVE_XWAYLAND -> Stage 3 SAFE_BASELINE"]
+    H -- "no, clean session >= 120s" --> OK["Reset crash counter, keep working profile"]
+```
+
+See the [End-to-End Launch Pipeline](docs/USER_GUIDE.md#end-to-end-launch-pipeline) for every step in detail.
+
+---
+
+## Features
 
 - **Strict Native Wayland & Clean PipeWire Routing:** Enforces native `winewayland.drv` (`PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WAYLAND=1`, `SDL_VIDEO_DRIVER=wayland`, `WINE_DISABLE_VULKAN_OPWR=1`) + PipeWire (`PROTON_USE_PIPEWIRE=1`, `SDL_AUDIO_DRIVER=pipewire`, `ALSOFT_DRIVERS=pipewire`) + `/dev/ntsync` (`PROTON_USE_NTSYNC=1`) + dynamic `PROTON_DISCORD_BRIDGE=1` (auto-enabled when a Discord/Vesktop/Equibop IPC socket or process is detected; override via `SAP_DISCORD_IPC=0|1`) inside the official Steam launcher while loading safe keys from `$XDG_CONFIG_HOME/environment.d/*.conf` (`KEEP_OVERLAY`, `NO_OVERLAY`, `PROTON_ENABLE_WAYLAND`, `PROTON_USE_PIPEWIRE`, `PROTON_USE_NTSYNC`, `PROTON_DISCORD_BRIDGE`, `VRR_MINUS_MARGIN`, `VRR_CAP`, `WAYLANDDRV_SHORTCUT_INHIBIT`). Preserves inherited `MESA_SHADER_CACHE_MAX_SIZE` (defaulting to `16G` only when unset), purges Valve's debug-only `PROTON_ENABLE_MEDIACONV` unless explicitly passed by the caller, strips `WAYLANDDRV_*` alongside `PROTON_*`/`WINE_*`/`DXVK_*`/`VKD3D_*` on native Linux titles, defaults `WAYLANDDRV_SHORTCUT_INHIBIT=0` across all Wayland titles so desktop shortcuts like `Alt+Tab` keep working (opt-in via `WAYLANDDRV_SHORTCUT_INHIBIT=1`), and keeps `LD_PRELOAD` clean by default (`KEEP_OVERLAY=1` preserves Valve's overlay while staying on native Wayland). Prevents graceful `SIGTERM` (`143`) launcher handoffs (e.g., Battle.net in Overwatch 2) from triggering false crash-recovery lockouts.
 
@@ -172,6 +211,14 @@ All guides are complete, up-to-date practical references covering Steam Auto-Pro
 | **CIS / СНГ** | Russian (`ru`), Ukrainian (`uk`), Belarusian (`be`), Kazakh (`kk`), Uzbek (`uz`), Armenian (`hy`), Azerbaijani (`az`), Kyrgyz (`ky`), Tajik (`tg`) | [CIS Index](docs/i18n/cis/README.md) · [ru](docs/i18n/cis/USER_GUIDE.ru.md) · [uk](docs/i18n/cis/USER_GUIDE.uk.md) · [be](docs/i18n/cis/USER_GUIDE.be.md) · [kk](docs/i18n/cis/USER_GUIDE.kk.md) · [uz](docs/i18n/cis/USER_GUIDE.uz.md) · [hy](docs/i18n/cis/USER_GUIDE.hy.md) · [az](docs/i18n/cis/USER_GUIDE.az.md) · [ky](docs/i18n/cis/USER_GUIDE.ky.md) · [tg](docs/i18n/cis/USER_GUIDE.tg.md) |
 | **Slavic** | Polish (`pl`), Czech (`cs`), Slovak (`sk`), Bulgarian (`bg`), Serbian (`sr`), Croatian (`hr`), Slovenian (`sl`) *(plus East Slavic links)* | [Slavic Index](docs/i18n/slavic/README.md) · [pl](docs/i18n/slavic/USER_GUIDE.pl.md) · [cs](docs/i18n/slavic/USER_GUIDE.cs.md) · [sk](docs/i18n/slavic/USER_GUIDE.sk.md) · [bg](docs/i18n/slavic/USER_GUIDE.bg.md) · [sr](docs/i18n/slavic/USER_GUIDE.sr.md) · [hr](docs/i18n/slavic/USER_GUIDE.hr.md) · [sl](docs/i18n/slavic/USER_GUIDE.sl.md) |
 | **Major Global** | Spanish (`es`), German (`de`), French (`fr`), Portuguese (`pt`), Italian (`it`), Japanese (`ja`), Korean (`ko`), Simplified Chinese (`zh-CN`), Turkish (`tr`) | [Global Index](docs/i18n/global/README.md) · [es](docs/i18n/global/USER_GUIDE.es.md) · [de](docs/i18n/global/USER_GUIDE.de.md) · [fr](docs/i18n/global/USER_GUIDE.fr.md) · [pt](docs/i18n/global/USER_GUIDE.pt.md) · [it](docs/i18n/global/USER_GUIDE.it.md) · [ja](docs/i18n/global/USER_GUIDE.ja.md) · [ko](docs/i18n/global/USER_GUIDE.ko.md) · [zh-CN](docs/i18n/global/USER_GUIDE.zh-CN.md) · [tr](docs/i18n/global/USER_GUIDE.tr.md) |
+
+---
+
+## Contributing
+
+Bug reports, per-game rules, and anti-cheat guardrail submissions are welcome via the [issue forms](https://github.com/Renaus-FI/steam-auto-profiler/issues/new/choose). See [CONTRIBUTING.md](CONTRIBUTING.md) for local quality gates and [CHANGELOG.md](CHANGELOG.md) for release history.
+
+---
 
 ## License
 

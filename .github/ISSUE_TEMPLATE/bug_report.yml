@@ -1,0 +1,98 @@
+name: Bug report
+description: Report a launch, detection, sync, VR, or GUI problem.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+        **Privacy:** redact usernames, home paths (use `~`), and Steam account IDs before pasting any output.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem and how to reproduce it.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+  - type: input
+    id: appid
+    attributes:
+      label: Steam AppID
+      placeholder: "e.g. 1091500 or Non-Steam shortcut ID"
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game name
+  - type: input
+    id: launch-options
+    attributes:
+      label: Launch options
+      placeholder: "steam-auto-run %command%"
+  - type: dropdown
+    id: runtime
+    attributes:
+      label: Proton / runtime flavor
+      options:
+        - Proton-CachyOS
+        - Proton-CachyOS (SLR)
+        - Valve Proton (stable)
+        - Proton Experimental
+        - Proton Hotfix
+        - GE-Proton
+        - Native Linux build
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distro & desktop environment
+      placeholder: "CachyOS, KDE Plasma 6 (Wayland)"
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU & Mesa version
+      placeholder: "RX 9070 XT, mesa-git 27.0"
+  - type: input
+    id: version
+    attributes:
+      label: steam-auto-profiler version
+      placeholder: "v2.5.0 or output of `git describe --tags`"
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`steam-auto-run --doctor` output"
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: dry-run
+    attributes:
+      label: "`steam-auto-run --dry-run <APPID>` output"
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: last-log
+    attributes:
+      label: "`steam-auto-run --last-log <APPID>` output (optional)"
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues for duplicates.
+          required: true
+        - label: I redacted personal paths and Steam account IDs.
+          required: true

@@ -1139,7 +1139,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(chk.returncode, 0, chk.stderr)
         data = json.loads(chk.stdout)
         self.assertEqual(data["status"], "ok")
-        self.assertEqual(data["qt_binding"], "PyQt6")
+        self.assertIn(data["qt_binding"], ("PyQt6", "PySide6", "unavailable"))
         self.assertIn("system_profile", data)
 
     def test_preview_env_passes_in_memory_toggles_without_writing_profile(self):

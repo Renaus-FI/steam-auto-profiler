@@ -4334,6 +4334,113 @@ class RunTests(unittest.TestCase):
             self.assertTrue(rec_file.is_file(), "Expected recovery state from steam-<appid>.log crash signature")
             self.assertIn("LAST_CRASH_REASON=log_signature", rec_file.read_text(encoding="utf-8"))
 
+    def test_nightly_slr_toolmanifest_detection_and_20261203_features(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            rdna4_drm = self._make_mock_drm(home / "rdna4-nightly", "0x1002", "0x7550")
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            steam_dir = home / ".local" / "share" / "Steam"
+            (steam_dir / "steamapps").mkdir(parents=True)
+            (steam_dir / "steamapps" / "appmanifest_1172620.acf").write_text(
+                '"AppState"\n{\n  "appid" "1172620"\n  "name" "Sea of Thieves"\n  "installdir" "Sea of Thieves"\n}\n',
+                encoding="utf-8",
+            )
+            sot_dir = steam_dir / "steamapps" / "common" / "Sea of Thieves"
+            sot_dir.mkdir(parents=True)
+            (sot_dir / "SeaOfThieves.exe").touch()
+
+            compat_root = home / "compat-tools"
+            nightly_dir = compat_root / "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"
+            nightly_dir.mkdir(parents=True)
+            (nightly_dir / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
+            (nightly_dir / "proton").chmod(0o755)
+            (nightly_dir / "version").write_text("1797250000 cachyos-11.0-20261204-base-5-g950d9d16\n", encoding="utf-8")
+            (nightly_dir / "compatibilitytool.vdf").write_text(
+                '"compatibilitytools"\n{\n  "compat_tools"\n  {\n'
+                '    "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"\n    {\n      "install_path" "."\n    }\n'
+                "  }\n}\n",
+                encoding="utf-8",
+            )
+            (nightly_dir / "toolmanifest.vdf").write_text(
+                '"manifest"\n{\n  "version" "2"\n  "commandline" "/proton %verb%"\n  "require_tool_appid" "4183110"\n}\n',
+                encoding="utf-8",
+            )
+
+            cfg_vdf = steam_dir / "config" / "config.vdf"
+            cfg_vdf.parent.mkdir(parents=True, exist_ok=True)
+            cfg_vdf.write_text(
+                '"InstallConfigStore"\n{\n  "Software"\n  {\n    "Valve"\n    {\n      "Steam"\n      {\n'
+                '        "CompatToolMapping"\n        {\n          "1172620"\n          {\n'
+                '            "name" "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"\n'
+                '          }\n        }\n      }\n    }\n  }\n}\n',
+                encoding="utf-8",
+            )
+
+            profiles = home / ".config" / "steam-auto-profiler" / "profiles"
+            profiles.mkdir(parents=True, exist_ok=True)
+            (profiles / "999200.env").write_text(
+                "PROTON_SPATIAL_SOUND=1\nPROTON_FSR4_UPGRADE=/tmp/amdxcffx64.dll\nPROTON_FSR4_MODEL=fp8\nFSR4_MODEL=fp8\n",
+                encoding="utf-8",
+            )
+
+            env = os.environ.copy()
+            for key in (
+                "SAP_PROTON_FLAVOR", "PROTON_FSR4_UPGRADE", "PROTON_FSR4_MODEL",
+                "FSR4_MODEL", "PROTON_SPATIAL_SOUND", "PROTON_ADD_CONFIG", "STEAM_COMPAT_CONFIG",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_STEAM_CONFIG_VDF": str(cfg_vdf),
+                "SAP_STEAM_LIBRARIES": str(steam_dir),
+                "SAP_COMPAT_TOOLS_DIRS": str(compat_root),
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "SAP_DISCORD_IPC": "0",
+                "SAP_DISCORD_PROC_CHECK": "0",
+            })
+
+            doc = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(doc.returncode, 0, doc.stderr)
+            self.assertIn(
+                "[OK] Proton-CachyOS SLR is installed (recommended over native build for EAC/BattlEye): proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3",
+                doc.stdout,
+            )
+            self.assertIn(
+                "[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3",
+                doc.stdout,
+            )
+
+            dry_nightly = subprocess.run(
+                [str(RUN), "--dry-run", "999200", "--", str(nightly_dir / "proton"), "waitforexitandrun", "/g/Game.exe"],
+                env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(dry_nightly.returncode, 0, dry_nightly.stderr)
+            self.assertIn("Proton flavor: proton-cachyos-slr\n", dry_nightly.stdout)
+            self.assertIn("PROTON_FSR4_UPGRADE=/tmp/amdxcffx64.dll\n", dry_nightly.stdout)
+            self.assertIn("PROTON_FSR4_MODEL=fp8\n", dry_nightly.stdout)
+            self.assertIn("FSR4_MODEL=fp8\n", dry_nightly.stdout)
+            self.assertIn("PROTON_SPATIAL_SOUND=1\n", dry_nightly.stdout)
+            self.assertIn("spatialsound", dry_nightly.stdout)
+
+            # Valve Proton drops CachyOS-specific spatial sound & FSR4 model variables
+            dry_valve = subprocess.run(
+                [str(RUN), "--dry-run", "999200", "--", "/tmp/Proton Experimental/proton", "waitforexitandrun", "/g/Game.exe"],
+                env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(dry_valve.returncode, 0, dry_valve.stderr)
+            self.assertIn("Proton flavor: valve-proton\n", dry_valve.stdout)
+            self.assertNotIn("PROTON_FSR4_MODEL=", dry_valve.stdout)
+            self.assertNotIn("FSR4_MODEL=", dry_valve.stdout)
+            self.assertNotIn("PROTON_SPATIAL_SOUND=", dry_valve.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

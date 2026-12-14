@@ -2001,6 +2001,33 @@ class ProfilerBackend:
             vendor = "intel"
         return vendor, is_rdna3, is_rdna4
 
+    @staticmethod
+    def _is_proton_cachyos_slr_dir(entry: Path) -> bool:
+        if not entry.is_dir():
+            return False
+        low_name = entry.name.lower()
+        ver_low = ""
+        ver_file = entry / "version"
+        if ver_file.is_file():
+            try:
+                ver_low = ver_file.read_text(encoding="utf-8", errors="ignore").lower()
+            except OSError:
+                ver_low = ""
+        is_cachyos = "cachyos" in low_name or "cachyos" in ver_low
+        if not is_cachyos:
+            return False
+        if "slr" in low_name or "slr" in ver_low:
+            return True
+        manifest = entry / "toolmanifest.vdf"
+        if manifest.is_file():
+            try:
+                m_text = manifest.read_text(encoding="utf-8", errors="ignore")
+                if re.search(r'"require_tool_appid"\s+"\d+"', m_text, re.IGNORECASE):
+                    return True
+            except OSError:
+                pass
+        return False
+
     def detect_system_profile(self) -> dict[str, Any]:
         """Probe live system capabilities (GPU, Wayland/HDR, NTSync, sched-ext, PipeWire, Proton)."""
         gpu_vendor, is_rdna3, is_rdna4 = self._detect_gpu_caps()
@@ -2056,21 +2083,9 @@ class ProfilerBackend:
             except OSError:
                 continue
             for entry in entries:
-                if not entry.is_dir():
-                    continue
-                low_name = entry.name.lower()
-                if "proton-cachyos" in low_name and "slr" in low_name:
+                if self._is_proton_cachyos_slr_dir(entry):
                     proton_cachyos_slr = True
                     break
-                ver_file = entry / "version"
-                if ver_file.is_file():
-                    try:
-                        ver_low = ver_file.read_text(encoding="utf-8", errors="ignore").lower()
-                    except OSError:
-                        ver_low = ""
-                    if "cachyos" in ver_low and "slr" in ver_low:
-                        proton_cachyos_slr = True
-                        break
             if proton_cachyos_slr:
                 break
         return {
@@ -2550,7 +2565,7 @@ class ProfilerBackend:
             )
         elif "cachyos" in effective_tool.lower():
             version_str = self._resolve_compat_tool_version(effective_tool)
-            m = re.search(r"(20\d{6})", version_str)
+            m = re.search(r"(20\d{6})", version_str or effective_tool)
             build_date = int(m.group(1)) if m else 0
             if build_date < 20261120:
                 ver_desc = version_str or "unknown build"

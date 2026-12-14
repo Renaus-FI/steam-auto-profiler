@@ -28,6 +28,7 @@ class InstallTests(unittest.TestCase):
             "vr-run",
             "steam-auto-ui",
             "steam-auto-clean-shaders",
+            "steam-auto-proton-update",
         )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -225,6 +226,36 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(res_un.returncode, 0, res_un.stderr)
             self.assertFalse((sys_bin / "cachy-run.bak").exists())
             self.assertFalse(orig_cachy.exists())
+
+    def test_with_proton_updater_installs_and_uninstalls_systemd_user_units(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            home.mkdir()
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(tmp_path / "sys-bin"),
+                "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
+                "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
+                "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
+            }
+            res = subprocess.run([str(ROOT / "install.sh"), "--with-proton-updater"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            unit_dir = home / ".config" / "systemd" / "user"
+            svc = unit_dir / "steam-auto-proton-update.service"
+            tmr = unit_dir / "steam-auto-proton-update.timer"
+            self.assertTrue(svc.is_file(), "Missing steam-auto-proton-update.service")
+            self.assertTrue(tmr.is_file(), "Missing steam-auto-proton-update.timer")
+            self.assertIn("steam-auto-proton-update", svc.read_text(encoding="utf-8"))
+            self.assertIn("Persistent=true", tmr.read_text(encoding="utf-8"))
+
+            res_un = subprocess.run([str(ROOT / "install.sh"), "--uninstall"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_un.returncode, 0, res_un.stderr)
+            self.assertFalse(svc.exists())
+            self.assertFalse(tmr.exists())
 
 
 if __name__ == "__main__":

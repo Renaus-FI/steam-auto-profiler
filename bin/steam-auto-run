@@ -70,7 +70,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -387,6 +387,25 @@ detect_steam_controller_2026() {
     return 0
 }
 
+is_slr_compat_tool_dir() {
+    local dir="$1"
+    [[ -n "$dir" && -d "$dir" ]] || return 1
+    local base_low ver_low=""
+    base_low="$(basename -- "$dir")"
+    base_low="${base_low,,}"
+    [[ "$base_low" == *slr* ]] && return 0
+    if [[ -r "$dir/version" ]]; then
+        IFS= read -r ver_low < "$dir/version" || true
+        ver_low="${ver_low,,}"
+        [[ "$ver_low" == *slr* ]] && return 0
+    fi
+    if [[ -r "$dir/toolmanifest.vdf" ]] &&
+       grep -qiE '"require_tool_appid"[[:space:]]+"[0-9]+"' "$dir/toolmanifest.vdf" 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
 run_doctor() {
     echo "=== Steam Auto-Profiler: CachyOS System Doctor ==="
 
@@ -583,11 +602,15 @@ run_doctor() {
         [[ -d "$proton_dir" ]] || continue
         for tool in "$proton_dir"/*; do
             [[ -d "$tool" ]] || continue
-            local tool_name tool_lower
+            local tool_name tool_lower tool_ver_low=""
             tool_name="$(basename "$tool")"
             tool_lower="${tool_name,,}"
-            case "$tool_lower" in
-                *proton-cachyos*slr*)
+            if [[ -r "$tool/version" ]]; then
+                IFS= read -r tool_ver_low < "$tool/version" || true
+                tool_ver_low="${tool_ver_low,,}"
+            fi
+            if [[ "$tool_lower" == *cachyos* || "$tool_ver_low" == *cachyos* ]]; then
+                if is_slr_compat_tool_dir "$tool"; then
                     found_slr=1
                     local _seen_slr=0 _existing_slr=""
                     for _existing_slr in "${slr_names[@]}"; do
@@ -595,17 +618,19 @@ run_doctor() {
                     done
                     (( _seen_slr == 0 )) && slr_names+=("$tool_name")
                     found_proton=1
-                    ;;
-                *proton-cachyos-native*|proton-cachyos)
+                else
                     found_native=1
                     native_name="$tool_name"
                     found_proton=1
-                    ;;
-                *proton-em*|*proton-ge*|*experimental*)
-                    echo "[INFO] Proton compatibility tool: $tool_name"
-                    found_proton=1
-                    ;;
-            esac
+                fi
+            else
+                case "$tool_lower" in
+                    *proton-em*|*proton-ge*|*experimental*)
+                        echo "[INFO] Proton compatibility tool: $tool_name"
+                        found_proton=1
+                        ;;
+                esac
+            fi
         done
     done
     if (( found_slr == 1 )) && (( ${#slr_names[@]} > 0 )); then
@@ -777,6 +802,10 @@ PY
                                 IFS= read -r sot_ver < "$_centry/version" || true
                             fi
                             if [[ "$sot_ver" =~ (20[0-9]{6}) ]]; then
+                                sot_date="${BASH_REMATCH[1]}"
+                            elif [[ "$_cbase" =~ (20[0-9]{6}) ]]; then
+                                sot_date="${BASH_REMATCH[1]}"
+                            elif [[ "$sot_effective" =~ (20[0-9]{6}) ]]; then
                                 sot_date="${BASH_REMATCH[1]}"
                             fi
                             break 2
@@ -1641,7 +1670,8 @@ for _exp_k in \
     KEEP_OVERLAY NO_OVERLAY PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND \
     PROTON_USE_PIPEWIRE PROTON_USE_NTSYNC PROTON_NO_NTSYNC PROTON_DISCORD_BRIDGE \
     PROTON_ENABLE_MEDIACONV \
-    PROTON_FSR4_UPGRADE PROTON_USE_WOW64 DXVK_HDR DXVK_FRAME_RATE VKD3D_FRAME_RATE \
+    PROTON_FSR4_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND \
+    PROTON_USE_WOW64 DXVK_HDR DXVK_FRAME_RATE VKD3D_FRAME_RATE \
     VKD3D_CONFIG RADV_PERFTEST RADV_EXPERIMENTAL SDL_VIDEO_DRIVER SDL_VIDEODRIVER \
     VRR_CAP VRR_MINUS_MARGIN WAYLANDDRV_SHORTCUT_INHIBIT AUTO_HDR_SWITCH \
     GAME_PERFORMANCE USE_GAME_PERFORMANCE XWAYLAND USE_XWAYLAND FSR4 USE_FSR4 \
@@ -1669,6 +1699,12 @@ ORIG_PROTON_USE_NTSYNC_SET=0; ORIG_PROTON_USE_NTSYNC=""
 if [[ "${IS_CALLER_EXPLICIT[PROTON_USE_NTSYNC]:-0}" -eq 1 ]]; then ORIG_PROTON_USE_NTSYNC_SET=1; ORIG_PROTON_USE_NTSYNC="${CALLER_EXPLICIT_VAL[PROTON_USE_NTSYNC]}"; fi
 ORIG_PROTON_DISCORD_BRIDGE_SET=0; ORIG_PROTON_DISCORD_BRIDGE=""
 if [[ "${IS_CALLER_EXPLICIT[PROTON_DISCORD_BRIDGE]:-0}" -eq 1 ]]; then ORIG_PROTON_DISCORD_BRIDGE_SET=1; ORIG_PROTON_DISCORD_BRIDGE="${CALLER_EXPLICIT_VAL[PROTON_DISCORD_BRIDGE]}"; fi
+ORIG_PROTON_SPATIAL_SOUND_SET=0; ORIG_PROTON_SPATIAL_SOUND=""
+if [[ "${IS_CALLER_EXPLICIT[PROTON_SPATIAL_SOUND]:-0}" -eq 1 ]]; then ORIG_PROTON_SPATIAL_SOUND_SET=1; ORIG_PROTON_SPATIAL_SOUND="${CALLER_EXPLICIT_VAL[PROTON_SPATIAL_SOUND]}"; fi
+ORIG_PROTON_FSR4_MODEL_SET=0; ORIG_PROTON_FSR4_MODEL=""
+if [[ "${IS_CALLER_EXPLICIT[PROTON_FSR4_MODEL]:-0}" -eq 1 ]]; then ORIG_PROTON_FSR4_MODEL_SET=1; ORIG_PROTON_FSR4_MODEL="${CALLER_EXPLICIT_VAL[PROTON_FSR4_MODEL]}"; fi
+ORIG_FSR4_MODEL_SET=0; ORIG_FSR4_MODEL=""
+if [[ "${IS_CALLER_EXPLICIT[FSR4_MODEL]:-0}" -eq 1 ]]; then ORIG_FSR4_MODEL_SET=1; ORIG_FSR4_MODEL="${CALLER_EXPLICIT_VAL[FSR4_MODEL]}"; fi
 ORIG_SDL_VIDEO_DRIVER_SET=0; ORIG_SDL_VIDEO_DRIVER=""
 if [[ "${IS_CALLER_EXPLICIT[SDL_VIDEO_DRIVER]:-0}" -eq 1 ]]; then ORIG_SDL_VIDEO_DRIVER_SET=1; ORIG_SDL_VIDEO_DRIVER="$(dedupe_csv_tokens "${CALLER_EXPLICIT_VAL[SDL_VIDEO_DRIVER]}")"; fi
 ORIG_SDL_VIDEODRIVER_SET=0; ORIG_SDL_VIDEODRIVER=""
@@ -1983,7 +2019,13 @@ if [[ $# -gt 0 ]]; then
             _proton_probe="${_cmd_proton_arg,,} ${_proton_ver,,}"
             case "$_proton_probe" in
                 *proton-cachyos-slr*|*cachyos*slr*) PROTON_FLAVOR="proton-cachyos-slr" ;;
-                *proton-cachyos*|*proton_cachyos*|*cachyos*) PROTON_FLAVOR="proton-cachyos" ;;
+                *proton-cachyos*|*proton_cachyos*|*cachyos*)
+                    if is_slr_compat_tool_dir "$_proton_dir"; then
+                        PROTON_FLAVOR="proton-cachyos-slr"
+                    else
+                        PROTON_FLAVOR="proton-cachyos"
+                    fi
+                    ;;
                 *ge-proton*|*proton-ge*|*proton-em*) PROTON_FLAVOR="ge-proton" ;;
                 *proton*experimental*|*proton*hotfix*|*proton*11*|*proton*10*|*proton*9*|*proton*8*|*proton_*) PROTON_FLAVOR="valve-proton" ;;
             esac
@@ -2328,8 +2370,19 @@ fi
 [[ "$ORIG_PROTON_ENABLE_WAYLAND_SET" -eq 1 && "$ORIG_PROTON_ENABLE_WAYLAND" == "0" ]] && USE_XWAYLAND=1
 [[ "$ORIG_PROTON_ENABLE_WAYLAND_SET" -eq 1 && "$ORIG_PROTON_ENABLE_WAYLAND" == "1" ]] && USE_XWAYLAND=0
 if [[ "${IS_CALLER_EXPLICIT[PROTON_FSR4_UPGRADE]:-0}" -eq 1 ]]; then
-    apply_bool_override USE_FSR4 "${CALLER_EXPLICIT_VAL[PROTON_FSR4_UPGRADE]}"
-    FSR4="$USE_FSR4"
+    _raw_fsr4="${CALLER_EXPLICIT_VAL[PROTON_FSR4_UPGRADE]}"
+    case "${_raw_fsr4,,}" in
+        0|false|off|no)
+            USE_FSR4=0
+            FSR4=0
+            PROTON_FSR4_UPGRADE=0
+            ;;
+        *)
+            USE_FSR4=1
+            FSR4=1
+            PROTON_FSR4_UPGRADE="$_raw_fsr4"
+            ;;
+    esac
 fi
 if [[ "${IS_CALLER_EXPLICIT[DXVK_HDR]:-0}" -eq 1 ]]; then
     if [[ "${CALLER_EXPLICIT_VAL[DXVK_HDR]}" == "0" ]]; then
@@ -2342,6 +2395,9 @@ fi
 [[ "$ORIG_PROTON_USE_PIPEWIRE_SET" -eq 1 ]] && export PROTON_USE_PIPEWIRE="$ORIG_PROTON_USE_PIPEWIRE"
 [[ "$ORIG_PROTON_USE_NTSYNC_SET" -eq 1 ]] && export PROTON_USE_NTSYNC="$ORIG_PROTON_USE_NTSYNC"
 [[ "$ORIG_PROTON_DISCORD_BRIDGE_SET" -eq 1 ]] && export PROTON_DISCORD_BRIDGE="$ORIG_PROTON_DISCORD_BRIDGE"
+[[ "$ORIG_PROTON_SPATIAL_SOUND_SET" -eq 1 ]] && PROTON_SPATIAL_SOUND="$ORIG_PROTON_SPATIAL_SOUND"
+[[ "$ORIG_PROTON_FSR4_MODEL_SET" -eq 1 ]] && PROTON_FSR4_MODEL="$ORIG_PROTON_FSR4_MODEL"
+[[ "$ORIG_FSR4_MODEL_SET" -eq 1 ]] && FSR4_MODEL="$ORIG_FSR4_MODEL"
 [[ "$ORIG_USE_SAFEDX12_SET" -eq 1 ]] && apply_bool_override USE_SAFEDX12 "$ORIG_USE_SAFEDX12"
 [[ -n "${SAFEDX12+x}" ]] && apply_bool_override USE_SAFEDX12 "$SAFEDX12"
 [[ "$ORIG_USE_NO_NTSYNC_SET" -eq 1 ]] && apply_bool_override USE_NO_NTSYNC "$ORIG_USE_NO_NTSYNC"
@@ -2745,6 +2801,12 @@ if [[ "$GAMESCOPE_SESSION" -eq 1 && -z "${VRR_CAP:-}" ]]; then
     unset DXVK_FRAME_RATE VKD3D_FRAME_RATE
 fi
 
+if [[ "${PROTON_SPATIAL_SOUND:-}" == "1" ]]; then
+    export PROTON_SPATIAL_SOUND=1
+elif [[ "${PROTON_SPATIAL_SOUND:-}" == "0" ]]; then
+    export PROTON_SPATIAL_SOUND=0
+fi
+
 if [[ "$GPU_VENDOR" == "nvidia" ]]; then
     export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
     export DXVK_NVAPI_VKREFLEX="${DXVK_NVAPI_VKREFLEX:-1}"
@@ -2862,22 +2924,30 @@ else
 fi
 
 if [[ "${FSR4:-1}" -eq 1 ]]; then
-    if [[ "$AUTO_RDNA4" -eq 1 ]]; then
-        export PROTON_FSR4_UPGRADE=1
+    if [[ "$AUTO_RDNA4" -eq 1 || "$GPU_VENDOR" == "unknown" ]]; then
+        if [[ -z "${PROTON_FSR4_UPGRADE:-}" || "${PROTON_FSR4_UPGRADE}" == "0" ]]; then
+            export PROTON_FSR4_UPGRADE=1
+        else
+            export PROTON_FSR4_UPGRADE
+        fi
         unset PROTON_FSR4_RDNA3_UPGRADE
     elif [[ "$AUTO_RDNA3" -eq 1 ]]; then
         export PROTON_FSR4_UPGRADE=0
         export PROTON_FSR4_RDNA3_UPGRADE=1
-    elif [[ "$GPU_VENDOR" == "unknown" ]]; then
-        export PROTON_FSR4_UPGRADE=1
-        unset PROTON_FSR4_RDNA3_UPGRADE
     else
         export PROTON_FSR4_UPGRADE=0
         unset PROTON_FSR4_RDNA3_UPGRADE
     fi
 else
     export PROTON_FSR4_UPGRADE=0
-    unset PROTON_FSR4_RDNA3_UPGRADE
+    unset PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL
+fi
+
+if [[ "${PROTON_FSR4_UPGRADE:-0}" != "0" || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" == "1" ]]; then
+    [[ -n "${PROTON_FSR4_MODEL:-}" ]] && export PROTON_FSR4_MODEL
+    [[ -n "${FSR4_MODEL:-}" ]] && export FSR4_MODEL
+else
+    unset PROTON_FSR4_MODEL FSR4_MODEL
 fi
 
 if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$USE_OPTISCALER" -eq 0 && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
@@ -2887,7 +2957,7 @@ if [[ "$AUTO_CLASS" == "legacy-upscaler" && "$USE_OPTISCALER" -eq 0 && "$APPID" 
     export PROTON_FFX4_UPGRADE="${PROTON_FFX4_UPGRADE:-1}"
 fi
 
-if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_RDNA4" -eq 1 && "$USE_OPTISCALER" -eq 0 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "${PROTON_FSR4_UPGRADE:-0}" == "1" ]]; then
+if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_RDNA4" -eq 1 && "$USE_OPTISCALER" -eq 0 && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "${PROTON_FSR4_UPGRADE:-0}" != "0" ]]; then
     export PROTON_FFX4_UPGRADE="${PROTON_FFX4_UPGRADE:-1}"
     if [[ "${AUTO_HAS_XESS:-0}" -eq 1 ]]; then
         export PROTON_XESS_UPGRADE="${PROTON_XESS_UPGRADE:-1}"
@@ -2906,7 +2976,7 @@ else
     export PROTON_USE_OPTISCALER=0
 fi
 
-if [[ "$USE_SHARPEN" -eq 1 && "$USE_OPTISCALER" -ne 1 && "${PROTON_FSR4_UPGRADE:-0}" -ne 1 && "${PROTON_FSR4_RDNA3_UPGRADE:-0}" -ne 1 ]]; then
+if [[ "$USE_SHARPEN" -eq 1 && "$USE_OPTISCALER" -ne 1 && "${PROTON_FSR4_UPGRADE:-0}" == "0" && "${PROTON_FSR4_RDNA3_UPGRADE:-0}" != "1" ]]; then
     export ENABLE_VKBASALT=1
     VKBASALT_PRESET_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/vkBasalt/presets"
     if [[ "$AUTO_PRESET" == "competitive" && -f "$VKBASALT_PRESET_DIR/competitive.conf" ]]; then
@@ -2991,10 +3061,11 @@ if [[ "${WINE_DISABLE_VULKAN_OPWR:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("noopwr");
 if [[ "$USE_SAFEDX12" -eq 0 ]]; then COMPAT_TOKENS+=("vkd3dbindlesstb"); fi
 if [[ "${PROTON_LOCAL_SHADER_CACHE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("localshadercache"); fi
 if [[ "${PROTON_USE_PIPEWIRE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("pipewire"); fi
+if [[ "${PROTON_SPATIAL_SOUND:-0}" == "1" ]]; then COMPAT_TOKENS+=("spatialsound"); fi
 if [[ "${PROTON_DXVK_LOWLATENCY:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("dxvklowlatency"); fi
 if [[ "${PROTON_VKD3D_LOWLATENCY:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("vkd3dlowlatency"); fi
 if [[ "$USE_MLFG" -eq 0 && "$USE_REFLEX_LAYER" -eq 1 && "${LOW_LATENCY_LAYER:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("lowlatencylayer"); fi
-if [[ "${PROTON_FSR4_UPGRADE:-0}" -eq 1 || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("fsr4"); fi
+if [[ "${PROTON_FSR4_UPGRADE:-0}" != "0" || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" == "1" ]]; then COMPAT_TOKENS+=("fsr4"); fi
 if [[ "${PROTON_USE_WOW64:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("wow64"); fi
 if [[ "$USE_MLFG" -eq 1 ]]; then COMPAT_TOKENS+=("mlfg"); fi
 if [[ "${PROTON_FFX4_UPGRADE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("ffx4"); fi
@@ -3018,6 +3089,10 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
     if [[ "${PROTON_USE_PIPEWIRE:-1}" == "0" ]]; then
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "pipewire")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "pipewire")"
+    fi
+    if [[ "${PROTON_SPATIAL_SOUND:-}" == "0" ]]; then
+        PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "spatialsound")"
+        STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "spatialsound")"
     fi
     if [[ "$STEAM_CONTROLLER_MODE" != "off" ]]; then
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "sdlinput")"
@@ -3073,7 +3148,7 @@ if [[ "$USE_SAFE_BASELINE" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; then
     unset PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_NATIVE_AGS PROTON_DISCORD_BRIDGE
     unset PROTON_ENABLE_MEDIACONV PROTON_MEDIA_FORCE_GST PROTON_LOCAL_SHADER_CACHE PROTON_USE_PIPEWIRE
     unset PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE
-    unset PROTON_USE_WAYLAND PROTON_FSR4_RDNA3_UPGRADE PROTON_MLFG_UPGRADE MLFG_UPGRADE
+    unset PROTON_USE_WAYLAND PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND PROTON_MLFG_UPGRADE MLFG_UPGRADE
     unset DXVK_HDR DXVK_FRAME_PACE DXVK_FRAME_RATE DXVK_NVAPI_VKREFLEX
     unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL VKD3D_FRAME_RATE VKD3D_LOW_LATENCY_OFFSET
     unset WAYLANDDRV_RAWINPUT WAYLANDDRV_SHORTCUT_INHIBIT WINE_DISABLE_VULKAN_OPWR
@@ -3115,7 +3190,7 @@ if [[ "$AUTO_NATIVE_LINUX" -eq 1 && "${NATIVE_RUNTIME:-0}" -eq 1 ]]; then
     RUNTIME_TARGET="native"
     PROTON_FLAVOR="native"
     unset PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG PROTON_MLFG_UPGRADE MLFG_UPGRADE
-    unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE PROTON_USE_OPTISCALER
+    unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND PROTON_USE_OPTISCALER
     unset PROTON_ENABLE_MEDIACONV PROTON_MEDIA_FORCE_GST
     unset LOW_LATENCY_LAYER LOW_LATENCY_LAYER_REFLEX
     while IFS='=' read -r env_name _; do
@@ -3130,7 +3205,8 @@ elif [[ "$PROTON_FLAVOR" == "valve-proton" || "$PROTON_FLAVOR" == "ge-proton" ]]
     # Valve Proton and GE-Proton do not consume CachyOS proton_add_config/steam_compat_config or CachyOS mediaconv/upscaler/async/discord wrappers.
     for _cachy_var in PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG PROTON_NATIVE_AGS PROTON_ENABLE_MEDIACONV \
                       PROTON_MEDIA_FORCE_GST PROTON_LOCAL_SHADER_CACHE PROTON_FSR4_UPGRADE \
-                      PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_INDICATOR PROTON_DLSS_INDICATOR \
+                      PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND \
+                      PROTON_FSR4_INDICATOR PROTON_DLSS_INDICATOR \
                       PROTON_MLFG_UPGRADE MLFG_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE \
                       PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE \
                       PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY VKD3D_LOW_LATENCY_OFFSET \
@@ -3290,7 +3366,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     fi
     echo "Exported launch variables:"
     env | LC_ALL=C sort | awk -F= '
-        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
+        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
         $1 == "STEAM_COMPAT_CONFIG" ||
         $1 == "ALSOFT_DRIVERS" ||
         $1 == "LIBVA_DRIVER_NAME" ||
@@ -4098,7 +4174,7 @@ fi
 record_benchmark_results() {
     [[ "$BENCH_ACTIVE" -eq 1 && -d "$BENCH_CSV_DIR" ]] || return 0
     local fsr4_active=0
-    if [[ "${PROTON_FSR4_UPGRADE:-0}" -eq 1 || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" -eq 1 ]]; then
+    if [[ "${PROTON_FSR4_UPGRADE:-0}" != "0" || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" == "1" ]]; then
         fsr4_active=1
     fi
     run_host_cmd python3 - "$BENCH_CSV_DIR" "$BENCH_DIR" "${APPID:-unknown}" "${AUTO_CLASS:-standard}" \

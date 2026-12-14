@@ -16,6 +16,7 @@ COMPAT_CACHY_RUN=0
 WITH_AUTO_SYNC=0
 WITH_STEAM_CONTROLLER=0
 WITH_MESA_HOOK=0
+WITH_PROTON_UPDATER=0
 UNINSTALL=0
 
 for arg in "$@"; do
@@ -35,11 +36,14 @@ for arg in "$@"; do
         --with-mesa-hook)
             WITH_MESA_HOOK=1
             ;;
+        --with-proton-updater)
+            WITH_PROTON_UPDATER=1
+            ;;
         --uninstall)
             UNINSTALL=1
             ;;
         --help|-h)
-            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--uninstall]"
+            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-proton-updater] [--uninstall]"
             exit 0
             ;;
         *)
@@ -53,13 +57,16 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
     if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user disable --now steam-auto-profiler-sync.path 2>/dev/null || true
+        systemctl --user disable --now steam-auto-proton-update.timer 2>/dev/null || true
     fi
     rm -f "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.path" \
-        "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service"
+        "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" \
+        "$SYSTEMD_USER_DIR/steam-auto-proton-update.timer" \
+        "$SYSTEMD_USER_DIR/steam-auto-proton-update.service"
     if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi
-    for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
         rm -f "$TARGET_DIR/$script"
         echo "Removed $TARGET_DIR/$script"
     done
@@ -120,7 +127,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         fi
         echo "Removed $PACMAN_HOOKS_DIR/95-steam-auto-profiler-mesa-shaders.hook"
     fi
-    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
         if [[ -e "$SYSTEM_BIN_DIR/$script" || -L "$SYSTEM_BIN_DIR/$script" ]]; then
             if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]]; then
                 rm -f "$SYSTEM_BIN_DIR/$script"
@@ -180,7 +187,7 @@ dlsSharpness = 0.25
 EOF
 fi
 
-for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders; do
+for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
     install -m 755 "$REPO_DIR/bin/$script" "$TARGET_DIR/$script"
     echo "Installed $TARGET_DIR/$script"
 done
@@ -225,7 +232,7 @@ fi
 if [[ "$WITH_NET_BOOST" -eq 1 ]]; then
     USER_NAME="$(id -un)"
     sudo rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
-    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
         sudo install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
         echo "Installed $SYSTEM_BIN_DIR/$script"
     done
@@ -360,6 +367,43 @@ Exec = ${SYSTEM_BIN_DIR}/steam-auto-clean-shaders --hook"
     fi
     echo "Installed Mesa shader-cleanup helper at $SYSTEM_BIN_DIR/steam-auto-clean-shaders"
     echo "Installed Mesa shader-cleanup pacman hook at $MESA_HOOK_FILE"
+fi
+
+if [[ "$WITH_PROTON_UPDATER" -eq 1 ]]; then
+    SYSTEMD_USER_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    mkdir -p "$SYSTEMD_USER_DIR"
+    cat >"$SYSTEMD_USER_DIR/steam-auto-proton-update.service" <<EOF
+[Unit]
+Description=Auto-update Proton-CachyOS SLR compatibility tool (user-space)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$TARGET_DIR/steam-auto-proton-update
+Nice=10
+IOSchedulingClass=idle
+EOF
+    cat >"$SYSTEMD_USER_DIR/steam-auto-proton-update.timer" <<'EOF'
+[Unit]
+Description=Daily check for Proton-CachyOS SLR updates
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] &&
+       command -v systemctl >/dev/null 2>&1 &&
+       systemctl --user daemon-reload 2>/dev/null &&
+       systemctl --user enable --now steam-auto-proton-update.timer 2>/dev/null; then
+        echo "Enabled systemd user Proton-CachyOS updater timer"
+    else
+        echo "Installed systemd user Proton-CachyOS updater units (user session unavailable; enable manually)."
+    fi
 fi
 
 echo "Done! Test with: $TARGET_DIR/steam-auto-run --help"

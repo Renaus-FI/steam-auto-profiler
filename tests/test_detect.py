@@ -1161,6 +1161,68 @@ class DetectTests(unittest.TestCase):
         self.assertNotEqual(rep_slr["class"], "vr")
         self.assertNotEqual(rep_slr["class"], "competitive-anticheat")
 
+    def test_nightly_cachyos_build_without_slr_in_name_detected_via_toolmanifest_and_20261203_profile_keys(self):
+        self.create_game("991050", "Nightly SLR Test", files=("Game.exe",))
+        compat_root = self.home / "compat-nightly"
+        nightly_dir = compat_root / "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"
+        nightly_dir.mkdir(parents=True)
+        (nightly_dir / "version").write_text("1797250000 cachyos-11.0-20261204-base-5-g950d9d16\n", encoding="utf-8")
+        (nightly_dir / "compatibilitytool.vdf").write_text(
+            '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+            encoding="utf-8",
+        )
+        (nightly_dir / "toolmanifest.vdf").write_text(
+            '"manifest"\n{\n  "version" "2"\n  "commandline" "/proton %verb%"\n  "require_tool_appid" "4183110"\n}\n',
+            encoding="utf-8",
+        )
+        native_dir = compat_root / "proton-cachyos-native"
+        native_dir.mkdir(parents=True)
+        (native_dir / "version").write_text("1797250000 cachyos-11.0-20261204-native\n", encoding="utf-8")
+        (native_dir / "toolmanifest.vdf").write_text('"manifest"\n{\n  "version" "2"\n  "commandline" "/proton %verb%"\n}\n', encoding="utf-8")
+
+        cfg_vdf = self.home / ".local/share/Steam/config/config.vdf"
+        cfg_vdf.parent.mkdir(parents=True, exist_ok=True)
+        cfg_vdf.write_text(
+            '"InstallConfigStore"\n{\n  "Software"\n  {\n    "Valve"\n    {\n      "Steam"\n      {\n'
+            '        "CompatToolMapping"\n        {\n          "991050"\n          {\n'
+            '            "name" "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"\n'
+            '          }\n        }\n      }\n    }\n  }\n}\n',
+            encoding="utf-8",
+        )
+        profiles = self.home / ".config" / "steam-auto-profiler" / "profiles"
+        profiles.mkdir(parents=True, exist_ok=True)
+        (profiles / "991050.env").write_text(
+            "PROTON_SPATIAL_SOUND=1\nPROTON_FSR4_UPGRADE=/tmp/amdxcffx64.dll\n",
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env.pop("SAP_PROTON_FLAVOR", None)
+        env.pop("PROTON_FSR4_UPGRADE", None)
+        env.pop("PROTON_SPATIAL_SOUND", None)
+        env.update({
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "SAP_STEAM_CONFIG_VDF": str(cfg_vdf),
+            "SAP_COMPAT_TOOLS_DIRS": str(compat_root),
+            "WAYLAND_DISPLAY": "wayland-0",
+        })
+        res = subprocess.run([str(DETECT), "--inspect", "--json", "991050"], env=env, capture_output=True, text=True, check=True)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["proton_flavor"], "proton-cachyos-slr")
+        self.assertIn("spatialsound", data["proton_add_config"].split(","))
+        self.assertIn("fsr4", data["proton_add_config"].split(","))
+
+        # Native build without require_tool_appid must still be classified as non-SLR proton-cachyos
+        cfg_vdf.write_text(
+            '"InstallConfigStore"\n{\n  "Software"\n  {\n    "Valve"\n    {\n      "Steam"\n      {\n'
+            '        "CompatToolMapping"\n        {\n          "991050"\n          {\n'
+            '            "name" "proton-cachyos-native"\n'
+            '          }\n        }\n      }\n    }\n  }\n}\n',
+            encoding="utf-8",
+        )
+        res_nat = subprocess.run([str(DETECT), "--inspect", "--json", "991050"], env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(res_nat.stdout)["proton_flavor"], "proton-cachyos")
+
 
 if __name__ == "__main__":
     unittest.main()

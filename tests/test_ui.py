@@ -373,6 +373,39 @@ class UiTests(unittest.TestCase):
                 self.assertEqual(res_v3["tool"], "proton-cachyos-11.0-20261203-slr-x86_64_v3")
                 self.assertIn("20261203", res_v3["version"])
                 self.assertIsNone(res_v3["warning"])
+
+                # 5) Nightly build without literal 'slr' in name/version is detected via toolmanifest.vdf require_tool_appid
+                shutil.rmtree(v3_dir)
+                nightly_dir = steam_dir / "compatibilitytools.d" / "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"
+                nightly_dir.mkdir(parents=True)
+                (nightly_dir / "compatibilitytool.vdf").write_text(
+                    '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+                    encoding="utf-8",
+                )
+                (nightly_dir / "version").write_text("1797250000 cachyos-11.0-20261204-base-5-g950d9d16\n", encoding="utf-8")
+                (nightly_dir / "toolmanifest.vdf").write_text(
+                    '"manifest"\n{\n  "version" "2"\n  "commandline" "/proton %verb%"\n  "require_tool_appid" "4183110"\n}\n',
+                    encoding="utf-8",
+                )
+                cfg_vdf.write_text(
+                    '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                    '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+                    '\t\t\t\t\t"1172620"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-11.0-20261204-base-5-g950d9d16-x86_64_v3"\n\t\t\t\t\t}\n'
+                    '\t\t\t\t}\n'
+                    '\t\t\t}\n\t\t}\n\t}\n}\n',
+                    encoding="utf-8",
+                )
+                self.assertTrue(backend.detect_system_profile()["proton_cachyos_slr"])
+                res_nightly = backend.check_sot_compat_tool()
+                self.assertIsNone(res_nightly["warning"])
+
+                # 6) Native build without require_tool_appid or 'slr' is NOT marked as proton_cachyos_slr
+                shutil.rmtree(nightly_dir)
+                nat_dir = steam_dir / "compatibilitytools.d" / "proton-cachyos-native"
+                nat_dir.mkdir(parents=True)
+                (nat_dir / "version").write_text("1797250000 cachyos-11.0-20261204-native\n", encoding="utf-8")
+                (nat_dir / "toolmanifest.vdf").write_text('"manifest"\n{\n  "version" "2"\n}\n', encoding="utf-8")
+                self.assertFalse(backend.detect_system_profile()["proton_cachyos_slr"])
             finally:
                 if orig_compat_env is None:
                     os.environ.pop("SAP_COMPAT_TOOLS_DIRS", None)

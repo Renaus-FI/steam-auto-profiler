@@ -1,0 +1,1147 @@
+#!/usr/bin/env python3
+"""Automated user-space updater for Proton-CachyOS SLR compatibility builds."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+DEFAULT_API_URL = "https://api.github.com/repos/CachyOS/proton-cachyos/releases?per_page=15"
+DEFAULT_SLOT_NAME = "proton-cachyos-auto-slr"
+DEFAULT_CHANNEL = "stable"
+DEFAULT_ARCH = "auto"
+DEFAULT_KEEP_FALLBACKS = 1
+USER_AGENT = "steam-auto-profiler/steam-auto-proton-update"
+
+VERSION_RE = re.compile(
+    r"cachyos-(\d+)\.(\d+)-(\d{8})(?:-(base)-(\d+)-g([0-9a-fA-F]+)|-(slr|native|nightly))?",
+    re.IGNORECASE,
+)
+ASSET_VERSION_RE = re.compile(
+    r"proton-cachyos-(\d+)\.(\d+)-(\d{8})(?:-(base)-(\d+)-g([0-9a-fA-F]+)|-(slr|native))?-(x86_64_v3|x86_64)\.tar\.xz$",
+    re.IGNORECASE,
+)
+REQUIRE_TOOL_APPID_RE = re.compile(r'"require_tool_appid"\s+"(\d+)"', re.IGNORECASE)
+MANAGED_META_FILE = ".sap-managed.json"
+
+
+def default_config_path() -> Path:
+    xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg_cfg) if xdg_cfg else Path.home() / ".config"
+    return base / "steam-auto-profiler" / "proton-updater.conf"
+
+
+def default_compat_dir() -> Path:
+    return Path.home() / ".local" / "share" / "Steam" / "compatibilitytools.d"
+
+
+def default_steam_config_vdf(compat_dir: Path | None = None) -> Path:
+    if compat_dir is not None:
+        candidate = compat_dir.parent / "config" / "config.vdf"
+        if candidate.exists():
+            return candidate
+    for cand in (
+        Path.home() / ".local" / "share" / "Steam" / "config" / "config.vdf",
+        Path.home() / ".steam" / "steam" / "config" / "config.vdf",
+    ):
+        if cand.exists():
+            return cand
+    return (compat_dir.parent if compat_dir is not None else Path.home() / ".local" / "share" / "Steam") / "config" / "config.vdf"
+
+
+def load_config(path: Path) -> dict[str, str]:
+    cfg = {
+        "CHANNEL": DEFAULT_CHANNEL,
+        "ARCH": DEFAULT_ARCH,
+        "KEEP_FALLBACKS": str(DEFAULT_KEEP_FALLBACKS),
+        "SLOT_NAME": DEFAULT_SLOT_NAME,
+    }
+    if not path.is_file():
+        return cfg
+    try:
+        raw = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return cfg
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip().upper()
+        val = val.strip().strip('"').strip("'")
+        if key in cfg and val:
+            cfg[key] = val
+    if cfg["CHANNEL"] not in ("stable", "nightly"):
+        cfg["CHANNEL"] = DEFAULT_CHANNEL
+    if cfg["ARCH"] not in ("auto", "x86_64_v3", "x86_64"):
+        cfg["ARCH"] = DEFAULT_ARCH
+    try:
+        cfg["KEEP_FALLBACKS"] = str(max(1, int(cfg["KEEP_FALLBACKS"])))
+    except ValueError:
+        cfg["KEEP_FALLBACKS"] = str(DEFAULT_KEEP_FALLBACKS)
+    return cfg
+
+
+def save_config(path: Path, cfg: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = (
+        "# Managed by steam-auto-proton-update\n"
+        f"CHANNEL={cfg['CHANNEL']}\n"
+        f"ARCH={cfg['ARCH']}\n"
+        f"KEEP_FALLBACKS={cfg['KEEP_FALLBACKS']}\n"
+        f"SLOT_NAME={cfg['SLOT_NAME']}\n"
+    )
+    fd, tmp_name = tempfile.mkstemp(prefix=".proton-updater-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def detect_cpu_arch() -> str:
+    ld_so = Path("/lib/ld-linux-x86-64.so.2")
+    if ld_so.exists():
+        try:
+            res = subprocess.run(
+                [str(ld_so), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            combined = res.stdout + "\n" + res.stderr
+            if "x86-64-v3 (supported" in combined or "x86-64-v4 (supported" in combined:
+                return "x86_64_v3"
+        except (OSError, subprocess.SubprocessError):
+            pass
+    cpuinfo = Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        try:
+            text = cpuinfo.read_text(encoding="utf-8", errors="ignore")
+            for line in text.splitlines():
+                if line.startswith("flags"):
+                    flags = set(line.split(":", 1)[1].split())
+                    if {"avx2", "bmi1", "bmi2", "fma", "movbe", "xsave"}.issubset(flags):
+                        return "x86_64_v3"
+                    break
+        except OSError:
+            pass
+    return "x86_64"
+
+
+def resolve_arch(arch_opt: str) -> str:
+    if arch_opt in ("x86_64_v3", "x86_64"):
+        return arch_opt
+    return detect_cpu_arch()
+
+
+def parse_proton_version(text: str) -> dict[str, Any] | None:
+    if not text:
+        return None
+    m = ASSET_VERSION_RE.search(text.strip())
+    if m:
+        major = int(m.group(1))
+        minor = int(m.group(2))
+        date_int = int(m.group(3))
+        is_base = m.group(4) is not None
+        commits = int(m.group(5)) if m.group(5) else 0
+        git_hash = (m.group(6) or "").lower()
+        flavor = (m.group(7) or "").lower()
+        is_nightly = is_base
+        if is_base:
+            canonical = f"cachyos-{major}.{minor}-{date_int}-base-{commits}-g{git_hash}"
+        elif flavor:
+            canonical = f"cachyos-{major}.{minor}-{date_int}-{flavor}"
+        else:
+            canonical = f"cachyos-{major}.{minor}-{date_int}"
+        return {
+            "major": major,
+            "minor": minor,
+            "date": date_int,
+            "is_nightly": is_nightly,
+            "commits": commits,
+            "git_hash": git_hash,
+            "canonical": canonical,
+            "order": (major, minor, date_int, 0 if is_nightly else 1, commits),
+        }
+
+    m2 = VERSION_RE.search(text.strip())
+    if not m2:
+        return None
+    major = int(m2.group(1))
+    minor = int(m2.group(2))
+    date_int = int(m2.group(3))
+    is_base = m2.group(4) is not None
+    commits = int(m2.group(5)) if m2.group(5) else 0
+    git_hash = (m2.group(6) or "").lower()
+    flavor = (m2.group(7) or "").lower()
+    is_nightly = is_base or flavor == "nightly"
+    if is_base:
+        canonical = f"cachyos-{major}.{minor}-{date_int}-base-{commits}-g{git_hash}"
+    elif flavor:
+        canonical = f"cachyos-{major}.{minor}-{date_int}-{flavor}"
+    else:
+        canonical = f"cachyos-{major}.{minor}-{date_int}"
+    return {
+        "major": major,
+        "minor": minor,
+        "date": date_int,
+        "is_nightly": is_nightly,
+        "commits": commits,
+        "git_hash": git_hash,
+        "canonical": canonical,
+        "order": (major, minor, date_int, 0 if is_nightly else 1, commits),
+    }
+
+
+def is_slr_compat_dir(entry: Path) -> bool:
+    if not entry.is_dir():
+        return False
+    low_name = entry.name.lower()
+    if "slr" in low_name:
+        return True
+    ver_file = entry / "version"
+    if ver_file.is_file():
+        try:
+            if "slr" in ver_file.read_text(encoding="utf-8", errors="ignore").lower():
+                return True
+        except OSError:
+            pass
+    manifest = entry / "toolmanifest.vdf"
+    if manifest.is_file():
+        try:
+            if REQUIRE_TOOL_APPID_RE.search(manifest.read_text(encoding="utf-8", errors="ignore")):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def read_build_version_info(entry: Path) -> dict[str, Any] | None:
+    if not entry.is_dir():
+        return None
+    meta_file = entry / MANAGED_META_FILE
+    meta: dict[str, Any] = {}
+    if meta_file.is_file():
+        try:
+            meta = json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+    ver_text = ""
+    ver_file = entry / "version"
+    if ver_file.is_file():
+        try:
+            ver_text = ver_file.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            pass
+    parsed = (
+        parse_proton_version(meta.get("canonical_version", ""))
+        or parse_proton_version(ver_text)
+        or parse_proton_version(entry.name)
+    )
+    if not parsed:
+        return None
+    return {
+        **parsed,
+        "raw_version": ver_text or meta.get("canonical_version", entry.name),
+        "published_at": str(meta.get("published_at", "")),
+        "channel": str(meta.get("channel", "")),
+        "arch": str(meta.get("arch", "")),
+        "path": str(entry),
+    }
+
+
+def _open_url(url: str, timeout: int = 30) -> Any:
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        req.add_header("Authorization", f"Bearer {token}")
+        req.add_header("Accept", "application/vnd.github+json")
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def fetch_releases(api_url: str, releases_file: Path | None) -> list[dict[str, Any]]:
+    if releases_file is not None:
+        data = json.loads(releases_file.read_text(encoding="utf-8"))
+    else:
+        with _open_url(api_url, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    if isinstance(data, dict):
+        return [data]
+    if not isinstance(data, list):
+        raise ValueError("GitHub releases payload must be a JSON list")
+    return data
+
+
+def _match_release_assets(assets: list[dict[str, Any]], arch: str) -> tuple[dict[str, Any], dict[str, Any], str] | None:
+    by_name = {
+        str(a.get("name", "")): a
+        for a in assets
+        if isinstance(a, dict) and a.get("name") and a.get("browser_download_url")
+    }
+    arch_candidates = ["x86_64_v3", "x86_64"] if arch == "x86_64_v3" else ["x86_64"]
+    for candidate_arch in arch_candidates:
+        suffix = f"-{candidate_arch}.tar.xz"
+        for name, asset in by_name.items():
+            low = name.lower()
+            if not low.startswith("proton-cachyos-"):
+                continue
+            if "-llvm" in low or "-arm64" in low or "-native" in low:
+                continue
+            if not low.endswith(suffix):
+                continue
+            if candidate_arch == "x86_64" and low.endswith("-x86_64_v3.tar.xz"):
+                continue
+            stem = name[: -len(".tar.xz")]
+            sha_asset = by_name.get(f"{stem}.sha512sum")
+            if sha_asset is None:
+                continue
+            return asset, sha_asset, candidate_arch
+    return None
+
+
+def select_release_and_assets(
+    releases: list[dict[str, Any]],
+    channel: str,
+    arch: str,
+) -> dict[str, Any] | None:
+    best: dict[str, Any] | None = None
+    best_sort_key: tuple[Any, ...] | None = None
+
+    for rel in releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        is_prerelease = bool(rel.get("prerelease"))
+        if channel == "stable" and is_prerelease:
+            continue
+        assets = rel.get("assets") or []
+        matched = _match_release_assets(assets, arch)
+        if not matched:
+            continue
+        tar_asset, sha_asset, matched_arch = matched
+        tar_name = str(tar_asset["name"])
+        tag_name = str(rel.get("tag_name") or "")
+        body = str(rel.get("body") or "")
+        parsed = (
+            parse_proton_version(tar_name)
+            or parse_proton_version(body)
+            or parse_proton_version(tag_name)
+        )
+        if not parsed:
+            continue
+        if channel == "stable" and parsed["is_nightly"]:
+            continue
+        published_at = str(rel.get("published_at") or "")
+        sort_key = (*parsed["order"], published_at)
+        if best_sort_key is None or sort_key > best_sort_key:
+            best_sort_key = sort_key
+            best = {
+                "tag_name": tag_name,
+                "name": str(rel.get("name") or tag_name),
+                "prerelease": is_prerelease,
+                "published_at": published_at,
+                "tar_asset": tar_asset,
+                "sha_asset": sha_asset,
+                "arch": matched_arch,
+                "version_info": parsed,
+            }
+    return best
+
+
+def read_compat_tool_mapping(config_vdf: Path) -> set[str]:
+    if not config_vdf.is_file():
+        return set()
+    try:
+        text = config_vdf.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return set()
+
+    tokens: list[tuple[str, str]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif c == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl + 1
+        elif c in "{}":
+            tokens.append(("B", c))
+            i += 1
+        elif c == '"':
+            j = i + 1
+            parts: list[str] = []
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    parts.append(text[j + 1])
+                    j += 2
+                elif text[j] == '"':
+                    break
+                else:
+                    parts.append(text[j])
+                    j += 1
+            tokens.append(("S", "".join(parts)))
+            i = j + 1
+        else:
+            j = i
+            while j < n and not text[j].isspace() and text[j] not in '{}"':
+                j += 1
+            tokens.append(("S", text[i:j]))
+            i = j
+
+    stack: list[str] = []
+    pending: str | None = None
+    tools: set[str] = set()
+    for kind, val in tokens:
+        if kind == "S":
+            if pending is None:
+                pending = val
+            else:
+                if len(stack) >= 2 and stack[-2] == "compattoolmapping" and pending.lower() == "name":
+                    cleaned = val.strip()
+                    if cleaned:
+                        tools.add(cleaned)
+                pending = None
+        elif kind == "B" and val == "{":
+            stack.append((pending or "").lower())
+            pending = None
+        elif kind == "B" and val == "}":
+            if stack:
+                stack.pop()
+            pending = None
+    return tools
+
+
+def is_game_running() -> tuple[bool, str]:
+    pgrep_bin = shutil.which("pgrep")
+    if not pgrep_bin:
+        return False, ""
+    own_pids = {os.getpid(), os.getppid()}
+    checks = [
+        (["-x", "wineserver"], "wineserver"),
+        (["-f", r"wine(64)?-preloader"], "wine-preloader"),
+        (["-f", "pressure-vessel-wrap"], "pressure-vessel-wrap"),
+        (["-f", "SteamLaunch AppId="], "SteamLaunch"),
+    ]
+    for args, label in checks:
+        try:
+            res = subprocess.run([pgrep_bin, *args], capture_output=True, text=True, check=False)
+        except OSError:
+            continue
+        if res.returncode != 0:
+            continue
+        lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+        if not lines:
+            return True, label
+        for ln in lines:
+            try:
+                pid = int(ln)
+            except ValueError:
+                return True, label
+            if pid in own_pids:
+                continue
+            cmdline_path = Path(f"/proc/{pid}/cmdline")
+            if cmdline_path.is_file():
+                try:
+                    cmd = cmdline_path.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
+                    if "steam-auto-proton-update" in cmd or "unittest" in cmd:
+                        continue
+                except OSError:
+                    pass
+            return True, f"{label} (pid {pid})"
+    return False, ""
+
+
+def find_system_slr_builds(system_compat_dir: Path) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    if not system_compat_dir.is_dir():
+        return results
+    try:
+        entries = sorted(system_compat_dir.iterdir())
+    except OSError:
+        return results
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        low = entry.name.lower()
+        if "cachyos" not in low:
+            ver_file = entry / "version"
+            if not ver_file.is_file():
+                continue
+            try:
+                if "cachyos" not in ver_file.read_text(encoding="utf-8", errors="ignore").lower():
+                    continue
+            except OSError:
+                continue
+        if not is_slr_compat_dir(entry):
+            continue
+        info = read_build_version_info(entry)
+        if info:
+            results.append(info)
+    return results
+
+
+def find_local_unmanaged_slr_builds(compat_dir: Path, builds_dir: Path, slot_name: str) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    if not compat_dir.is_dir():
+        return results
+    resolved_builds = builds_dir.resolve() if builds_dir.exists() else builds_dir
+    try:
+        entries = sorted(compat_dir.iterdir())
+    except OSError:
+        return results
+    for entry in entries:
+        if entry.name == slot_name:
+            continue
+        if not entry.is_dir():
+            continue
+        try:
+            if resolved_builds in entry.resolve().parents:
+                continue
+        except OSError:
+            pass
+        low = entry.name.lower()
+        if "cachyos" not in low:
+            ver_file = entry / "version"
+            if not ver_file.is_file():
+                continue
+            try:
+                if "cachyos" not in ver_file.read_text(encoding="utf-8", errors="ignore").lower():
+                    continue
+            except OSError:
+                continue
+        if not is_slr_compat_dir(entry):
+            continue
+        info = read_build_version_info(entry)
+        if info:
+            results.append(info)
+    return results
+
+
+def list_managed_builds(builds_dir: Path) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    if not builds_dir.is_dir():
+        return results
+    try:
+        entries = sorted(builds_dir.iterdir())
+    except OSError:
+        return results
+    for entry in entries:
+        if not entry.is_dir():
+            continue
+        info = read_build_version_info(entry)
+        if info:
+            results.append(info)
+    results.sort(key=lambda item: (*item["order"], item.get("published_at", ""), item["path"]), reverse=True)
+    return results
+
+
+def resolve_active_managed_build(compat_dir: Path, builds_dir: Path, slot_name: str) -> Path | None:
+    slot_path = compat_dir / slot_name
+    if not slot_path.is_symlink():
+        return None
+    try:
+        target = slot_path.resolve()
+        builds_resolved = builds_dir.resolve()
+        if builds_resolved in target.parents and target.is_dir():
+            return target
+    except OSError:
+        return None
+    return None
+
+
+def _build_matches_upstream(local_info: dict[str, Any], upstream: dict[str, Any]) -> bool:
+    up_v = upstream["version_info"]
+    if local_info["order"] < up_v["order"]:
+        return False
+    if local_info["order"] > up_v["order"]:
+        return True
+    # Equal ordering tuple: check hash / published_at for nightly re-spins
+    if up_v["git_hash"] and local_info.get("git_hash") and up_v["git_hash"] != local_info["git_hash"]:
+        up_pub = upstream.get("published_at", "")
+        loc_pub = local_info.get("published_at", "")
+        if up_pub and loc_pub:
+            return loc_pub >= up_pub
+        return False
+    return True
+
+
+def _download_file(url: str, dest: Path) -> None:
+    with _open_url(url, timeout=120) as resp, dest.open("wb") as out:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            out.write(chunk)
+
+
+def _parse_sha512sum(text: str, expected_filename: str) -> str:
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split()
+        digest = parts[0].lower()
+        if len(digest) != 128 or any(ch not in "0123456789abcdef" for ch in digest):
+            continue
+        if len(parts) == 1:
+            return digest
+        fname = parts[-1].lstrip("*")
+        if Path(fname).name == expected_filename:
+            return digest
+    raise ValueError(f"Could not find valid SHA-512 digest for {expected_filename}")
+
+
+def verify_sha512(tar_path: Path, expected_digest: str) -> str:
+    h = hashlib.sha512()
+    with tar_path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    actual = h.hexdigest().lower()
+    if actual != expected_digest.lower():
+        raise ValueError(f"SHA-512 mismatch: expected {expected_digest}, got {actual}")
+    return actual
+
+
+def safe_extract_tar_xz(tar_path: Path, extract_root: Path) -> Path:
+    extract_root_resolved = extract_root.resolve()
+    with tarfile.open(tar_path, mode="r:xz") as tf:
+        members = tf.getmembers()
+        if not members:
+            raise ValueError("Tarball is empty")
+        for member in members:
+            raw_name = member.name
+            if raw_name.startswith(("/", "\\")):
+                raise ValueError(f"Unsafe absolute tar member path: {raw_name}")
+            norm_parts = Path(raw_name).parts
+            if ".." in norm_parts:
+                raise ValueError(f"Unsafe path traversal in tar member: {raw_name}")
+            target = (extract_root_resolved / raw_name).resolve()
+            if target != extract_root_resolved and extract_root_resolved not in target.parents:
+                raise ValueError(f"Tar member escapes extraction root: {raw_name}")
+            if member.issym() or member.islnk():
+                link = member.linkname
+                if link.startswith(("/", "\\")):
+                    raise ValueError(f"Unsafe absolute link target in tar: {raw_name} -> {link}")
+                base_dir = target if member.islnk() else target.parent
+                link_base = extract_root_resolved if member.islnk() else base_dir
+                resolved_link = (link_base / link).resolve()
+                if resolved_link != extract_root_resolved and extract_root_resolved not in resolved_link.parents:
+                    raise ValueError(f"Tar link escapes extraction root: {raw_name} -> {link}")
+            if member.isdev() or member.isfifo():
+                raise ValueError(f"Unsupported special file in tar: {raw_name}")
+        tf.extractall(extract_root_resolved, filter="fully_trusted")
+
+    top_dirs = [p for p in extract_root_resolved.iterdir() if p.is_dir()]
+    if len(top_dirs) == 1 and (top_dirs[0] / "proton").exists():
+        return top_dirs[0]
+    if (extract_root_resolved / "proton").exists():
+        return extract_root_resolved
+    raise ValueError("Extracted archive does not contain a valid Proton directory")
+
+
+def rewrite_compatibilitytool_vdf(build_dir: Path, slot_name: str, display_name: str) -> None:
+    vdf_path = build_dir / "compatibilitytool.vdf"
+    content = (
+        '"compatibilitytools"\n'
+        "{\n"
+        '  "compat_tools"\n'
+        "  {\n"
+        f'    "{slot_name}"\n'
+        "    {\n"
+        '      "install_path" "."\n'
+        f'      "display_name" "{display_name}"\n'
+        '      "from_oslist"  "windows"\n'
+        '      "to_oslist"    "linux"\n'
+        "    }\n"
+        "  }\n"
+        "}\n"
+    )
+    vdf_path.write_text(content, encoding="utf-8")
+
+
+def validate_proton_build_dir(build_dir: Path) -> None:
+    for req in ("proton", "toolmanifest.vdf", "version", "compatibilitytool.vdf"):
+        if not (build_dir / req).is_file():
+            raise ValueError(f"Missing required Proton file: {req}")
+    manifest_text = (build_dir / "toolmanifest.vdf").read_text(encoding="utf-8", errors="ignore")
+    if not REQUIRE_TOOL_APPID_RE.search(manifest_text):
+        raise ValueError("toolmanifest.vdf is missing require_tool_appid (not an SLR build)")
+
+
+def atomic_swap_slot_symlink(compat_dir: Path, slot_name: str, target_build_dir: Path) -> None:
+    compat_dir.mkdir(parents=True, exist_ok=True)
+    slot_path = compat_dir / slot_name
+    if slot_path.exists() and not slot_path.is_symlink():
+        raise RuntimeError(f"Refusing to replace non-symlink directory at {slot_path}")
+    rel_target = os.path.relpath(target_build_dir.resolve(), compat_dir.resolve())
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{slot_name}-", dir=str(compat_dir))
+    os.close(fd)
+    os.unlink(tmp_name)
+    os.symlink(rel_target, tmp_name)
+    os.replace(tmp_name, slot_path)
+
+
+def prune_managed_builds(
+    builds_dir: Path,
+    active_build: Path | None,
+    keep_fallbacks: int,
+    referenced_tools: set[str],
+    slot_name: str,
+) -> list[str]:
+    removed: list[str] = []
+    builds = list_managed_builds(builds_dir)
+    if not builds:
+        return removed
+    active_resolved = active_build.resolve() if active_build else None
+    keep_count = max(1, keep_fallbacks)
+    kept_fallbacks = 0
+    for item in builds:
+        bpath = Path(item["path"]).resolve()
+        if active_resolved is not None and bpath == active_resolved:
+            continue
+        if bpath.name in referenced_tools:
+            continue
+        if kept_fallbacks < keep_count:
+            kept_fallbacks += 1
+            continue
+        shutil.rmtree(bpath)
+        removed.append(bpath.name)
+    return removed
+
+
+def cleanup_on_system_catchup(
+    compat_dir: Path,
+    builds_dir: Path,
+    slot_name: str,
+    referenced_tools: set[str],
+) -> tuple[bool, list[str], str]:
+    slot_path = compat_dir / slot_name
+    if slot_name in referenced_tools:
+        active = resolve_active_managed_build(compat_dir, builds_dir, slot_name)
+        removed = prune_managed_builds(builds_dir, active, 1, referenced_tools, slot_name)
+        return (
+            False,
+            removed,
+            f"System proton-cachyos-slr caught up, but '{slot_name}' is referenced in config.vdf; keeping active slot.",
+        )
+
+    removed: list[str] = []
+    if slot_path.is_symlink():
+        slot_path.unlink()
+    if builds_dir.is_dir():
+        for entry in sorted(builds_dir.iterdir()):
+            if entry.name in referenced_tools:
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry)
+                removed.append(entry.name)
+        try:
+            if not any(builds_dir.iterdir()):
+                builds_dir.rmdir()
+            store_root = builds_dir.parent
+            staging = store_root / "staging"
+            if staging.is_dir() and not any(staging.iterdir()):
+                staging.rmdir()
+            if store_root.is_dir() and not any(store_root.iterdir()):
+                store_root.rmdir()
+        except OSError:
+            pass
+    return True, removed, "System proton-cachyos-slr caught up; cleaned up redundant local slot."
+
+
+def stage_and_install_release(
+    release: dict[str, Any],
+    store_dir: Path,
+    slot_name: str,
+    channel: str,
+) -> Path:
+    builds_dir = store_dir / "builds"
+    staging_parent = store_dir / "staging"
+    builds_dir.mkdir(parents=True, exist_ok=True)
+    staging_parent.mkdir(parents=True, exist_ok=True)
+
+    tar_asset = release["tar_asset"]
+    sha_asset = release["sha_asset"]
+    tar_name = str(tar_asset["name"])
+    build_dir_name = tar_name[: -len(".tar.xz")]
+    final_build_dir = builds_dir / build_dir_name
+
+    stage_dir = Path(tempfile.mkdtemp(prefix="stage-", dir=str(staging_parent)))
+    try:
+        sha_path = stage_dir / str(sha_asset["name"])
+        tar_path = stage_dir / tar_name
+        _download_file(str(sha_asset["browser_download_url"]), sha_path)
+        expected_digest = _parse_sha512sum(sha_path.read_text(encoding="utf-8", errors="ignore"), tar_name)
+        _download_file(str(tar_asset["browser_download_url"]), tar_path)
+        actual_digest = verify_sha512(tar_path, expected_digest)
+
+        extract_root = stage_dir / "extracted"
+        extract_root.mkdir(parents=True, exist_ok=True)
+        extracted_proton = safe_extract_tar_xz(tar_path, extract_root)
+        validate_proton_build_dir(extracted_proton)
+
+        vinfo = release["version_info"]
+        short_ver = vinfo["canonical"].removeprefix("cachyos-")
+        if vinfo["is_nightly"]:
+            display_name = f"Proton-CachyOS Auto [nightly] ({short_ver} {release['arch']})"
+        else:
+            display_name = f"Proton-CachyOS Auto ({short_ver} {release['arch']})"
+        rewrite_compatibilitytool_vdf(extracted_proton, slot_name, display_name)
+
+        meta = {
+            "channel": channel,
+            "tag_name": release["tag_name"],
+            "published_at": release["published_at"],
+            "canonical_version": vinfo["canonical"],
+            "arch": release["arch"],
+            "sha512": actual_digest,
+            "installed_at": datetime.now(timezone.utc).isoformat(),
+            "slot_name": slot_name,
+        }
+        (extracted_proton / MANAGED_META_FILE).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+        if final_build_dir.exists():
+            backup_old = stage_dir / "old-replaced"
+            os.replace(final_build_dir, backup_old)
+        os.replace(extracted_proton, final_build_dir)
+        return final_build_dir
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
+
+
+def run_rollback(
+    compat_dir: Path,
+    store_dir: Path,
+    slot_name: str,
+    ignore_running: bool,
+    dry_run: bool,
+) -> dict[str, Any]:
+    builds_dir = store_dir / "builds"
+    builds = list_managed_builds(builds_dir)
+    active = resolve_active_managed_build(compat_dir, builds_dir, slot_name)
+    active_resolved = active.resolve() if active else None
+
+    candidates = [b for b in builds if active_resolved is None or Path(b["path"]).resolve() != active_resolved]
+    if not candidates:
+        return {
+            "status": "error",
+            "action": "rollback_unavailable",
+            "message": "No previous managed fallback build available for rollback.",
+        }
+
+    running, proc_info = (False, "") if ignore_running else is_game_running()
+    if running:
+        return {
+            "status": "deferred",
+            "action": "deferred_running_game",
+            "message": f"Deferred rollback because game/Wine process is active: {proc_info}",
+        }
+
+    target_info = candidates[0]
+    target_path = Path(target_info["path"])
+    if not dry_run:
+        atomic_swap_slot_symlink(compat_dir, slot_name, target_path)
+    return {
+        "status": "ok",
+        "action": "dry_run_rollback" if dry_run else "rolled_back",
+        "target_version": target_info["canonical"],
+        "target_path": str(target_path),
+        "message": f"{'Would roll back' if dry_run else 'Rolled back'} {slot_name} to {target_info['canonical']}",
+    }
+
+
+def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    cfg_path = Path(args.config) if args.config else default_config_path()
+    cfg = load_config(cfg_path)
+
+    if args.set_channel:
+        cfg["CHANNEL"] = args.set_channel
+        if args.arch:
+            cfg["ARCH"] = args.arch
+        if args.keep_fallbacks is not None:
+            cfg["KEEP_FALLBACKS"] = str(max(1, args.keep_fallbacks))
+        save_config(cfg_path, cfg)
+        if not args.apply:
+            return 0, {
+                "status": "ok",
+                "action": "channel_updated",
+                "channel": cfg["CHANNEL"],
+                "config": str(cfg_path),
+                "message": f"Channel set to '{cfg['CHANNEL']}' in {cfg_path}",
+            }
+
+    channel = args.channel or cfg["CHANNEL"]
+    arch = resolve_arch(args.arch or cfg["ARCH"])
+    keep_fallbacks = max(1, args.keep_fallbacks if args.keep_fallbacks is not None else int(cfg["KEEP_FALLBACKS"]))
+    slot_name = cfg["SLOT_NAME"]
+
+    compat_dir = Path(args.compat_dir) if args.compat_dir else default_compat_dir()
+    store_dir = Path(args.store_dir) if args.store_dir else (compat_dir.parent / "proton-cachyos-auto-store")
+    builds_dir = store_dir / "builds"
+    system_compat_dir = Path(args.system_compat_dir) if args.system_compat_dir else Path("/usr/share/steam/compatibilitytools.d")
+    steam_cfg_vdf = Path(args.steam_config_vdf) if args.steam_config_vdf else default_steam_config_vdf(compat_dir)
+
+    if args.rollback:
+        res = run_rollback(compat_dir, store_dir, slot_name, args.ignore_running, args.check or args.dry_run)
+        return (1 if res["status"] == "error" else 0), res
+
+    referenced_tools = read_compat_tool_mapping(steam_cfg_vdf)
+    active_managed = resolve_active_managed_build(compat_dir, builds_dir, slot_name)
+    managed_builds = list_managed_builds(builds_dir)
+    system_builds = find_system_slr_builds(system_compat_dir)
+    local_unmanaged = find_local_unmanaged_slr_builds(compat_dir, builds_dir, slot_name)
+
+    if args.cleanup_only:
+        running, proc_info = (False, "") if args.ignore_running else is_game_running()
+        if running:
+            return 0, {
+                "status": "deferred",
+                "action": "deferred_running_game",
+                "message": f"Cleanup deferred because game/Wine process is active: {proc_info}",
+            }
+        removed = prune_managed_builds(builds_dir, active_managed, keep_fallbacks, referenced_tools, slot_name)
+        return 0, {
+            "status": "ok",
+            "action": "cleanup_only",
+            "removed": removed,
+            "message": f"Cleanup finished (removed {len(removed)} old build(s)).",
+        }
+
+    releases_file = Path(args.releases_file) if args.releases_file else None
+    releases = fetch_releases(args.api_url, releases_file)
+    upstream = select_release_and_assets(releases, channel, arch)
+    if upstream is None:
+        return 1, {
+            "status": "error",
+            "action": "no_matching_release",
+            "channel": channel,
+            "arch": arch,
+            "message": f"No matching Proton-CachyOS SLR release found for channel={channel}, arch={arch}.",
+        }
+
+    up_ver = upstream["version_info"]
+    dry_run = bool(args.check or args.dry_run)
+
+    # Check if system package caught up on stable channel
+    system_latest = max(system_builds, key=lambda b: b["order"], default=None)
+    if channel == "stable" and not args.force and system_latest and _build_matches_upstream(system_latest, upstream):
+        running, proc_info = (False, "") if args.ignore_running else is_game_running()
+        removed: list[str] = []
+        cleaned_slot = False
+        msg = f"System build {system_latest['canonical']} is already up to date with upstream {up_ver['canonical']}."
+        if active_managed or managed_builds:
+            if running:
+                return 0, {
+                    "status": "deferred",
+                    "action": "system_caught_up_deferred",
+                    "channel": channel,
+                    "arch": arch,
+                    "upstream": up_ver["canonical"],
+                    "system": system_latest["canonical"],
+                    "message": f"{msg} Cleanup deferred while game is running ({proc_info}).",
+                }
+            if not dry_run:
+                cleaned_slot, removed, cleanup_msg = cleanup_on_system_catchup(
+                    compat_dir, builds_dir, slot_name, referenced_tools
+                )
+                msg = f"{msg} {cleanup_msg}"
+            else:
+                msg = f"{msg} Would clean up superseded local slot if unreferenced."
+        return 0, {
+            "status": "ok",
+            "action": "system_up_to_date",
+            "channel": channel,
+            "arch": arch,
+            "upstream": up_ver["canonical"],
+            "system": system_latest["canonical"],
+            "cleaned_slot": cleaned_slot,
+            "removed": removed,
+            "message": msg,
+        }
+
+    # Check if managed slot or staged build or local unmanaged build already satisfies upstream
+    active_info = read_build_version_info(active_managed) if active_managed else None
+    if not args.force and active_info and _build_matches_upstream(active_info, upstream):
+        running, proc_info = (False, "") if args.ignore_running else is_game_running()
+        removed = []
+        if not dry_run and not running:
+            removed = prune_managed_builds(builds_dir, active_managed, keep_fallbacks, referenced_tools, slot_name)
+        return 0, {
+            "status": "ok",
+            "action": "up_to_date",
+            "channel": channel,
+            "arch": arch,
+            "upstream": up_ver["canonical"],
+            "active": active_info["canonical"],
+            "removed": removed,
+            "message": f"Managed slot '{slot_name}' is already up to date ({active_info['canonical']}).",
+        }
+
+    # If a matching build is already staged in builds_dir (e.g. deferred earlier while game ran), activate it
+    staged_match = next((b for b in managed_builds if _build_matches_upstream(b, upstream)), None)
+    if not args.force and staged_match:
+        running, proc_info = (False, "") if args.ignore_running else is_game_running()
+        if running:
+            return 0, {
+                "status": "deferred",
+                "action": "activation_deferred_running_game",
+                "channel": channel,
+                "arch": arch,
+                "upstream": up_ver["canonical"],
+                "staged_path": staged_match["path"],
+                "message": f"Build {staged_match['canonical']} is already staged; activation deferred while game is running ({proc_info}).",
+            }
+        if not dry_run:
+            atomic_swap_slot_symlink(compat_dir, slot_name, Path(staged_match["path"]))
+            removed = prune_managed_builds(
+                builds_dir, Path(staged_match["path"]), keep_fallbacks, referenced_tools, slot_name
+            )
+        else:
+            removed = []
+        return 0, {
+            "status": "ok",
+            "action": "dry_run_activate_staged" if dry_run else "activated_staged",
+            "channel": channel,
+            "arch": arch,
+            "upstream": up_ver["canonical"],
+            "path": staged_match["path"],
+            "removed": removed,
+            "message": f"{'Would activate' if dry_run else 'Activated'} staged build {staged_match['canonical']} -> {slot_name}.",
+        }
+
+    # Check unmanaged local build (unless user explicitly switched channel to nightly or forced)
+    local_latest = max(local_unmanaged, key=lambda b: b["order"], default=None)
+    if not args.force and local_latest and _build_matches_upstream(local_latest, upstream):
+        return 0, {
+            "status": "ok",
+            "action": "local_unmanaged_up_to_date",
+            "channel": channel,
+            "arch": arch,
+            "upstream": up_ver["canonical"],
+            "local_unmanaged": Path(local_latest["path"]).name,
+            "message": (
+                f"Local build '{Path(local_latest['path']).name}' already satisfies {channel} "
+                f"upstream {up_ver['canonical']}. Use --force to populate managed slot '{slot_name}'."
+            ),
+        }
+
+    if dry_run:
+        return 0, {
+            "status": "ok",
+            "action": "update_available",
+            "channel": channel,
+            "arch": arch,
+            "upstream": up_ver["canonical"],
+            "tag_name": upstream["tag_name"],
+            "asset": upstream["tar_asset"]["name"],
+            "active": active_info["canonical"] if active_info else "",
+            "system": system_latest["canonical"] if system_latest else "",
+            "message": (
+                f"Update available for channel={channel}: {upstream['tar_asset']['name']} "
+                f"({up_ver['canonical']})."
+            ),
+        }
+
+    installed_dir = stage_and_install_release(upstream, store_dir, slot_name, channel)
+    running, proc_info = (False, "") if args.ignore_running else is_game_running()
+    if running:
+        return 0, {
+            "status": "deferred",
+            "action": "staged_deferred_running_game",
+            "channel": channel,
+            "arch": arch,
+            "upstream": up_ver["canonical"],
+            "staged_path": str(installed_dir),
+            "message": (
+                f"Staged {up_ver['canonical']} at {installed_dir}; symlink activation & cleanup "
+                f"deferred while game is running ({proc_info})."
+            ),
+        }
+
+    atomic_swap_slot_symlink(compat_dir, slot_name, installed_dir)
+    removed = prune_managed_builds(builds_dir, installed_dir, keep_fallbacks, referenced_tools, slot_name)
+    return 0, {
+        "status": "ok",
+        "action": "updated",
+        "channel": channel,
+        "arch": arch,
+        "upstream": up_ver["canonical"],
+        "slot": str(compat_dir / slot_name),
+        "target": str(installed_dir),
+        "removed": removed,
+        "message": f"Updated '{slot_name}' -> {installed_dir.name} ({up_ver['canonical']}).",
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Automated user-space updater for Proton-CachyOS SLR compatibility builds."
+    )
+    parser.add_argument("--check", action="store_true", help="Check status against GitHub Releases without modifying files")
+    parser.add_argument("--dry-run", action="store_true", help="Alias for --check")
+    parser.add_argument("--json", action="store_true", help="Output result as JSON")
+    parser.add_argument("--channel", choices=("stable", "nightly"), help="Override release channel for this run")
+    parser.add_argument("--set-channel", choices=("stable", "nightly"), help="Persist release channel in proton-updater.conf")
+    parser.add_argument("--apply", action="store_true", help="Immediately apply update after --set-channel")
+    parser.add_argument("--arch", choices=("auto", "x86_64_v3", "x86_64"), help="Target build architecture")
+    parser.add_argument("--force", action="store_true", help="Download and install into managed slot even if already satisfied")
+    parser.add_argument("--rollback", action="store_true", help="Switch managed slot back to previous fallback build")
+    parser.add_argument("--cleanup-only", action="store_true", help="Prune old managed builds without downloading")
+    parser.add_argument("--keep-fallbacks", type=int, help="Number of fallback builds to keep (minimum 1)")
+    parser.add_argument("--config", help="Override config file path")
+    parser.add_argument("--compat-dir", help="Override Steam compatibilitytools.d path")
+    parser.add_argument("--store-dir", help="Override managed proton-cachyos-auto-store path")
+    parser.add_argument("--system-compat-dir", help="Override system /usr/share/steam/compatibilitytools.d path")
+    parser.add_argument("--steam-config-vdf", help="Override Steam config/config.vdf path")
+    parser.add_argument("--releases-file", help="Read GitHub releases JSON from local file (offline/testing)")
+    parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Override GitHub Releases API URL")
+    parser.add_argument("--ignore-running", action="store_true", help="Skip active Wine/Steam game process guard")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        rc, payload = run_update_workflow(args)
+    except (urllib.error.URLError, ValueError, RuntimeError, OSError, tarfile.TarError) as exc:
+        payload = {"status": "error", "action": "exception", "message": str(exc)}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(payload.get("message", ""))
+    return rc
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

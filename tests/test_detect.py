@@ -986,6 +986,53 @@ class DetectTests(unittest.TestCase):
             tokens = data["proton_add_config"].split(",")
             self.assertNotIn("vkd3dbindlesstb", tokens)
             self.assertNotIn("vkd3dlowlatency", tokens)
+            self.assertNotIn("nativeags", tokens)
+
+            (game_dir / "SeaOfThieves.exe").touch()
+            (game_dir / "Athena" / "Binaries" / "Win64").mkdir(parents=True)
+            (game_dir / "Athena" / "Binaries" / "Win64" / "SoTGame.exe").touch()
+            compat_root = home / "compat-tools"
+            slr_dir = compat_root / "proton-cachyos-11.0-20261203-slr-x86_64_v3"
+            slr_dir.mkdir(parents=True)
+            (slr_dir / "version").write_text("1797191723 cachyos-11.0-20261203-slr\n", encoding="utf-8")
+            (slr_dir / "compatibilitytool.vdf").write_text(
+                '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "proton-cachyos-11.0-20261203-slr-x86_64_v3"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+                encoding="utf-8",
+            )
+            cfg_vdf = home / ".local/share/Steam/config/config.vdf"
+            cfg_vdf.parent.mkdir(parents=True, exist_ok=True)
+            cfg_vdf.write_text(
+                '"InstallConfigStore"\n{\n  "Software"\n  {\n    "Valve"\n    {\n      "Steam"\n      {\n'
+                '        "CompatToolMapping"\n        {\n          "1172620"\n          {\n'
+                '            "name" "proton-cachyos-11.0-20261203-slr-x86_64_v3"\n'
+                '          }\n        }\n      }\n    }\n  }\n}\n',
+                encoding="utf-8",
+            )
+            env_cachy = {
+                **env,
+                "SAP_STEAM_CONFIG_VDF": str(cfg_vdf),
+                "SAP_COMPAT_TOOLS_DIRS": str(compat_root),
+            }
+            env_cachy.pop("SAP_PROTON_FLAVOR", None)
+            res_cachy = subprocess.run(
+                [str(DETECT), "--inspect", "--json", "1172620"],
+                env=env_cachy,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            data_cachy = json.loads(res_cachy.stdout)
+            self.assertEqual(data_cachy["proton_flavor"], "proton-cachyos-slr")
+            self.assertNotIn("nativeags", data_cachy["proton_add_config"].split(","))
+            res_sh = subprocess.run(
+                [str(DETECT), "1172620"],
+                env=env_cachy,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("AUTO_NATIVE_AGS=0\n", res_sh.stdout)
+            self.assertIn("AUTO_PROTON_FLAVOR=proton-cachyos-slr\n", res_sh.stdout)
 
     def test_rockstar_rdr1_2668510_and_rdr2_1174180_guards(self):
         drm = self.home / "drm-rdna4-rdr"

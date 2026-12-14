@@ -4176,6 +4176,104 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("XR_RUNTIME_JSON", dumped)
             self.assertEqual(dumped.get("VR_PATHREG_OVERRIDE"), "")
 
+    def test_versioned_cachyos_slr_20261203_and_dangling_mapping_doctor_and_sot_nativeags(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            steam_dir = home / ".local" / "share" / "Steam"
+            steamapps = steam_dir / "steamapps"
+            game_dir = steamapps / "common" / "Sea of Thieves"
+            (game_dir / "EasyAntiCheat").mkdir(parents=True)
+            (game_dir / "Athena" / "Binaries" / "Win64").mkdir(parents=True)
+            (game_dir / "SeaOfThieves.exe").touch()
+            (game_dir / "EasyAntiCheat" / "Settings.json").write_text("{}", encoding="utf-8")
+            (steamapps / "appmanifest_1172620.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"1172620"\n\t"name"\t\t"Sea of Thieves"\n\t"installdir"\t\t"Sea of Thieves"\n}\n',
+                encoding="utf-8",
+            )
+            (steamapps / "appmanifest_214490.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"214490"\n\t"name"\t\t"Alien: Isolation"\n\t"installdir"\t\t"Alien Isolation"\n}\n',
+                encoding="utf-8",
+            )
+
+            compat_root = steam_dir / "compatibilitytools.d"
+            slr_dir = compat_root / "proton-cachyos-11.0-20261203-slr-x86_64_v3"
+            slr_dir.mkdir(parents=True)
+            (slr_dir / "compatibilitytool.vdf").write_text(
+                '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "proton-cachyos-11.0-20261203-slr-x86_64_v3"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+                encoding="utf-8",
+            )
+            (slr_dir / "version").write_text("1797191723 cachyos-11.0-20261203-slr\n", encoding="utf-8")
+            (slr_dir / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
+
+            cfg_vdf = steam_dir / "config" / "config.vdf"
+            cfg_vdf.parent.mkdir(parents=True)
+            cfg_vdf.write_text(
+                '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+                '\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-11.0-20261203-slr-x86_64_v3"\n\t\t\t\t\t}\n'
+                '\t\t\t\t\t"1172620"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-11.0-20261203-slr-x86_64_v3"\n\t\t\t\t\t}\n'
+                '\t\t\t\t\t"214490"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"Proton-CachyOS Latest"\n\t\t\t\t\t}\n'
+                '\t\t\t\t}\n'
+                '\t\t\t}\n\t\t}\n\t}\n}\n',
+                encoding="utf-8",
+            )
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            env = os.environ.copy()
+            for key in (
+                "XWAYLAND", "USE_XWAYLAND", "BLEEDING_EDGE", "USE_BLEEDING_EDGE",
+                "SAP_PROTON_FLAVOR", "PROTON_ENABLE_WAYLAND", "VKD3D_CONFIG",
+                "PROTON_ADD_CONFIG", "STEAM_COMPAT_CONFIG", "PROTON_FSR4_UPGRADE",
+                "PROTON_NATIVE_AGS", "PROTON_DISCORD_BRIDGE",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "WAYLAND_DISPLAY": "wayland-0",
+                "NO_GUI": "1",
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_STEAM_CONFIG_VDF": str(cfg_vdf),
+                "SAP_STEAM_LIBRARIES": str(steam_dir),
+                "SAP_COMPAT_TOOLS_DIRS": str(compat_root),
+                "SAP_IGNORE_ETC_ENV": "1",
+                "SAP_IGNORE_REAL_ENVD": "1",
+                "SAP_DISCORD_IPC": "0",
+                "SAP_DISCORD_PROC_CHECK": "0",
+            })
+
+            doc = subprocess.run([str(RUN), "--doctor"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(doc.returncode, 0, doc.stderr)
+            self.assertIn(
+                "[OK] Proton-CachyOS SLR is installed (recommended over native build for EAC/BattlEye): proton-cachyos-11.0-20261203-slr-x86_64_v3",
+                doc.stdout,
+            )
+            self.assertIn(
+                "[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: proton-cachyos-11.0-20261203-slr-x86_64_v3 (1797191723 cachyos-11.0-20261203-slr)",
+                doc.stdout,
+            )
+            self.assertIn("[WARN] Dangling Proton-CachyOS CompatToolMapping on installed app(s): 214490 (Proton-CachyOS Latest)", doc.stdout)
+
+            dry = subprocess.run(
+                [str(RUN), "--dry-run", "1172620", "--", str(slr_dir / "proton"), "waitforexitandrun", "/g/SeaOfThieves.exe"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("Proton flavor: proton-cachyos-slr\n", dry.stdout)
+            self.assertIn("PROTON_NATIVE_AGS=0\n", dry.stdout)
+            for line in dry.stdout.splitlines():
+                if line.startswith(("PROTON_ADD_CONFIG=", "STEAM_COMPAT_CONFIG=")):
+                    tokens = line.split("=", 1)[1].split(",")
+                    self.assertNotIn("nativeags", tokens)
+                    self.assertNotIn("vkd3dlowlatency", tokens)
+                    self.assertNotIn("vkd3dbindlesstb", tokens)
+
     def test_sigint_130_ignored_and_proton_home_log_vkd3d_crash_detected(self):
         import tempfile
 

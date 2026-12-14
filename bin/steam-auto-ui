@@ -2035,12 +2035,44 @@ class ProfilerBackend:
         runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
         pipewire_active = (runtime_dir / "pipewire-0").exists() or bool(shutil.which("pipewire"))
 
-        cachy_slr_paths = (
-            Path("/usr/share/steam/compatibilitytools.d/proton-cachyos-slr"),
-            self.home / ".local/share/Steam/compatibilitytools.d/proton-cachyos-slr",
-            self.home / ".steam/root/compatibilitytools.d/proton-cachyos-slr",
-        )
-        proton_cachyos_slr = any(p.is_dir() for p in cachy_slr_paths)
+        env_compat_dirs = os.environ.get("SAP_COMPAT_TOOLS_DIRS")
+        if env_compat_dirs is not None:
+            compat_roots = [Path(p) for p in env_compat_dirs.split(":") if p]
+        else:
+            compat_roots = [
+                self.home / ".local/share/Steam/compatibilitytools.d",
+                self.home / ".steam/root/compatibilitytools.d",
+                self.home / ".steam/steam/compatibilitytools.d",
+                self.home / ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d",
+                Path("/usr/local/share/steam/compatibilitytools.d"),
+                Path("/usr/share/steam/compatibilitytools.d"),
+            ]
+        proton_cachyos_slr = False
+        for root in compat_roots:
+            if not root.is_dir():
+                continue
+            try:
+                entries = list(root.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                low_name = entry.name.lower()
+                if "proton-cachyos" in low_name and "slr" in low_name:
+                    proton_cachyos_slr = True
+                    break
+                ver_file = entry / "version"
+                if ver_file.is_file():
+                    try:
+                        ver_low = ver_file.read_text(encoding="utf-8", errors="ignore").lower()
+                    except OSError:
+                        ver_low = ""
+                    if "cachyos" in ver_low and "slr" in ver_low:
+                        proton_cachyos_slr = True
+                        break
+            if proton_cachyos_slr:
+                break
         return {
             "gpu_vendor": gpu_vendor,
             "rdna3": is_rdna3,

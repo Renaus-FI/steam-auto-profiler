@@ -348,6 +348,31 @@ class UiTests(unittest.TestCase):
                 res_exp = backend.check_sot_compat_tool()
                 self.assertEqual(res_exp["tool"], "proton_experimental")
                 self.assertIsNone(res_exp["warning"])
+
+                # 4) Versioned GitHub SLR tarball (proton-cachyos-11.0-20261203-slr-x86_64_v3)
+                import shutil
+                shutil.rmtree(compat_dir)
+                v3_dir = steam_dir / "compatibilitytools.d" / "proton-cachyos-11.0-20261203-slr-x86_64_v3"
+                v3_dir.mkdir(parents=True)
+                (v3_dir / "compatibilitytool.vdf").write_text(
+                    '"compatibilitytools"\n{\n  "compat_tools"\n  {\n    "proton-cachyos-11.0-20261203-slr-x86_64_v3"\n    {\n      "install_path" "."\n    }\n  }\n}\n',
+                    encoding="utf-8",
+                )
+                (v3_dir / "version").write_text("1797191723 cachyos-11.0-20261203-slr\n", encoding="utf-8")
+                cfg_vdf.write_text(
+                    '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                    '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n'
+                    '\t\t\t\t\t"1172620"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-11.0-20261203-slr-x86_64_v3"\n\t\t\t\t\t}\n'
+                    '\t\t\t\t}\n'
+                    '\t\t\t}\n\t\t}\n\t}\n}\n',
+                    encoding="utf-8",
+                )
+                sys_prof = backend.detect_system_profile()
+                self.assertTrue(sys_prof["proton_cachyos_slr"])
+                res_v3 = backend.check_sot_compat_tool()
+                self.assertEqual(res_v3["tool"], "proton-cachyos-11.0-20261203-slr-x86_64_v3")
+                self.assertIn("20261203", res_v3["version"])
+                self.assertIsNone(res_v3["warning"])
             finally:
                 if orig_compat_env is None:
                     os.environ.pop("SAP_COMPAT_TOOLS_DIRS", None)

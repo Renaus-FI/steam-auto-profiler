@@ -1257,6 +1257,7 @@ if [[ "$APPID" == "1172620" ]]; then
     AUTO_CLASS="competitive-anticheat"
     AUTO_XWAYLAND=1
     AUTO_SAFEDX12=1
+    AUTO_NATIVE_AGS=0
     AUTO_CEF_FIX=1
     AUTO_BLEEDING_EDGE=0
     AUTO_TRANSFER_QUEUE=0
@@ -1264,7 +1265,7 @@ if [[ "$APPID" == "1172620" ]]; then
     AUTO_VK_VIDEO_DECODE=0
     AUTO_AFMF=0
     AUTO_OPTISCALER=0
-    AUTO_REASON="Sea of Thieves (AppID 1172620) EAC + Xbox Live + RADV DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF/WebView2 fix + no video_decode"
+    AUTO_REASON="Sea of Thieves (AppID 1172620) EAC + Xbox Live + RADV DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF/WebView2 fix + no native AGS/video_decode"
 fi
 if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     AUTO_XWAYLAND=1
@@ -1630,6 +1631,7 @@ if [[ "$APPID" == "1172620" ]]; then
     AUTO_XWAYLAND=1
     USE_SAFEDX12=1
     AUTO_SAFEDX12=1
+    AUTO_NATIVE_AGS=0
     AUTO_CEF_FIX=1
     USE_BLEEDING_EDGE=0
     AUTO_BLEEDING_EDGE=0

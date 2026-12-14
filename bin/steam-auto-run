@@ -562,16 +562,24 @@ run_doctor() {
         fi
     fi
 
-    local compat_dir="${HOME}/.steam/steam/compatibilitytools.d"
-    local flatpak_compat="${HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
-    local local_compat="${HOME}/.local/share/Steam/compatibilitytools.d"
+    local -a _doc_compat_scan_dirs=()
+    if [[ -n "${SAP_COMPAT_TOOLS_DIRS:-}" ]]; then
+        IFS=':' read -r -a _doc_compat_scan_dirs <<<"$SAP_COMPAT_TOOLS_DIRS"
+    else
+        _doc_compat_scan_dirs=(
+            "${HOME}/.steam/steam/compatibilitytools.d"
+            "${HOME}/.local/share/Steam/compatibilitytools.d"
+            "${HOME}/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
+            "/usr/share/steam/compatibilitytools.d"
+            "/usr/local/share/steam/compatibilitytools.d"
+        )
+    fi
     local found_proton=0
     local found_slr=0
     local found_native=0
     local native_name=""
-    local slr_name=""
-    for proton_dir in "$compat_dir" "$local_compat" "$flatpak_compat" \
-        "/usr/share/steam/compatibilitytools.d" "/usr/local/share/steam/compatibilitytools.d"; do
+    local -a slr_names=()
+    for proton_dir in "${_doc_compat_scan_dirs[@]}"; do
         [[ -d "$proton_dir" ]] || continue
         for tool in "$proton_dir"/*; do
             [[ -d "$tool" ]] || continue
@@ -579,9 +587,13 @@ run_doctor() {
             tool_name="$(basename "$tool")"
             tool_lower="${tool_name,,}"
             case "$tool_lower" in
-                *proton-cachyos-slr*)
+                *proton-cachyos*slr*)
                     found_slr=1
-                    slr_name="$tool_name"
+                    local _seen_slr=0 _existing_slr=""
+                    for _existing_slr in "${slr_names[@]}"; do
+                        [[ "$_existing_slr" == "$tool_name" ]] && _seen_slr=1 && break
+                    done
+                    (( _seen_slr == 0 )) && slr_names+=("$tool_name")
                     found_proton=1
                     ;;
                 *proton-cachyos-native*|proton-cachyos)
@@ -596,8 +608,11 @@ run_doctor() {
             esac
         done
     done
-    if (( found_slr == 1 )) && [[ -n "$slr_name" ]]; then
-        echo "[OK] Proton-CachyOS SLR is installed (recommended over native build for EAC/BattlEye): $slr_name"
+    if (( found_slr == 1 )) && (( ${#slr_names[@]} > 0 )); then
+        local slr_list=""
+        slr_list="$(printf '%s, ' "${slr_names[@]}")"
+        slr_list="${slr_list%, }"
+        echo "[OK] Proton-CachyOS SLR is installed (recommended over native build for EAC/BattlEye): $slr_list"
     elif (( found_native == 1 )) && [[ -n "$native_name" ]]; then
         echo "[WARN] Native Proton-CachyOS detected without proton-cachyos-slr: $native_name"
     fi
@@ -732,25 +747,25 @@ PY
                 break
             fi
         done
+        local -a _compat_roots=()
+        if [[ -n "${SAP_COMPAT_TOOLS_DIRS:-}" ]]; then
+            IFS=':' read -r -a _compat_roots <<<"$SAP_COMPAT_TOOLS_DIRS"
+        else
+            _compat_roots=(
+                "$HOME/.local/share/Steam/compatibilitytools.d"
+                "$HOME/.steam/root/compatibilitytools.d"
+                "$HOME/.steam/steam/compatibilitytools.d"
+                "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
+                "/usr/local/share/steam/compatibilitytools.d"
+                "/usr/share/steam/compatibilitytools.d"
+            )
+        fi
         if [[ -n "$sot_tool" || "$sot_installed" -eq 1 ]]; then
             local sot_effective="${sot_tool:-$default_tool}"
             local sot_effective_low="${sot_effective,,}"
             if [[ -z "$sot_effective" ]]; then
                 echo "[WARN] Sea of Thieves (AppID 1172620) CompatToolMapping is unset in config.vdf; set Properties -> Compatibility to 'Proton - Experimental' or 'Proton Hotfix' (or Proton-CachyOS >= 20261203)"
             elif [[ "$sot_effective_low" == *cachyos* ]]; then
-                local -a _compat_roots=()
-                if [[ -n "${SAP_COMPAT_TOOLS_DIRS:-}" ]]; then
-                    IFS=':' read -r -a _compat_roots <<<"$SAP_COMPAT_TOOLS_DIRS"
-                else
-                    _compat_roots=(
-                        "$HOME/.local/share/Steam/compatibilitytools.d"
-                        "$HOME/.steam/root/compatibilitytools.d"
-                        "$HOME/.steam/steam/compatibilitytools.d"
-                        "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d"
-                        "/usr/local/share/steam/compatibilitytools.d"
-                        "/usr/share/steam/compatibilitytools.d"
-                    )
-                fi
                 local _cdir="" _centry="" _cbase="" sot_ver="" sot_date=""
                 for _cdir in "${_compat_roots[@]}"; do
                     [[ -n "$_cdir" && -d "$_cdir" ]] || continue
@@ -776,6 +791,117 @@ PY
             else
                 echo "[OK] Sea of Thieves (AppID 1172620) CompatToolMapping: ${sot_effective}"
             fi
+        fi
+
+        local _doc_libs_joined="" _compat_roots_joined="" _dangling_msg=""
+        _doc_libs_joined="$(IFS=:; echo "${_doc_libs[*]}")"
+        _compat_roots_joined="$(IFS=:; echo "${_compat_roots[*]}")"
+        _dangling_msg="$(run_host_cmd python3 - "$steam_cfg_vdf" "$_doc_libs_joined" "$_compat_roots_joined" <<'PY' 2>/dev/null || true
+import sys
+from pathlib import Path
+
+cfg_path = Path(sys.argv[1])
+libs = [Path(p) for p in sys.argv[2].split(":") if p]
+roots = [Path(p) for p in sys.argv[3].split(":") if p]
+
+installed = set()
+for lib in libs:
+    sa = lib / "steamapps"
+    if not sa.is_dir():
+        continue
+    for acf in sa.glob("appmanifest_*.acf"):
+        stem = acf.stem
+        aid = stem[len("appmanifest_"):]
+        if aid.isdigit():
+            installed.add(aid)
+
+if not installed:
+    sys.exit(0)
+
+text = cfg_path.read_text(encoding="utf-8", errors="ignore")
+tokens = []
+i, n = 0, len(text)
+while i < n:
+    c = text[i]
+    if c.isspace():
+        i += 1
+    elif c == "/" and i + 1 < n and text[i + 1] == "/":
+        nl = text.find("\n", i)
+        i = n if nl == -1 else nl + 1
+    elif c in "{}":
+        tokens.append(("B", c))
+        i += 1
+    elif c == '"':
+        j = i + 1
+        parts = []
+        while j < n:
+            if text[j] == "\\" and j + 1 < n:
+                parts.append(text[j + 1])
+                j += 2
+            elif text[j] == '"':
+                break
+            else:
+                parts.append(text[j])
+                j += 1
+        tokens.append(("S", "".join(parts)))
+        i = j + 1
+    else:
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '{}"':
+            j += 1
+        tokens.append(("S", text[i:j]))
+        i = j
+
+stack = []
+pending = None
+mapping = {}
+for kind, val in tokens:
+    if kind == "S":
+        if pending is None:
+            pending = val
+        else:
+            if len(stack) >= 2 and stack[-2] == "compattoolmapping" and pending.lower() == "name":
+                mapping[stack[-1]] = val.strip()
+            pending = None
+    elif kind == "B" and val == "{":
+        stack.append((pending or "").lower())
+        pending = None
+    elif kind == "B" and val == "}":
+        if stack:
+            stack.pop()
+        pending = None
+
+def tool_exists(tool_name: str) -> bool:
+    needle = f'"{tool_name}"'
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for entry in root.iterdir():
+            if not entry.is_dir():
+                continue
+            if entry.name == tool_name:
+                return True
+            vdf = entry / "compatibilitytool.vdf"
+            if vdf.is_file():
+                try:
+                    if needle in vdf.read_text(encoding="utf-8", errors="ignore"):
+                        return True
+                except OSError:
+                    pass
+    return False
+
+dangling = []
+for aid in sorted(installed, key=int):
+    tool = mapping.get(aid, "")
+    if tool and "cachyos" in tool.lower() and not tool_exists(tool):
+        dangling.append(f"{aid} ({tool})")
+
+if dangling:
+    print(f"[WARN] Dangling Proton-CachyOS CompatToolMapping on installed app(s): {', '.join(dangling)}; update Properties -> Compatibility or clean config.vdf while Steam is closed")
+PY
+        )"
+        if [[ -n "$_dangling_msg" ]]; then
+            echo "$_dangling_msg"
         fi
     fi
 
@@ -2363,6 +2489,7 @@ if [[ "$APPID" == "1172620" ]]; then
     USE_VK_VIDEO_DECODE=0
     USE_AFMF=0
     USE_OPTISCALER=0
+    export PROTON_NATIVE_AGS=0
     export PROTON_VKD3D_LOWLATENCY=0
     export PROTON_USE_OPTISCALER=0
     export LOW_LATENCY_LAYER=0
@@ -2925,6 +3052,8 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
     if [[ "$APPID" == "594650" || "$APPID" == "1172620" || "$APPID" == "2483190" || "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
         if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
             _strip_re='wayland|noopwr|vkd3dbindlesstb|vkd3dlowlatency|lowlatencylayer|wow64'
+        elif [[ "$APPID" == "594650" || "$APPID" == "1172620" ]]; then
+            _strip_re='vkd3dbindlesstb|vkd3dlowlatency|nativeags'
         else
             _strip_re='vkd3dbindlesstb|vkd3dlowlatency'
         fi

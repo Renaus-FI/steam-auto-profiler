@@ -1682,6 +1682,7 @@ for _exp_k in \
     VK_VIDEO_DECODE USE_VK_VIDEO_DECODE NETOPT USE_NET_OPT SDL USE_SDL \
     CEF USE_CEF_FIX VULKAN USE_VULKAN NO_NTSYNC USE_NO_NTSYNC \
     NO_DECORATION USE_NO_DECORATION STEAM_CONTROLLER USE_STEAM_CONTROLLER vblank_mode \
+    PROTON_NATIVE_AGS ENABLE_LAYER_MESA_ANTI_LAG \
     XR_RUNTIME_JSON VR_OVERRIDE VR_PATHREG_OVERRIDE PROTON_VR_RUNTIME; do
     _record_caller_explicit "$_exp_k"
 done
@@ -1904,6 +1905,7 @@ AUTO_AFMF_INSTALLED=0
 AUTO_HAS_NATIVE_FG=0
 AUTO_IS_TOOL_OR_2D=0
 AUTO_ENGINE_UE=0
+AUTO_ENGINE_GODOT=0
 AUTO_RECOVERY_STAGE=0
 AUTO_RECOVERY_MODE="none"
 AUTO_CRASH_COUNT=0
@@ -2065,6 +2067,13 @@ USE_BLEEDING_EDGE="${AUTO_BLEEDING_EDGE:-0}"
 USE_GAME_PERFORMANCE="${AUTO_GAME_PERFORMANCE:-1}"
 if [[ "${AUTO_NATIVE_AGS:-1}" -eq 0 ]]; then
     export PROTON_NATIVE_AGS=0
+fi
+if [[ "${AUTO_ENGINE_GODOT:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; then
+    AUTO_HDR_SWITCH=0
+    if [[ "$ORIG_USE_FSR4_SET" -eq 0 && -z "${FSR4+x}" ]]; then
+        USE_FSR4=0
+    fi
+    add_guard_note "Godot Engine Windows Vulkan guard: XWayland default (no winewayland.drv/HDR/OPWR), native AGS/WoW64/FSR4/bleeding-edge/RADV experimental/Mesa Anti-Lag layer disabled (opt in via XWAYLAND=0)"
 fi
 USE_VIVID=0
 [[ "${AUTO_PRESET:-}" == "vivid" ]] && USE_VIVID=1
@@ -2425,6 +2434,11 @@ fi
 if [[ -z "${FSR4+x}" && -n "${USE_FSR4+x}" ]]; then
     FSR4="$USE_FSR4"
 fi
+if [[ "${IS_CALLER_EXPLICIT[PROTON_NATIVE_AGS]:-0}" -eq 1 ]]; then
+    export PROTON_NATIVE_AGS="${CALLER_EXPLICIT_VAL[PROTON_NATIVE_AGS]}"
+elif [[ "${AUTO_NATIVE_AGS:-1}" -eq 0 && "${PROTON_NATIVE_AGS:-}" != "1" ]]; then
+    export PROTON_NATIVE_AGS=0
+fi
 
 DETECTED_STEAM_CONTROLLER="$(detect_steam_controller_2026)"
 STEAM_CONTROLLER_MODE="off"
@@ -2716,6 +2730,8 @@ if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" && 
     fi
 elif [[ "$PROFILE_PROTON_USE_WOW64_ZERO" -eq 1 ]]; then
     export PROTON_USE_WOW64=0
+elif [[ "${AUTO_ENGINE_GODOT:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$USE_BLEEDING_EDGE" -eq 0 && "${IS_CALLER_EXPLICIT[PROTON_USE_WOW64]:-0}" -ne 1 ]]; then
+    export PROTON_USE_WOW64=0
 fi
 
 if [[ "$GAMESCOPE_SESSION" -eq 1 ]]; then
@@ -2875,6 +2891,8 @@ else
         export LOW_LATENCY_LAYER=1
         export LOW_LATENCY_LAYER_REFLEX=1
     elif [[ "$USE_NATIVE_ANTILAG" -eq 1 || "$USE_AFMF" -eq 1 ]]; then
+        export ENABLE_LAYER_MESA_ANTI_LAG=0
+    elif [[ "${AUTO_ENGINE_GODOT:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "${IS_CALLER_EXPLICIT[ENABLE_LAYER_MESA_ANTI_LAG]:-0}" -ne 1 ]]; then
         export ENABLE_LAYER_MESA_ANTI_LAG=0
     else
         export ENABLE_LAYER_MESA_ANTI_LAG="${ENABLE_LAYER_MESA_ANTI_LAG:-1}"
@@ -3114,6 +3132,10 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "fsr4")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "fsr4")"
     fi
+    if [[ "${PROTON_NATIVE_AGS:-1}" == "0" ]]; then
+        PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "nativeags")"
+        STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "nativeags")"
+    fi
     export PROTON_ADD_CONFIG="${PROTON_ADD_CONFIG:-}"
     export STEAM_COMPAT_CONFIG="${STEAM_COMPAT_CONFIG:-}"
     for compat_token in "${COMPAT_TOKENS[@]}"; do
@@ -3317,6 +3339,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     done
     if [[ "${AUTO_ENGINE_UE:-0}" -eq 1 ]]; then
         echo "Unreal Engine: detected"
+    fi
+    if [[ "${AUTO_ENGINE_GODOT:-0}" -eq 1 ]]; then
+        echo "Godot Engine: detected"
     fi
     if [[ "$USE_SAFE_BASELINE" -eq 1 ]]; then
         echo "Safe baseline: enabled (Stage 3 recovery)"

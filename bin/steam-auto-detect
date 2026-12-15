@@ -114,6 +114,7 @@ AUTO_AFMF_INSTALLED=0
 AUTO_HAS_NATIVE_FG=0
 AUTO_IS_TOOL_OR_2D=0
 AUTO_ENGINE_UE=0
+AUTO_ENGINE_GODOT=0
 AUTO_RECOVERY_STAGE=0
 AUTO_RECOVERY_MODE="none"
 AUTO_CRASH_COUNT=0
@@ -745,6 +746,7 @@ PY
         HAS_3D_ENGINE=0
         HAS_CRYENGINE=0
         HAS_GENERIC_PAK=0
+        GODOT_PCK_CANDIDATES=()
         if [[ -d "$GAME_DIR/Engine/Binaries/Win64" ]]; then
             AUTO_ENGINE_UE=1
             HAS_3D_ENGINE=1
@@ -768,6 +770,15 @@ PY
                     ;;
                 crysystem.dll)
                     HAS_CRYENGINE=1
+                    ;;
+                *godot*.dll|*godot*.so|godot*.exe)
+                    AUTO_ENGINE_GODOT=1
+                    HAS_3D_ENGINE=1
+                    ;;
+                *.pck)
+                    if [[ "${#GODOT_PCK_CANDIDATES[@]}" -lt 5 ]]; then
+                        GODOT_PCK_CANDIDATES+=("$asset")
+                    fi
                     ;;
             esac
             case "$lower" in
@@ -873,7 +884,8 @@ PY
                     -iname '*.dll' -o -iname '*.exe' -o -iname '*.so' -o -iname '*.so.*' -o -iname '*.sys' \
                     -o -iname '*.vrmanifest' -o -iname '*steamvr*manifest*' -o -iname 'optiscaler.ini' \
                     -o -iname 'electron' -o -iname 'app.asar' \
-                    -o -iname '*.ucas' -o -iname '*.utoc' -o -iname '*.pak' \
+                    -o -iname '*.ucas' -o -iname '*.utoc' -o -iname '*.pak' -o -iname '*.pck' \
+                    -o -iname '*godot*.dll' -o -iname '*godot*.so' -o -iname 'godot*.exe' \
                     -o -iname 'start_protected_game*' -o -iname 'beclient*.dll' -o -iname 'beclient*.so' -o -iname 'eac_launcher*' \
                     -o -iname 'settings.json' -o -iname 'installscript.vdf' -o -ipath '*/easyanticheat/certificates/*' \
                     -o -iname '*easyanticheat*' -o -iname '*battleye*' -o -iname '*beservice*' -o -iname '*randgrid*' \
@@ -887,12 +899,37 @@ PY
         if [[ "$AUTO_ENGINE_UE" -eq 0 && "${HAS_GENERIC_PAK:-0}" -eq 1 && "${HAS_CRYENGINE:-0}" -eq 0 && "$APPID" != "594650" ]]; then
             AUTO_ENGINE_UE=1
         fi
+        if [[ "$AUTO_ENGINE_GODOT" -eq 0 ]]; then
+            for _pck in "${GODOT_PCK_CANDIDATES[@]}"; do
+                [[ -r "$_pck" ]] || continue
+                if [[ "$(LC_ALL=C head -c 4 "$_pck" 2>/dev/null | tr -d '\0')" == "GDPC" ]]; then
+                    AUTO_ENGINE_GODOT=1
+                    HAS_3D_ENGINE=1
+                    break
+                fi
+                _sib_exe="${_pck%.pck}.exe"
+                if [[ -f "$_sib_exe" && -r "$_sib_exe" ]] && LC_ALL=C grep -aq 'Godot Engine' "$_sib_exe" 2>/dev/null; then
+                    AUTO_ENGINE_GODOT=1
+                    HAS_3D_ENGINE=1
+                    break
+                fi
+            done
+            if [[ "$AUTO_ENGINE_GODOT" -eq 0 && -n "${EXE_MATCH:-}" && -f "$EXE_MATCH" && -r "$EXE_MATCH" ]]; then
+                if [[ "$(LC_ALL=C tail -c 4 "$EXE_MATCH" 2>/dev/null | tr -d '\0')" == "GDPC" ]]; then
+                    AUTO_ENGINE_GODOT=1
+                    HAS_3D_ENGINE=1
+                fi
+            fi
+        fi
     fi
 
     # Deep Rock Galactic (AppID 548430) ships an unused UE4 OpenVR DLL and launches flatscreen (-nohmd)
     if [[ "$APPID" == "548430" ]]; then
         AUTO_IS_VR=0
         AUTO_ENGINE_UE=1
+    fi
+    if [[ "$APPID" == "5246700" || "$APPID" == "5592220" ]]; then
+        AUTO_ENGINE_GODOT=1
     fi
 
     if [[ -n "$GAME_DIR" && -z "${EXE_MATCH:-}" ]]; then
@@ -1250,6 +1287,24 @@ if [[ "$GPU_VENDOR" == "amd" && "$AUTO_ENGINE_UE" -eq 1 ]]; then
     AUTO_TRANSFER_QUEUE=0
     AUTO_BLEEDING_EDGE=0
 fi
+# Godot Engine Windows Vulkan titles: default XWayland (no winewayland.drv/HDR/OPWR),
+# and disable native AGS, WoW64, FSR4, bleeding-edge, RADV experimental flags, AFMF, and vkBasalt.
+if [[ "$AUTO_ENGINE_GODOT" -eq 1 && "$AUTO_NATIVE_LINUX" -eq 0 ]]; then
+    AUTO_XWAYLAND=1
+    AUTO_NATIVE_AGS=0
+    AUTO_SHARPEN=0
+    AUTO_BLEEDING_EDGE=0
+    AUTO_TRANSFER_QUEUE=0
+    AUTO_REFLEX_LAYER=0
+    AUTO_VK_VIDEO_DECODE=0
+    AUTO_AFMF=0
+    AUTO_OPTISCALER=0
+    if [[ "$APPID" == "5246700" || "$APPID" == "5592220" ]]; then
+        AUTO_REASON="Defilade (AppID $APPID) Godot 4 Windows Vulkan stability guard: XWayland (no winewayland.drv/HDR/OPWR), no native AGS/WoW64/FSR4/bleeding-edge/RADV experimental/AFMF/vkBasalt"
+    elif [[ "$AUTO_CLASS" == "standard" ]]; then
+        AUTO_REASON="Godot Engine Windows Vulkan stability guard: XWayland (no winewayland.drv/HDR/OPWR), no native AGS/WoW64/FSR4/bleeding-edge/RADV experimental/AFMF/vkBasalt"
+    fi
+fi
 if [[ "$APPID" == "594650" ]]; then
     AUTO_TRANSFER_QUEUE=0
     AUTO_VK_VIDEO_DECODE=0
@@ -1319,7 +1374,8 @@ if [[ "$AUTO_AFMF_INSTALLED" -eq 1 &&
       "$AUTO_IS_VR" -eq 0 &&
       "$AUTO_HAS_NATIVE_FG" -eq 0 &&
       "$AUTO_OPTISCALER" -eq 0 &&
-      "$AUTO_IS_TOOL_OR_2D" -eq 0 ]]; then
+      "$AUTO_IS_TOOL_OR_2D" -eq 0 &&
+      ( "$AUTO_ENGINE_GODOT" -eq 0 || "$AUTO_NATIVE_LINUX" -eq 1 ) ]]; then
     AUTO_AFMF=1
 fi
 DEFAULT_AUTO_HDR_SWITCH=0
@@ -1337,6 +1393,11 @@ DEFAULT_VK_VIDEO_DECODE="$AUTO_VK_VIDEO_DECODE"
 DEFAULT_BLEEDING_EDGE="$AUTO_BLEEDING_EDGE"
 DEFAULT_OPTISCALER="$AUTO_OPTISCALER"
 DEFAULT_AFMF="$AUTO_AFMF"
+DEFAULT_XWAYLAND="$AUTO_XWAYLAND"
+DEFAULT_FSR4=1
+if [[ "$AUTO_ENGINE_GODOT" -eq 1 && "$AUTO_NATIVE_LINUX" -eq 0 ]]; then
+    DEFAULT_FSR4=0
+fi
 
 ORIG_USE_STEAM_CONTROLLER_SET=0
 ORIG_USE_STEAM_CONTROLLER=""
@@ -1410,6 +1471,8 @@ USE_VK_VIDEO_DECODE="$AUTO_VK_VIDEO_DECODE"
 USE_BLEEDING_EDGE="$AUTO_BLEEDING_EDGE"
 USE_OPTISCALER="$AUTO_OPTISCALER"
 USE_AFMF="$AUTO_AFMF"
+USE_XWAYLAND="$DEFAULT_XWAYLAND"
+USE_FSR4="$DEFAULT_FSR4"
 AUTO_HDR_SWITCH="$DEFAULT_AUTO_HDR_SWITCH"
 USE_CONSERVATIVE=0
 USE_SAFE_BASELINE=0
@@ -1505,6 +1568,8 @@ if [[ "$ORIG_USE_GAME_PERFORMANCE_SET" -eq 1 ]]; then apply_bool_override USE_GA
 if [[ -n "${GAME_PERFORMANCE+x}" ]]; then apply_bool_override USE_GAME_PERFORMANCE "$GAME_PERFORMANCE"; fi
 AUTO_GAME_PERFORMANCE="$USE_GAME_PERFORMANCE"
 if [[ "$ORIG_PROTON_ENABLE_WAYLAND_SET" -eq 1 && "$ORIG_PROTON_ENABLE_WAYLAND" == "0" ]]; then USE_XWAYLAND=1; fi
+if [[ "$ORIG_PROTON_ENABLE_WAYLAND_SET" -eq 1 && "$ORIG_PROTON_ENABLE_WAYLAND" == "1" ]]; then USE_XWAYLAND=0; fi
+AUTO_XWAYLAND="$USE_XWAYLAND"
 if [[ "$ORIG_PROTON_USE_PIPEWIRE_SET" -eq 1 ]]; then PROTON_USE_PIPEWIRE="$ORIG_PROTON_USE_PIPEWIRE"; fi
 
 AUTO_LAUNCHER_CLIENT="$(detect_launcher_client)"
@@ -1566,6 +1631,8 @@ if [[ "$AUTO_NATIVE_LINUX" -eq 1 ]]; then
 fi
 if [[ "${USE_XWAYLAND:-0}" -eq 1 || "${AUTO_XWAYLAND:-0}" -eq 1 || "${DXVK_NO_HDR:-0}" == "1" ]]; then
     AUTO_HDR_SWITCH=0
+elif [[ "$ORIG_AUTO_HDR_SWITCH_SET" -eq 0 && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" && ( -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == "wayland" ) ]] && command -v kscreen-doctor >/dev/null 2>&1; then
+    AUTO_HDR_SWITCH=1
 fi
 
 DETECTED_STEAM_CONTROLLER="$(detect_steam_controller_2026)"
@@ -1757,7 +1824,9 @@ if [[ "${FSR4:-${USE_FSR4:-1}}" -ne 0 && "${PROTON_FSR4_UPGRADE:-1}" != "0" ]] &
        ( "$AUTO_ENGINE_UE" -eq 1 && "$USE_CONSERVATIVE" -eq 0 ) ||
        "${FSR4:-0}" -eq 1 || ( -n "${PROTON_FSR4_UPGRADE:-}" && "${PROTON_FSR4_UPGRADE:-0}" != "0" ) ]];
 }; then
-    COMPAT_TOKENS+=("fsr4")
+    if [[ "$AUTO_ENGINE_GODOT" -eq 0 || "$AUTO_NATIVE_LINUX" -eq 1 || "${USE_FSR4:-0}" -eq 1 || "${FSR4:-0}" -eq 1 || ( -n "${PROTON_FSR4_UPGRADE:-}" && "${PROTON_FSR4_UPGRADE:-0}" != "0" ) ]]; then
+        COMPAT_TOKENS+=("fsr4")
+    fi
 fi
 if [[ "$AUTO_BLEEDING_EDGE" -eq 1 && "${PROTON_USE_WOW64:-1}" != "0" ]]; then
     COMPAT_TOKENS+=("wow64")
@@ -1800,7 +1869,8 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         "$AUTO_HAS_NATIVE_FG" "$AUTO_IS_TOOL_OR_2D" "$AUTO_AFMF_INSTALLED" "$AUTO_AFMF" "$DEFAULT_AFMF" \
         "$AUTO_ENGINE_UE" "$AUTO_RECOVERY_STAGE" "$AUTO_RECOVERY_MODE" "$AUTO_CRASH_COUNT" \
         "$AUTO_LAUNCHER_CLIENT" "$AUTO_OVERLAY_MODE" "$AUTO_PIPEWIRE" \
-        "$AUTO_PROTON_FLAVOR" "$AUTO_NTSYNC_AVAILABLE" "$AUTO_GAME_PERFORMANCE" <<'PY'
+        "$AUTO_PROTON_FLAVOR" "$AUTO_NTSYNC_AVAILABLE" "$AUTO_GAME_PERFORMANCE" \
+        "$AUTO_ENGINE_GODOT" "$DEFAULT_FSR4" <<'PY'
 import json
 import sys
 
@@ -1816,7 +1886,8 @@ import sys
     engine_ue, recovery_stage, recovery_mode, crash_count,
     launcher_client, overlay_mode, pipewire_audio,
     proton_flavor, ntsync_available, game_performance,
-) = sys.argv[1:56]
+    engine_godot, def_fsr4,
+) = sys.argv[1:58]
 
 print(json.dumps({
     "app_id": appid or None,
@@ -1841,10 +1912,12 @@ print(json.dumps({
     "has_native_fg": has_native_fg == "1",
     "is_tool_or_2d": is_tool_or_2d == "1",
     "engine_ue": engine_ue == "1",
+    "engine_godot": engine_godot == "1",
     "AUTO_HAS_NATIVE_FG": int(has_native_fg == "1"),
     "AUTO_IS_TOOL_OR_2D": int(is_tool_or_2d == "1"),
     "AUTO_AFMF": int(afmf == "1"),
     "AUTO_ENGINE_UE": int(engine_ue == "1"),
+    "AUTO_ENGINE_GODOT": int(engine_godot == "1"),
     "recovery_stage": int(recovery_stage) if recovery_stage.isdigit() else 0,
     "recovery_mode": recovery_mode,
     "consecutive_crashes": int(crash_count) if crash_count.isdigit() else 0,
@@ -1873,7 +1946,7 @@ print(json.dumps({
         "USE_OPTISCALER": def_opti,
         "USE_AFMF": def_afmf,
         "USE_SHARPEN": "0",
-        "USE_FSR4": "1",
+        "USE_FSR4": def_fsr4,
         "USE_MLFG": "0",
         "AUTO_HDR_SWITCH": def_hdr,
         "USE_STEAM_CONTROLLER": "auto",
@@ -1917,6 +1990,7 @@ Auto AFMF    : $AUTO_AFMF
 Native FG DLL: $AUTO_HAS_NATIVE_FG
 Tool / 2D App: $AUTO_IS_TOOL_OR_2D
 Unreal Engine: $AUTO_ENGINE_UE
+Godot Engine : $AUTO_ENGINE_GODOT
 Recovery Stg : $([[ "$AUTO_RECOVERY_STAGE" -gt 0 ]] && echo "Stage ${AUTO_RECOVERY_STAGE} (${AUTO_RECOVERY_MODE}; crashes=${AUTO_CRASH_COUNT})" || echo "None (0)")
 Auto HDR Sw  : $AUTO_HDR_SWITCH
 Transfer Q   : $AUTO_TRANSFER_QUEUE
@@ -1946,6 +2020,7 @@ else
     printf 'AUTO_HAS_NATIVE_FG=%q\n' "$AUTO_HAS_NATIVE_FG"
     printf 'AUTO_IS_TOOL_OR_2D=%q\n' "$AUTO_IS_TOOL_OR_2D"
     printf 'AUTO_ENGINE_UE=%q\n' "$AUTO_ENGINE_UE"
+    printf 'AUTO_ENGINE_GODOT=%q\n' "$AUTO_ENGINE_GODOT"
     printf 'AUTO_RECOVERY_STAGE=%q\n' "$AUTO_RECOVERY_STAGE"
     printf 'AUTO_RECOVERY_MODE=%q\n' "$AUTO_RECOVERY_MODE"
     printf 'AUTO_CRASH_COUNT=%q\n' "$AUTO_CRASH_COUNT"

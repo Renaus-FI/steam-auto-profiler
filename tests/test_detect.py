@@ -673,6 +673,7 @@ class DetectTests(unittest.TestCase):
             env.pop(k, None)
         env["HOME"] = str(self.home)
         env["SAP_DRM_DIR"] = str(drm)
+        env["SAP_IGNORE_REAL_ENVD"] = "1"
         env["WAYLAND_DISPLAY"] = "wayland-0"
 
         rep = json.loads(subprocess.run(
@@ -711,6 +712,7 @@ class DetectTests(unittest.TestCase):
             env.pop(k, None)
         env["HOME"] = str(self.home)
         env["SAP_DRM_DIR"] = str(drm)
+        env["SAP_IGNORE_REAL_ENVD"] = "1"
         env["WAYLAND_DISPLAY"] = "wayland-0"
 
         ue_cases = (
@@ -1222,6 +1224,98 @@ class DetectTests(unittest.TestCase):
         )
         res_nat = subprocess.run([str(DETECT), "--inspect", "--json", "991050"], env=env, capture_output=True, text=True, check=True)
         self.assertEqual(json.loads(res_nat.stdout)["proton_flavor"], "proton-cachyos")
+
+    def test_godot_engine_detection_and_windows_vulkan_guardrails(self):
+        drm = self.home / "drm-rdna4-godot"
+        dev = drm / "card0" / "device"
+        dev.mkdir(parents=True)
+        (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+        (dev / "device").write_text("0x7550\n", encoding="utf-8")
+        (dev / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+
+        env = os.environ.copy()
+        for k in (
+            "BLEEDING_EDGE", "TRANSFER_QUEUE", "REFLEX_LAYER", "VK_VIDEO_DECODE",
+            "AFMF", "OPTISCALER", "CONSERVATIVE", "XWAYLAND", "USE_XWAYLAND",
+            "PROTON_ENABLE_WAYLAND", "AUTO_HDR_SWITCH",
+        ):
+            env.pop(k, None)
+        env["HOME"] = str(self.home)
+        env["SAP_DRM_DIR"] = str(drm)
+        env["SAP_IGNORE_REAL_ENVD"] = "1"
+        env["WAYLAND_DISPLAY"] = "wayland-0"
+
+        # 1) Standard Godot GDPC .pck detection
+        g1 = self.create_game("8301", "Godot GDPC Title", files=("Game.exe",))
+        (g1 / "Game.pck").write_bytes(b"GDPC\x02\x00\x00\x00")
+        rep1 = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8301"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertTrue(rep1["engine_godot"])
+        self.assertEqual(rep1["AUTO_ENGINE_GODOT"], 1)
+        self.assertTrue(rep1["xwayland"])
+        self.assertFalse(rep1["native_ags"])
+        self.assertFalse(rep1["bleeding_edge"])
+        self.assertFalse(rep1["transfer_queue"])
+        self.assertFalse(rep1["vk_video_decode"])
+        self.assertFalse(rep1["auto_hdr_switch"])
+        self.assertEqual(rep1["smart_defaults"]["USE_XWAYLAND"], "1")
+        self.assertEqual(rep1["smart_defaults"]["USE_FSR4"], "0")
+        tokens1 = rep1["proton_add_config"].split(",")
+        self.assertNotIn("wayland", tokens1)
+        self.assertNotIn("nativeags", tokens1)
+        self.assertNotIn("noopwr", tokens1)
+        self.assertNotIn("fsr4", tokens1)
+        self.assertNotIn("wow64", tokens1)
+
+        # 2) Encrypted/custom Godot .pck + sibling .exe with Godot Engine signature (Defilade layout)
+        g2 = self.create_game("8302", "Encrypted Godot Title", files=("libgodotsteam.windows.template_release.x86_64.dll",))
+        (g2 / "CustomGame.pck").write_bytes(b"KI\x00\xa0" + b"\x00" * 16)
+        (g2 / "CustomGame.exe").write_bytes(b"MZ\x90\x00Godot Engine v4.7.1.stable\x00")
+        rep2 = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8302"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertTrue(rep2["engine_godot"])
+        self.assertTrue(rep2["xwayland"])
+        self.assertFalse(rep2["native_ags"])
+
+        # 3) Negative check: non-Godot Wwise .pck (e.g. For Honor SoundPackages) must NOT trigger Godot guard
+        g3 = self.create_game("8303", "Non Godot Wwise Title", files=("Game.exe",))
+        (g3 / "SoundPackages").mkdir(parents=True, exist_ok=True)
+        (g3 / "SoundPackages" / "soundpc_00.pck").write_bytes(b"AKPK\x10\x00\x00\x00")
+        rep3 = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8303"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertFalse(rep3["engine_godot"])
+        self.assertEqual(rep3["AUTO_ENGINE_GODOT"], 0)
+        self.assertFalse(rep3["xwayland"])
+
+        # 4) Known Defilade AppIDs (5592220 / 5246700) even without local files
+        for defilade_id in ("5592220", "5246700"):
+            rep_d = json.loads(subprocess.run(
+                [str(DETECT), "--json", defilade_id], env=env, text=True, capture_output=True, check=True
+            ).stdout)
+            self.assertTrue(rep_d["engine_godot"])
+            self.assertTrue(rep_d["xwayland"])
+            self.assertFalse(rep_d["native_ags"])
+            self.assertEqual(rep_d["smart_defaults"]["USE_FSR4"], "0")
+
+        # 5) Explicit opt-in XWAYLAND=0 / PROTON_ENABLE_WAYLAND=1 restores Wayland
+        rep_opt = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8301"],
+            env={**env, "XWAYLAND": "0"},
+            text=True, capture_output=True, check=True,
+        ).stdout)
+        self.assertFalse(rep_opt["xwayland"])
+        self.assertIn("wayland", rep_opt["proton_add_config"].split(","))
+
+        rep_opt2 = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8301"],
+            env={**env, "PROTON_ENABLE_WAYLAND": "1"},
+            text=True, capture_output=True, check=True,
+        ).stdout)
+        self.assertFalse(rep_opt2["xwayland"])
+        self.assertIn("wayland", rep_opt2["proton_add_config"].split(","))
 
 
 if __name__ == "__main__":

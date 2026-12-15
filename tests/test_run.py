@@ -1214,6 +1214,7 @@ class RunTests(unittest.TestCase):
                 "NO_GUI": "1",
                 "SAP_DRM_DIR": str(rdna4_drm),
                 "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_REAL_ENVD": "1",
             })
 
             # v2.2.0: Non-anticheat RDNA 4 title activates full experimental stack BY DEFAULT & disables vkBasalt
@@ -4440,6 +4441,82 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("PROTON_FSR4_MODEL=", dry_valve.stdout)
             self.assertNotIn("FSR4_MODEL=", dry_valve.stdout)
             self.assertNotIn("PROTON_SPATIAL_SOUND=", dry_valve.stdout)
+
+    def test_godot_windows_vulkan_guardrails_and_defilade_opt_in(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            rdna4_drm = self._make_mock_drm(home / "rdna4", "0x1002", "0x7550")
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            steamapps = home / ".local/share/Steam/steamapps"
+            common = steamapps / "common"
+            gdir = common / "Defilade_Demo"
+            gdir.mkdir(parents=True)
+            (gdir / "Defilade.exe").write_bytes(b"MZ\x90\x00Godot Engine v4.7.1.stable\x00")
+            (gdir / "Defilade.pck").write_bytes(b"KI\x00\xa0" + b"\x00" * 16)
+            (gdir / "libgodotsteam.windows.template_release.x86_64.dll").touch()
+            (steamapps / "appmanifest_5592220.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"5592220"\n\t"installdir"\t\t"Defilade_Demo"\n\t"name"\t\t"Defilade Demo"\n}\n',
+                encoding="utf-8",
+            )
+
+            env = os.environ.copy()
+            for key in (
+                "XWAYLAND", "USE_XWAYLAND", "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND",
+                "PROTON_NATIVE_AGS", "PROTON_USE_WOW64", "PROTON_FSR4_UPGRADE",
+                "ENABLE_LAYER_MESA_ANTI_LAG", "RADV_EXPERIMENTAL", "DXVK_HDR",
+                "WINE_DISABLE_VULKAN_OPWR", "BLEEDING_EDGE", "TRANSFER_QUEUE",
+                "AFMF", "USE_AFMF", "OPTISCALER", "USE_OPTISCALER", "CONSERVATIVE",
+                "GAMESCOPE_WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP",
+            ):
+                env.pop(key, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local" / "state"),
+                "NO_GUI": "1",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_REAL_ENVD": "1",
+            })
+
+            for aid in ("5592220", "5246700"):
+                res = subprocess.run([str(RUN), "--dry-run", aid], env=env, text=True, capture_output=True, check=False)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertIn("Godot Engine: detected", res.stdout)
+                self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res.stdout)
+                self.assertIn("PROTON_USE_WAYLAND=0\n", res.stdout)
+                self.assertIn("PROTON_NATIVE_AGS=0\n", res.stdout)
+                self.assertIn("PROTON_USE_WOW64=0\n", res.stdout)
+                self.assertIn("PROTON_FSR4_UPGRADE=0\n", res.stdout)
+                self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0\n", res.stdout)
+                self.assertIn("ENABLE_VKBASALT=0\n", res.stdout)
+                self.assertIn("DISABLE_AFMF=1\n", res.stdout)
+                self.assertIn("RADV_PERFTEST=sam\n", res.stdout)
+                self.assertNotIn("DXVK_HDR=", res.stdout)
+                self.assertNotIn("WINE_DISABLE_VULKAN_OPWR=", res.stdout)
+                self.assertNotIn("RADV_EXPERIMENTAL=", res.stdout)
+                tokens_line = next(
+                    (ln for ln in res.stdout.splitlines() if ln.startswith("Compat tokens: ")),
+                    "",
+                )
+                tokens = tokens_line.split(": ", 1)[1].split(",") if ": " in tokens_line else []
+                self.assertNotIn("wayland", tokens)
+                self.assertNotIn("nativeags", tokens)
+                self.assertNotIn("noopwr", tokens)
+                self.assertNotIn("fsr4", tokens)
+                self.assertNotIn("wow64", tokens)
+
+            # Explicit XWAYLAND=0 opts back into Wayland
+            res_wl = subprocess.run(
+                [str(RUN), "--dry-run", "5592220"],
+                env={**env, "XWAYLAND": "0"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_wl.returncode, 0, res_wl.stderr)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1\n", res_wl.stdout)
+            self.assertIn("PROTON_USE_WAYLAND=1\n", res_wl.stdout)
 
 
 if __name__ == "__main__":

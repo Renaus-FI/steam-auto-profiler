@@ -1304,6 +1304,47 @@ class UiTests(unittest.TestCase):
             self.assertNotIn("LD_PRELOAD=/tmp/evil.so", out)
             self.assertFalse((home / ".config" / "steam-auto-profiler" / "profiles").exists())
 
+    def test_godot_and_defilade_smart_defaults(self):
+        ui = _load_ui_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            drm = home / "drm"
+            dev = drm / "card0" / "device"
+            dev.mkdir(parents=True)
+            (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (dev / "device").write_text("0x7550\n", encoding="utf-8")
+            (dev / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+
+            orig_drm = os.environ.get("SAP_DRM_DIR")
+            os.environ["SAP_DRM_DIR"] = str(drm)
+            try:
+                backend = ui.ProfilerBackend(home=home)
+                for aid in ("5592220", "5246700"):
+                    prof = backend._compute_smart_defaults(aid)
+                    self.assertEqual(prof["USE_XWAYLAND"], "1")
+                    self.assertEqual(prof["USE_BLEEDING_EDGE"], "0")
+                    self.assertEqual(prof["USE_TRANSFER_QUEUE"], "0")
+                    self.assertEqual(prof["USE_VK_VIDEO_DECODE"], "0")
+                    self.assertEqual(prof["USE_REFLEX_LAYER"], "0")
+                    self.assertEqual(prof["USE_AFMF"], "0")
+                    self.assertEqual(prof["USE_OPTISCALER"], "0")
+                    self.assertEqual(prof["USE_SHARPEN"], "0")
+                    self.assertEqual(prof["USE_FSR4"], "0")
+                    self.assertEqual(prof["AUTO_HDR_SWITCH"], "0")
+
+                godot_game_prof = backend._compute_smart_defaults(
+                    "999888",
+                    game={"appid": "999888", "class": "standard", "runtime": "proton", "engine_godot": True},
+                )
+                self.assertEqual(godot_game_prof["USE_XWAYLAND"], "1")
+                self.assertEqual(godot_game_prof["USE_FSR4"], "0")
+                self.assertEqual(godot_game_prof["USE_BLEEDING_EDGE"], "0")
+            finally:
+                if orig_drm is None:
+                    os.environ.pop("SAP_DRM_DIR", None)
+                else:
+                    os.environ["SAP_DRM_DIR"] = orig_drm
+
 
 if __name__ == "__main__":
     unittest.main()

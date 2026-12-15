@@ -1884,6 +1884,8 @@ class ProfilerBackend:
                 "has_reflex": False,
                 "has_native_fg": False,
                 "is_tool_or_2d": False,
+                "engine_ue": False,
+                "engine_godot": False,
                 "afmf": False,
                 "smart_defaults": {},
                 "synced": synced_val,
@@ -1907,6 +1909,8 @@ class ProfilerBackend:
                         info["has_reflex"] = bool(data.get("has_reflex", False))
                         info["has_native_fg"] = bool(data.get("has_native_fg", False))
                         info["is_tool_or_2d"] = bool(data.get("is_tool_or_2d", False))
+                        info["engine_ue"] = bool(data.get("engine_ue", False))
+                        info["engine_godot"] = bool(data.get("engine_godot", False))
                         info["afmf"] = bool(data.get("afmf", False))
                         if isinstance(data.get("smart_defaults"), dict):
                             info["smart_defaults"] = dict(data["smart_defaults"])
@@ -2219,6 +2223,7 @@ class ProfilerBackend:
         is_sot = aid == "1172620"
         is_rockstar = aid in ("2668510", "1174180")
         is_guarded_rdna4 = is_hunt or is_fh6 or is_drg or is_sot or is_rockstar
+        is_godot = (bool(game.get("engine_godot", False)) if game is not None else False) or aid in ("5246700", "5592220")
         if game is not None:
             game_class = "competitive-anticheat" if (is_hunt or is_sot) else str(game.get("class", "standard"))
             is_native = bool(game.get("native_linux")) or str(game.get("runtime", "proton")) == "native_linux"
@@ -2238,14 +2243,14 @@ class ProfilerBackend:
 
         if gpu_vendor == "amd":
             profile["USE_NATIVE_ANTILAG"] = "1"
-            profile["USE_VK_VIDEO_DECODE"] = "0" if is_guarded_rdna4 else "1"
+            profile["USE_VK_VIDEO_DECODE"] = "0" if (is_guarded_rdna4 or (is_godot and not is_native)) else "1"
             if is_rdna3 or is_rdna4:
-                profile["USE_TRANSFER_QUEUE"] = "0" if (is_guarded_rdna4 or is_ue) else "1"
-                if game_class == "legacy-upscaler" and not is_native and not is_hunt and not is_guarded_rdna4:
+                profile["USE_TRANSFER_QUEUE"] = "0" if (is_guarded_rdna4 or is_ue or (is_godot and not is_native)) else "1"
+                if game_class == "legacy-upscaler" and not is_native and not is_hunt and not is_guarded_rdna4 and not is_godot:
                     profile["USE_OPTISCALER"] = "1"
-            if has_reflex and game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4:
+            if has_reflex and game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not is_godot:
                 profile["USE_REFLEX_LAYER"] = "1"
-        if game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not (gpu_vendor == "amd" and is_ue):
+        if game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not (gpu_vendor == "amd" and is_ue) and not is_godot:
             profile["USE_BLEEDING_EDGE"] = "1"
         if (
             self._detect_afmf_installed()
@@ -2256,6 +2261,7 @@ class ProfilerBackend:
             and not has_native_fg
             and profile.get("USE_OPTISCALER") != "1"
             and not is_tool_or_2d
+            and not (is_godot and not is_native)
         ):
             profile["USE_AFMF"] = "1"
         if game_class == "competitive-anticheat":
@@ -2266,6 +2272,17 @@ class ProfilerBackend:
             profile["USE_NET_OPT"] = "1"
         if is_fh6:
             profile["USE_SAFEDX12"] = "1"
+        if is_godot and not is_native:
+            profile["USE_XWAYLAND"] = "1"
+            profile["USE_BLEEDING_EDGE"] = "0"
+            profile["USE_TRANSFER_QUEUE"] = "0"
+            profile["USE_VK_VIDEO_DECODE"] = "0"
+            profile["USE_REFLEX_LAYER"] = "0"
+            profile["USE_AFMF"] = "0"
+            profile["USE_OPTISCALER"] = "0"
+            profile["USE_SHARPEN"] = "0"
+            profile["USE_FSR4"] = "0"
+            profile["AUTO_HDR_SWITCH"] = "0"
         is_wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
         dxvk_no_hdr = os.environ.get("DXVK_NO_HDR", "0") == "1"
         if is_wayland and not is_hunt and not is_native and not dxvk_no_hdr and profile.get("USE_XWAYLAND") != "1" and shutil.which("kscreen-doctor"):

@@ -2163,8 +2163,18 @@ class RunTests(unittest.TestCase):
                 "PATH": f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}",
             })
 
-            # 1) Zero-touch AFMF auto-activates with VRR half-cap (240 -> 120), native low-latency, MLFG=0
-            res_auto = subprocess.run([str(RUN), "--dry-run", "7101"], env=env, text=True, capture_output=True, check=False)
+            # 1) Low-Latency-First: default keeps AFMF off and low-latency active (240 Hz cap)
+            res_default = subprocess.run([str(RUN), "--dry-run", "7101"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_default.returncode, 0, res_default.stderr)
+            self.assertIn("DISABLE_AFMF=1", res_default.stdout)
+            self.assertIn("PROTON_MLFG_UPGRADE=0", res_default.stdout)
+            self.assertIn("MLFG_UPGRADE=0", res_default.stdout)
+            self.assertIn("PROTON_DXVK_LOWLATENCY=1", res_default.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=1", res_default.stdout)
+            self.assertIn("DXVK_FRAME_RATE=240", res_default.stdout)
+
+            # 2) Explicit opt-in AFMF=1 activates VRR half-cap (240 -> 120) and disables incompatible vkd3d-low-latency
+            res_auto = subprocess.run([str(RUN), "--dry-run", "7101"], env={**env, "AFMF": "1"}, text=True, capture_output=True, check=False)
             self.assertEqual(res_auto.returncode, 0, res_auto.stderr)
             self.assertIn("AFMF: enabled (afmf-linux; VRR half-cap=120)", res_auto.stdout)
             self.assertIn("AFMF_ENABLE=1", res_auto.stdout)
@@ -2177,11 +2187,11 @@ class RunTests(unittest.TestCase):
             self.assertIn("MLFG_UPGRADE=0", res_auto.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res_auto.stdout)
             self.assertIn("PROTON_DXVK_LOWLATENCY=1", res_auto.stdout)
-            self.assertIn("PROTON_VKD3D_LOWLATENCY=1", res_auto.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res_auto.stdout)
 
-            # With VRR_MINUS_MARGIN=1 (225 -> half-cap 112)
+            # With explicit AFMF=1 + VRR_MINUS_MARGIN=1 (225 -> half-cap 112)
             res_margin = subprocess.run(
-                [str(RUN), "--dry-run", "7101"], env={**env, "VRR_MINUS_MARGIN": "1"},
+                [str(RUN), "--dry-run", "7101"], env={**env, "AFMF": "1", "VRR_MINUS_MARGIN": "1"},
                 text=True, capture_output=True, check=False,
             )
             self.assertEqual(res_margin.returncode, 0, res_margin.stderr)
@@ -2190,7 +2200,7 @@ class RunTests(unittest.TestCase):
 
             # Gamescope exports AFMF_GAMESCOPE=1 and omits caps unless VRR_CAP explicit
             res_gs = subprocess.run(
-                [str(RUN), "--dry-run", "7101"], env={**env, "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"},
+                [str(RUN), "--dry-run", "7101"], env={**env, "AFMF": "1", "GAMESCOPE_WAYLAND_DISPLAY": "gamescope-0"},
                 text=True, capture_output=True, check=False,
             )
             self.assertEqual(res_gs.returncode, 0, res_gs.stderr)

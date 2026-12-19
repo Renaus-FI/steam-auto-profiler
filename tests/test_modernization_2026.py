@@ -30,7 +30,7 @@ def _base_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[str, 
             "NO_GUI": "1",
             "SAP_USB_DIR": str(tmp_path / "empty-usb"),
             "SAP_DRM_DIR": str(tmp_path / "drm"),
-            "SAP_DEFAULT_AUDIO_SINK": "adam_d3v_eq_sink",
+            "SAP_DEFAULT_AUDIO_SINK": "virtual_speakers_sink",
         }
     )
     for k in (
@@ -206,14 +206,14 @@ class TestModernization2026Rules(unittest.TestCase):
             _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
             r_hp = subprocess.run(
                 [RUN_BIN, "--dry-run", "999001"],
-                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "dt990_prox_eq_sink"}),
+                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"}),
                 capture_output=True, text=True, check=True,
             )
             self.assertIn("PROTON_SPATIAL_SOUND=1", r_hp.stdout)
 
             r_spk = subprocess.run(
                 [RUN_BIN, "--dry-run", "999001"],
-                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "adam_d3v_eq_sink"}),
+                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_speakers_sink"}),
                 capture_output=True, text=True, check=True,
             )
             self.assertNotIn("PROTON_SPATIAL_SOUND=1", r_spk.stdout)
@@ -302,6 +302,97 @@ class TestModernization2026Rules(unittest.TestCase):
                 warn = backend.check_title_compat_warning("2073850", config_vdf=cfg)
             self.assertIsNotNone(warn)
             self.assertIn("#369", warn)
+
+    def test_low_latency_first_defaults_and_opt_in_mlfg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
+            # (a) Default/auto mode keeps FSR4 upscaling on, FG off, and low-latency active
+            r_def = subprocess.run(
+                [RUN_BIN, "--dry-run", "999010"],
+                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr"}),
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("PROTON_FSR4_UPGRADE=1", r_def.stdout)
+            self.assertIn("PROTON_MLFG_UPGRADE=0", r_def.stdout)
+            self.assertIn("MLFG_UPGRADE=0", r_def.stdout)
+            self.assertIn("DISABLE_AFMF=1", r_def.stdout)
+            self.assertIn("PROTON_DXVK_LOWLATENCY=1", r_def.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=1", r_def.stdout)
+            self.assertIn("VKD3D_LOW_LATENCY_OFFSET=150", r_def.stdout)
+            self.assertNotIn("mlfg", r_def.stdout.split("Compat tokens:")[1].splitlines()[0])
+
+            # (b) Explicit opt-in PROTON_MLFG_UPGRADE=1 works on non-AC and disables vkd3d-low-latency
+            r_mlfg = subprocess.run(
+                [RUN_BIN, "--dry-run", "999010"],
+                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "PROTON_MLFG_UPGRADE": "1"}),
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("PROTON_MLFG_UPGRADE=1", r_mlfg.stdout)
+            self.assertIn("MLFG_UPGRADE=1", r_mlfg.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=0", r_mlfg.stdout)
+
+            # Anti-cheat title still blocks explicit PROTON_MLFG_UPGRADE=1
+            r_ac = subprocess.run(
+                [RUN_BIN, "--dry-run", "730"],
+                env=_base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "PROTON_MLFG_UPGRADE": "1"}),
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("PROTON_MLFG_UPGRADE=0", r_ac.stdout)
+            self.assertIn("VKD3D_LOW_LATENCY_OFFSET=200", r_ac.stdout)
+
+    def test_dxvk_config_non_clobbering_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
+            r = subprocess.run(
+                [RUN_BIN, "--dry-run", "999011"],
+                env=_base_env(t, {
+                    "SAP_PROTON_FLAVOR": "proton-cachyos-slr",
+                    "DXVK_CONFIG": "dxgi.maxDeviceMemory = 16384",
+                    "DXVK_LOW_LATENCY_OFFSET": "120",
+                    "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP": "0",
+                }),
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("DXVK_CONFIG=dxgi.maxDeviceMemory = 16384; dxvk.lowLatencyOffset = 120; dxvk.lowLatencyAllowCpuFramesOverlap = False", r.stdout)
+
+    def test_sync_sanitize_strips_ignored_runtime_4690330(self):
+        sync_bin = str(BIN_DIR / "steam-auto-sync")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            steam_root = t / ".local/share/Steam"
+            (steam_root / "steamapps").mkdir(parents=True)
+            (steam_root / "steamapps/appmanifest_4690330.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"4690330"\n\t"name"\t\t"Legacy Steam Runtime"\n}\n',
+                encoding="utf-8",
+            )
+            udir = steam_root / "userdata/12345/config"
+            udir.mkdir(parents=True)
+            vdf = udir / "localconfig.vdf"
+            vdf.write_text(
+                '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"apps"\n\t\t\t\t{\n\t\t\t\t\t"4690330"\n\t\t\t\t\t{\n'
+                '\t\t\t\t\t\t"LaunchOptions"\t\t"steam-auto-run %command%"\n'
+                '\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n',
+                encoding="utf-8",
+            )
+            mock_bin = t / "mock-bin"
+            mock_bin.mkdir()
+            fake_pgrep = mock_bin / "pgrep"
+            fake_pgrep.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            fake_pgrep.chmod(0o755)
+            env = _base_env(t)
+            env["PATH"] = f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}"
+            res = subprocess.run(
+                [sys.executable, sync_bin, "--sanitize"],
+                env=env,
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("4690330", res.stdout)
+            updated = vdf.read_text(encoding="utf-8")
+            self.assertIn('"LaunchOptions"\t\t""', updated)
+            self.assertNotIn("steam-auto-run", updated)
 
 
 if __name__ == "__main__":

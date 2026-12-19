@@ -207,7 +207,12 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 | `WAYLANDDRV_SHORTCUT_INHIBIT=1` | `WAYLANDDRV_SHORTCUT_INHIBIT=1` | Allow shortcut inhibition under Wine Wayland (default `0`) |
 | `AUTO_HDR_SWITCH=0\|1` | `AUTO_HDR_SWITCH=1` (`=0` opts out) | Auto-enable KDE Plasma 6 HDR on launch and restore SDR on exit (default `1` on Wayland when `kscreen-doctor` & `DXVK_HDR=1`) |
 | `USE_TRANSFER_QUEUE=0\|1` | `TRANSFER_QUEUE=0\|1` | RDNA 3/4 SDMA queue `RADV_EXPERIMENTAL=transfer_queue` + `radv_enable_transfer_queue=true` (default `1` on AMD RDNA 3/4; `0` opts out) |
-| `USE_SPATIAL_SOUND=auto\|0\|1` | `SPATIAL_SOUND=0\|1` | PipeWire spatial sound (`PROTON_SPATIAL_SOUND=1`, `spatialsound` token); auto-enables on headphone sinks for Proton-CachyOS |
+| `USE_SPATIAL_SOUND=auto\|0\|1` | `SPATIAL_SOUND=0\|1` | PipeWire spatial sound (`PROTON_SPATIAL_SOUND=1`, `spatialsound` token); auto-enables on generic headphone/headset sinks for Proton-CachyOS |
+| `USE_MLFG=0\|1` | `MLFG=0\|1` / `PROTON_MLFG_UPGRADE=1` | Opt-in frame generation (default `0` for minimum latency); automatically disables `PROTON_VKD3D_LOWLATENCY`, Anti-Lag, and VRR caps |
+| `USE_AFMF=0\|1` | `AFMF=0\|1` | Opt-in `VK_LAYER_AFMF` frame generation (default `0` for minimum latency); disables `PROTON_VKD3D_LOWLATENCY` and applies VRR half-cap |
+| — | `VKD3D_LOW_LATENCY_OFFSET=` | DX12 pacing offset in µs (default `150` general, `200` on `competitive` / `competitive-anticheat`) |
+| — | `DXVK_LOW_LATENCY_OFFSET=` | Optional signed µs offset merged into `DXVK_CONFIG` (`dxvk.lowLatencyOffset`) without clobbering existing entries |
+| — | `DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP=0\|1` | Optional opt-in merged into `DXVK_CONFIG` (`dxvk.lowLatencyAllowCpuFramesOverlap = False\|True`) |
 | — | `PROTON_FSR4_MODEL=` / `FSR4_MODEL=` | Explicit FSR 4 model selector (`fp8`, `int8`, `int8_lite`, `int8_rdna2`); suppresses conflicting `wmma_rdna3_workaround` on RDNA 3 (`#364`) |
 | — | `steam-auto-proton-update --toolchain gcc\|llvm` | Select default GCC or experimental LLVM Proton-CachyOS SLR builds (`--set-toolchain` persists in `proton-updater.conf`) |
 | `USE_NATIVE_ANTILAG=0\|1` | `NATIVE_ANTILAG=0\|1` | Mesa 26.3+/27.0 native RADV `VK_AMD_anti_lag` (`ENABLE_LAYER_MESA_ANTI_LAG=0`; default `1` on AMD) |

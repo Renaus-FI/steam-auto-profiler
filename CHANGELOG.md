@@ -4,11 +4,14 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.6.0] - 2026-12-19
 
 ### Added
+- Low-Latency-First default policy: `USE_MLFG=0`, `USE_AFMF=0`, `DISABLE_AFMF=1`, `PROTON_MLFG_UPGRADE=0`, and `MLFG_UPGRADE=0` are exported by default (omitting the `mlfg` compat token) so `PROTON_DXVK_LOWLATENCY=1` and `PROTON_VKD3D_LOWLATENCY=1` stay active while regular FSR 4 upscaling remains enabled. Explicit opt-in (`USE_MLFG=1`, `USE_AFMF=1`, `PROTON_MLFG_UPGRADE=1`, or `MLFG_UPGRADE=1` on non-anti-cheat titles) remains fully supported and automatically disables mutually exclusive `PROTON_VKD3D_LOWLATENCY`.
+- Competitive `VKD3D_LOW_LATENCY_OFFSET=200` µs default for `competitive-anticheat` / `competitive` profiles (`150` µs for general DX12 titles; explicit values always preserved).
+- Non-clobbering `DXVK_CONFIG` merge helper for optional `DXVK_LOW_LATENCY_OFFSET` and opt-in `DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP` (`dxvk.lowLatencyOffset` / `dxvk.lowLatencyAllowCpuFramesOverlap`).
 - `steam-auto-proton-update`: optional `--toolchain {gcc,llvm}` and `--set-toolchain {gcc,llvm}` support (default remains `stable` / `gcc`) with toolchain tracking in `.sap-managed.json` and `[llvm]` display tags.
-- Smart `PROTON_SPATIAL_SOUND` auto-detection on headphone PipeWire sinks (`USE_SPATIAL_SOUND=auto|0|1` in CLI, detector, and all 27 `steam-auto-ui` languages).
+- Smart `PROTON_SPATIAL_SOUND` auto-detection on generic headphone/headset PipeWire sinks (`USE_SPATIAL_SOUND=auto|0|1` in CLI, detector, and all 27 `steam-auto-ui` languages).
 - `PROTON_FSR4_MODEL` / `FSR4_MODEL` validation (`fp8`, `int8`, `int8_lite`, `int8_rdna2`) with RDNA 3 `wmma_rdna3_workaround` conflict guard (`CachyOS/proton-cachyos#364`).
 - Legacy Vulkan <1.3 `PROTON_DXVK_SAREK=1` (`dxvksarek`) support with `DXVK_SHADER_COMPILATION_METHOD=dyasync` (blocked on anti-cheat).
 - Intel GPU guard disabling `PROTON_VKD3D_LOWLATENCY` by default (per upstream timestamp constraints).
@@ -16,9 +19,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Runtime-ID filtering for Legacy Steam Runtime (`4690330`) and Steam Linux Runtime tools in `steam-auto-sync` and `steam-auto-ui`.
 
 ### Fixed
+- `steam-auto-sync --sanitize`: strip managed wrappers (such as `steam-auto-run %command%`) from ignored Steam runtime/tool AppIDs (including `4690330`) while still refusing to write while Steam is running.
 - `steam-auto-proton-update`: fixed referenced-slot catchup bug where `proton-cachyos-auto-slr` could remain stranded on an older build after the system package caught up.
-- `steam-auto-detect`: cleared bogus Proton compat tokens (`AUTO_PROTON_ADD_CONFIG`) for native Linux games and exposed `AUTO_PROTON_VERSION` / `AUTO_PROTON_TOOLCHAIN`.
-- `steam-auto-run`: ensured crash-recovery Stage 2/3 always overrides `environment.d` Wayland defaults, fixed RDNA 3 FSR 4 on Proton-CachyOS (`PROTON_FSR4_UPGRADE=1` alongside `PROTON_FSR4_RDNA3_UPGRADE=1`), and cleaned `DXVK_NO_HDR=1` hygiene.
+- `steam-auto-detect`: cleared bogus Proton compat tokens (`AUTO_PROTON_ADD_CONFIG`) for native Linux games, removed hardcoded headphone model names in favor of generic PipeWire properties, and exposed `AUTO_PROTON_VERSION` / `AUTO_PROTON_TOOLCHAIN`.
+- `steam-auto-run`: ensured crash-recovery Stage 2/3 always overrides `environment.d` Wayland defaults, fixed RDNA 3 FSR 4 on Proton-CachyOS (`PROTON_FSR4_UPGRADE=1` alongside `PROTON_FSR4_RDNA3_UPGRADE=1`), disabled `PROTON_VKD3D_LOWLATENCY` when explicit `USE_AFMF=1` is enabled, and cleaned `DXVK_NO_HDR=1` hygiene.
 - Updated documentation to reflect Mesa 27.0+ `RADV_EXPERIMENTAL=transfer_queue` and retired `PROTON_MEDIA_FORCE_GST`.
 
 ## [2.5.0] - 2026-12-14

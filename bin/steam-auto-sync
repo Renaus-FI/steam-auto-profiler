@@ -904,6 +904,7 @@ def main():
                             all_libraries.append(p)
 
     all_games = {}
+    ignored_installed = {}
     for library in all_libraries:
         for acf in (library / "steamapps").glob("appmanifest_*.acf"):
             text = acf.read_text(encoding="utf-8", errors="ignore")
@@ -914,6 +915,7 @@ def main():
             appid = appid_match.group(1)
             name = name_match.group(1) if name_match else appid
             if appid in ignored_ids or skip_re.search(name):
+                ignored_installed[appid] = name
                 continue
             all_games[appid] = name
 
@@ -1108,6 +1110,21 @@ def main():
                 if args.sanitize:
                     for appid, (current, start, end) in app_launch.items():
                         if appid in games:
+                            continue
+                        if appid in ignored_ids or appid in ignored_installed:
+                            wrapper_names = set(WRAPPERS) | {args.wrapper}
+                            tokens = current.split()
+                            if not any(tok in wrapper_names for tok in tokens):
+                                continue
+                            cleaned_tokens = [tok for tok in tokens if tok not in wrapper_names]
+                            replacement = " ".join(cleaned_tokens).strip()
+                            if replacement == "%command%":
+                                replacement = ""
+                            if replacement == current:
+                                continue
+                            escaped = replacement.replace("\\", "\\\\").replace('"', '\\"')
+                            edits.append((start, end, f'"{escaped}"'))
+                            changed.append((appid, f"Ignored runtime/tool {ignored_installed.get(appid, appid)}"))
                             continue
                         if uses_vr_wrapper(current):
                             continue

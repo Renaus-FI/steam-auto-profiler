@@ -220,15 +220,15 @@ class UiTests(unittest.TestCase):
             os.environ["SAP_AFMF_LAYER_DIRS"] = str(layer_dir)
             try:
                 backend = ui.ProfilerBackend(home=home)
-                # Installed afmf-linux -> USE_AFMF=1 on standard 3D title
+                # Low-Latency-First: even with afmf-linux installed, default stays USE_AFMF=0
                 prof_on = backend.load_profile("991001")
-                self.assertEqual(prof_on["USE_AFMF"], "1")
+                self.assertEqual(prof_on["USE_AFMF"], "0")
 
-                # Explicit save USE_AFMF=0 wins, and Reset Profile restores USE_AFMF=1
-                backend.save_profile("991001", {"USE_AFMF": "0"}, "standard")
-                self.assertEqual(backend.load_profile("991001")["USE_AFMF"], "0")
-                backend.reset_profile("991001")
+                # Explicit opt-in save USE_AFMF=1 wins, and Reset Profile restores USE_AFMF=0
+                backend.save_profile("991001", {"USE_AFMF": "1"}, "standard")
                 self.assertEqual(backend.load_profile("991001")["USE_AFMF"], "1")
+                backend.reset_profile("991001")
+                self.assertEqual(backend.load_profile("991001")["USE_AFMF"], "0")
 
                 # Safe mode disables USE_AFMF
                 backend.apply_safe_mode("991001")

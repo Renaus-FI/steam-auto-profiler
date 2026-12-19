@@ -2285,18 +2285,8 @@ class ProfilerBackend:
                 profile["USE_REFLEX_LAYER"] = "1"
         if game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not (gpu_vendor == "amd" and is_ue) and not is_godot:
             profile["USE_BLEEDING_EDGE"] = "1"
-        if (
-            self._detect_afmf_installed()
-            and game_class not in ("competitive-anticheat", "vr")
-            and not is_hunt
-            and not is_guarded_rdna4
-            and not is_vr
-            and not has_native_fg
-            and profile.get("USE_OPTISCALER") != "1"
-            and not is_tool_or_2d
-            and not (is_godot and not is_native)
-        ):
-            profile["USE_AFMF"] = "1"
+        # Low-Latency-First default: keep USE_AFMF=0 unless explicitly enabled per game.
+        profile["USE_AFMF"] = "0"
         if game_class == "competitive-anticheat":
             profile["USE_NET_OPT"] = "1"
         if is_hunt:
@@ -2709,7 +2699,7 @@ class ProfilerBackend:
             val = "" if value is None else str(value).strip()
             if not val:
                 continue
-            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+|FSR4_MODEL|SPATIAL_SOUND|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES)", key):
+            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+|FSR4_MODEL|SPATIAL_SOUND|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|MLFG_UPGRADE)", key):
                 env[key] = val
         _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
         return out

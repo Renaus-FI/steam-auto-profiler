@@ -459,21 +459,21 @@ class DetectTests(unittest.TestCase):
             ).stdout
             return json.loads(out)
 
-        # 1) Standard 3D game gets AUTO_AFMF=1 when afmf-linux is installed, 0 when absent
+        # 1) Low-Latency-First: standard 3D game keeps AUTO_AFMF=0 even when afmf-linux is installed
         self.create_game("6101", "Standard 3D Game", files=("game.exe", "d3d12.dll"))
         rep_on = run_json("6101")
         self.assertTrue(rep_on["afmf_installed"])
-        self.assertTrue(rep_on["afmf"])
-        self.assertEqual(rep_on["AUTO_AFMF"], 1)
+        self.assertFalse(rep_on["afmf"])
+        self.assertEqual(rep_on["AUTO_AFMF"], 0)
         self.assertEqual(rep_on["AUTO_HAS_NATIVE_FG"], 0)
         self.assertEqual(rep_on["AUTO_IS_TOOL_OR_2D"], 0)
-        self.assertEqual(rep_on["smart_defaults"]["USE_AFMF"], "1")
+        self.assertEqual(rep_on["smart_defaults"]["USE_AFMF"], "0")
 
         # Verify default shell eval output exposes AUTO_HAS_NATIVE_FG, AUTO_IS_TOOL_OR_2D, AUTO_AFMF
         raw_eval = subprocess.run(
             [str(DETECT), "6101"], env=base_env, text=True, capture_output=True, check=True
         ).stdout
-        self.assertIn("AUTO_AFMF=1", raw_eval)
+        self.assertIn("AUTO_AFMF=0", raw_eval)
         self.assertIn("AUTO_HAS_NATIVE_FG=0", raw_eval)
         self.assertIn("AUTO_IS_TOOL_OR_2D=0", raw_eval)
 
@@ -527,7 +527,7 @@ class DetectTests(unittest.TestCase):
         self.create_game("6126", "3D Game With CEF", files=("game.exe", "libcef.dll", "d3d12.dll"))
         rep_cef_3d = run_json("6126")
         self.assertFalse(rep_cef_3d["is_tool_or_2d"])
-        self.assertTrue(rep_cef_3d["afmf"])
+        self.assertFalse(rep_cef_3d["afmf"])
 
         # 4) Hard locks on competitive-anticheat, AppID 594650, and VR ignore AFMF=1
         self.create_game("6130", "AC Locked", files=("game.exe", "EasyAntiCheat/EasyAntiCheat.exe"))

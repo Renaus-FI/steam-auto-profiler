@@ -262,18 +262,29 @@ detect_rdna4() {
 }
 
 detect_pipewire_headphone_sink() {
-    local sink=""
+    local sink="" info=""
+    local generic_re='(headphone|headset|earphone|earbud|iem|phones|buds|bluez|a2dp|handsfree|hfp|hsp)'
     if [[ -n "${SAP_DEFAULT_AUDIO_SINK:-}" ]]; then
         sink="$SAP_DEFAULT_AUDIO_SINK"
     elif command -v pactl >/dev/null 2>&1; then
         sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
     fi
     local low="${sink,,}"
-    if [[ "$low" =~ (headphone|headset|dt990|dt770|dt1990|hd600|hd650|hd560|iem|earbud|earphone|prox_eq|phones|buds) ]]; then
+    if [[ "$low" =~ $generic_re ]] || { [[ -n "${SAP_HEADPHONE_SINK_REGEX:-}" ]] && [[ "$low" =~ ${SAP_HEADPHONE_SINK_REGEX,,} ]]; }; then
         echo 1
-    else
-        echo 0
+        return 0
     fi
+    if [[ -z "${SAP_DEFAULT_AUDIO_SINK:-}" && -n "$sink" ]] && command -v pactl >/dev/null 2>&1; then
+        info="$(run_host_cmd pactl list sinks </dev/null 2>/dev/null | awk -v target="$sink" '
+            /^[[:space:]]*Name:[[:space:]]*/ { in_sink = ($2 == target); next }
+            in_sink && /device\.form-factor|device\.icon_name|Active Port:/ { print tolower($0) }
+        ' || true)"
+        if [[ "$info" =~ (headphone|headset) ]]; then
+            echo 1
+            return 0
+        fi
+    fi
+    echo 0
 }
 
 detect_vulkan_api_minor() {
@@ -1445,22 +1456,9 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
         AUTO_REASON="Red Dead Redemption 2 (AppID 1174180) Rockstar Launcher + RAGE Vulkan/DX12 stability guard: SafeDX12 (no descriptor_heap/vkd3dlowlatency) + XWayland + CEF fix (--in-process-gpu) + PROTON_USE_WOW64=0 + clean LD_PRELOAD + isolated OptiScaler (dbghelp.dll -> FSR 4.1.1)"
     fi
 fi
-if [[ "$AUTO_AFMF_INSTALLED" -eq 1 &&
-      "$AUTO_CLASS" != "competitive-anticheat" &&
-      "$APPID" != "594650" &&
-      "$APPID" != "2483190" &&
-      "$APPID" != "548430" &&
-      "$APPID" != "1172620" &&
-      "$APPID" != "2668510" &&
-      "$APPID" != "1174180" &&
-      "$AUTO_CLASS" != "vr" &&
-      "$AUTO_IS_VR" -eq 0 &&
-      "$AUTO_HAS_NATIVE_FG" -eq 0 &&
-      "$AUTO_OPTISCALER" -eq 0 &&
-      "$AUTO_IS_TOOL_OR_2D" -eq 0 &&
-      ( "$AUTO_ENGINE_GODOT" -eq 0 || "$AUTO_NATIVE_LINUX" -eq 1 ) ]]; then
-    AUTO_AFMF=1
-fi
+# Low-Latency-First policy: keep frame generation (AFMF/MLFG) off by default.
+# Explicit opt-in via USE_AFMF=1 / AFMF=1 / USE_MLFG=1 / PROTON_MLFG_UPGRADE=1 remains supported.
+AUTO_AFMF=0
 DEFAULT_AUTO_HDR_SWITCH=0
 if [[ ( -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == "wayland" ) &&
       "$AUTO_XWAYLAND" -eq 0 && "$AUTO_NATIVE_LINUX" -eq 0 && "$APPID" != "594650" &&

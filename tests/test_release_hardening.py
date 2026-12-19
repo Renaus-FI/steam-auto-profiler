@@ -424,10 +424,18 @@ class ReleaseHardeningTests(unittest.TestCase):
             env = self._base_env(tmp_path)
             env["SAP_AFMF_LAYER_DIRS"] = str(layer_dir)
 
-            # Standard title with AFMF installed auto-enables AFMF_ENABLE=1, and CONSERVATIVE=1 disables it
-            res_on = subprocess.run(
+            # Low-Latency-First: default keeps AFMF off even when installed; explicit AFMF=1 enables it, CONSERVATIVE=1 disables it
+            res_def = subprocess.run(
                 [str(BIN_DIR / "steam-auto-run"), "--dry-run", "999010"],
                 capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res_def.returncode, 0, res_def.stderr)
+            self.assertNotIn("AFMF_ENABLE=1", res_def.stdout)
+            self.assertIn("DISABLE_AFMF=1", res_def.stdout)
+
+            res_on = subprocess.run(
+                [str(BIN_DIR / "steam-auto-run"), "--dry-run", "999010"],
+                capture_output=True, text=True, env={**env, "AFMF": "1"},
             )
             self.assertEqual(res_on.returncode, 0, res_on.stderr)
             self.assertIn("AFMF_ENABLE=1", res_on.stdout)

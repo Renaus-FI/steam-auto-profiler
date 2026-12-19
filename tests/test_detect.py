@@ -283,41 +283,55 @@ class DetectTests(unittest.TestCase):
         base_env["HOME"] = str(self.home)
         base_env["SAP_DRM_DIR"] = str(drm)
 
-        # 1) Non-anticheat title with sl.reflex.dll auto-enables all RDNA 4 + Reflex + Bleeding-Edge defaults
+        # 1) Non-anticheat RDNA 4 title with sl.reflex.dll keeps transfer_queue=False & reflex_layer=False by default (low_latency_layer#39 / Mesa 27 safety)
         self.create_game("3101", "Forza Horizon 6", files=("ForzaHorizon6.exe", "sl.reflex.dll", "amd_fidelityfx_upscaler_dx12.dll"))
         rep_fh = json.loads(subprocess.run(
             [str(DETECT), "--json", "3101"], env=base_env, text=True, capture_output=True, check=True
         ).stdout)
         self.assertTrue(rep_fh["has_reflex"])
-        self.assertTrue(rep_fh["reflex_layer"])
-        self.assertTrue(rep_fh["transfer_queue"])
+        self.assertFalse(rep_fh["reflex_layer"])
+        self.assertFalse(rep_fh["transfer_queue"])
         self.assertTrue(rep_fh["native_antilag"])
         self.assertTrue(rep_fh["vk_video_decode"])
         self.assertTrue(rep_fh["bleeding_edge"])
         self.assertEqual(rep_fh["smart_defaults"]["USE_BLEEDING_EDGE"], "1")
-        self.assertEqual(rep_fh["smart_defaults"]["USE_REFLEX_LAYER"], "1")
-        self.assertEqual(rep_fh["smart_defaults"]["USE_TRANSFER_QUEUE"], "1")
+        self.assertEqual(rep_fh["smart_defaults"]["USE_REFLEX_LAYER"], "0")
+        self.assertEqual(rep_fh["smart_defaults"]["USE_TRANSFER_QUEUE"], "0")
         self.assertEqual(rep_fh["smart_defaults"]["USE_NATIVE_ANTILAG"], "1")
         self.assertEqual(rep_fh["smart_defaults"]["USE_VK_VIDEO_DECODE"], "1")
-        self.assertIn("lowlatencylayer", rep_fh["proton_add_config"].split(","))
+        self.assertNotIn("lowlatencylayer", rep_fh["proton_add_config"].split(","))
         self.assertIn("wow64", rep_fh["proton_add_config"].split(","))
+
+        # 1b) RDNA 3 still auto-enables transfer_queue & reflex_layer
+        drm_rdna3 = self.home / "drm-rdna3-reflex"
+        dev3 = drm_rdna3 / "card0" / "device"
+        dev3.mkdir(parents=True)
+        (dev3 / "vendor").write_text("0x1002\n", encoding="utf-8")
+        (dev3 / "device").write_text("0x744c\n", encoding="utf-8")
+        (dev3 / "uevent").write_text("PCI_ID=1002:744c\n", encoding="utf-8")
+        rep_rdna3 = json.loads(subprocess.run(
+            [str(DETECT), "--json", "3101"], env={**base_env, "SAP_DRM_DIR": str(drm_rdna3)}, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertTrue(rep_rdna3["reflex_layer"])
+        self.assertTrue(rep_rdna3["transfer_queue"])
+        self.assertIn("lowlatencylayer", rep_rdna3["proton_add_config"].split(","))
 
         # 2) MLFG=1 disables native_antilag and reflex_layer
         rep_mlfg = json.loads(subprocess.run(
-            [str(DETECT), "--json", "3101"], env={**base_env, "MLFG": "1"}, text=True, capture_output=True, check=True
+            [str(DETECT), "--json", "3101"], env={**base_env, "SAP_DRM_DIR": str(drm_rdna3), "MLFG": "1"}, text=True, capture_output=True, check=True
         ).stdout)
         self.assertFalse(rep_mlfg["native_antilag"])
         self.assertFalse(rep_mlfg["reflex_layer"])
         self.assertNotIn("lowlatencylayer", rep_mlfg["proton_add_config"].split(","))
 
-        # 3) competitive-anticheat with sl.reflex.dll keeps driver-level RDNA 4 defaults but blocks bleeding_edge & reflex_layer
+        # 3) competitive-anticheat with sl.reflex.dll keeps driver-level RDNA 4 defaults safe and blocks bleeding_edge & reflex_layer
         self.create_game("3102", "AC Reflex Shooter", files=("game.exe", "sl.reflex.dll", "EasyAntiCheat/EasyAntiCheat.exe"))
         rep_ac = json.loads(subprocess.run(
             [str(DETECT), "--json", "3102"], env=base_env, text=True, capture_output=True, check=True
         ).stdout)
         self.assertEqual(rep_ac["class"], "competitive-anticheat")
         self.assertTrue(rep_ac["has_reflex"])
-        self.assertTrue(rep_ac["transfer_queue"])
+        self.assertFalse(rep_ac["transfer_queue"])
         self.assertTrue(rep_ac["native_antilag"])
         self.assertTrue(rep_ac["vk_video_decode"])
         self.assertFalse(rep_ac["reflex_layer"])

@@ -26,6 +26,10 @@ WITH_AUTO_SYNC=0
 WITH_STEAM_CONTROLLER=0
 WITH_MESA_HOOK=0
 WITH_PROTON_UPDATER=0
+VKBASALT_TOGGLE_KEY="${VKBASALT_TOGGLE_KEY:-Pause}"
+if [[ ! "$VKBASALT_TOGGLE_KEY" =~ ^[A-Za-z0-9_]+$ ]]; then
+    VKBASALT_TOGGLE_KEY="Pause"
+fi
 UNINSTALL=0
 
 for arg in "$@"; do
@@ -53,6 +57,7 @@ for arg in "$@"; do
             ;;
         --help|-h)
             echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-proton-updater] [--uninstall]"
+            echo "Env:   VKBASALT_TOGGLE_KEY=<Key>  vkBasalt toggleKey for newly installed stock presets (default: Pause)"
             exit 0
             ;;
         *)
@@ -162,45 +167,91 @@ mkdir -p "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler/profiles"
 VK_BASALT_PRESET_DIR="$CONFIG_HOME/vkBasalt/presets"
 mkdir -p "$VK_BASALT_PRESET_DIR"
 
-if [[ ! -e "$VK_BASALT_PRESET_DIR/competitive.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/competitive.conf" <<'EOF'
-# Safe competitive preset: low-cost contrast sharpening only.
-effects = cas
-casSharpness = 0.35
-EOF
-fi
-if [[ ! -e "$VK_BASALT_PRESET_DIR/standard.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/standard.conf" <<'EOF'
-# Balanced built-in vkBasalt preset.
-effects = cas:dls
-casSharpness = 0.55
-dlsSharpness = 0.35
-dlsDenoise = 0.15
-EOF
-fi
-if [[ ! -e "$VK_BASALT_PRESET_DIR/vivid.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/vivid.conf" <<'EOF'
-# Vivid built-in vkBasalt preset.
-effects = cas:dls:deband
-casSharpness = 0.75
-dlsSharpness = 0.45
+install_vkbasalt_preset() {
+    local target="$1" legacy_marker="$2" content="$3" alt_marker="${4:-}"
+    local should_write=0
+    if [[ ! -e "$target" ]]; then
+        should_write=1
+    elif [[ -f "$target" ]] && ! grep -q 'reshadeIncludePath' "$target" 2>/dev/null; then
+        local first_line=""
+        IFS= read -r first_line <"$target" || true
+        if [[ -n "$legacy_marker" && "$first_line" == "$legacy_marker" ]]; then
+            should_write=1
+        elif [[ -n "$alt_marker" && "$first_line" == "$alt_marker" ]] && grep -q '^toggleKey = Home$' "$target" 2>/dev/null; then
+            should_write=1
+        fi
+    fi
+    if [[ "$should_write" -eq 1 ]]; then
+        printf '%s\n' "$content" >"$target"
+    fi
+}
+
+install_vkbasalt_preset "$VK_BASALT_PRESET_DIR/sharp-taa.conf" "" \
+"# High-clarity denoised sharpening preset for soft TAA / FSR 3.1 titles (no gamma/tonemap/depth filters).
+effects = dls:cas
+dlsSharpness = 0.40
 dlsDenoise = 0.25
+casSharpness = 0.30
+depthCapture = off
+enableOnLaunch = True
+toggleKey = ${VKBASALT_TOGGLE_KEY}"
+
+install_vkbasalt_preset "$VK_BASALT_PRESET_DIR/competitive.conf" "# Safe competitive preset: low-cost contrast sharpening only." \
+"# Clean denoised competitive sharpening preset (no gamma/tonemap/depth filters).
+effects = dls:cas
+dlsSharpness = 0.60
+dlsDenoise = 0.25
+casSharpness = 0.55
+depthCapture = off
+enableOnLaunch = True
+toggleKey = ${VKBASALT_TOGGLE_KEY}" \
+"# Clean denoised competitive sharpening preset (no gamma/tonemap/depth filters)."
+
+install_vkbasalt_preset "$VK_BASALT_PRESET_DIR/standard.conf" "# Balanced built-in vkBasalt preset." \
+"# Balanced denoised sharpening preset (DLS denoise + FidelityFX CAS).
+effects = dls:cas
+dlsSharpness = 0.55
+dlsDenoise = 0.22
+casSharpness = 0.50
+depthCapture = off
+enableOnLaunch = True
+toggleKey = ${VKBASALT_TOGGLE_KEY}" \
+"# Balanced denoised sharpening preset (DLS denoise + FidelityFX CAS)."
+
+install_vkbasalt_preset "$VK_BASALT_PRESET_DIR/vivid.conf" "# Vivid built-in vkBasalt preset." \
+"# High-clarity denoised sharpening + light deband preset (no gamma/tonemap/depth filters).
+effects = dls:cas:deband
+dlsSharpness = 0.70
+dlsDenoise = 0.28
+casSharpness = 0.65
 debandIterations = 2
-EOF
-fi
+depthCapture = off
+enableOnLaunch = True
+toggleKey = ${VKBASALT_TOGGLE_KEY}" \
+"# High-clarity denoised sharpening + light deband preset (no gamma/tonemap/depth filters)."
+
 if [[ ! -e "$VK_BASALT_PRESET_DIR/shooter.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/shooter.conf" <<'EOF'
-# Safe shooter preset: low-latency competitive sharpening.
-effects = cas
-casSharpness = 0.40
+    cat >"$VK_BASALT_PRESET_DIR/shooter.conf" <<EOF
+# Clean denoised shooter sharpening preset (no gamma/tonemap/depth filters).
+effects = dls:cas
+dlsSharpness = 0.65
+dlsDenoise = 0.25
+casSharpness = 0.55
+depthCapture = off
+enableOnLaunch = True
+toggleKey = ${VKBASALT_TOGGLE_KEY}
 EOF
 fi
 if [[ ! -e "$VK_BASALT_PRESET_DIR/oled-clean.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/oled-clean.conf" <<'EOF'
-# OLED-clean preset: restrained contrast and color cleanup.
-effects = cas:dls
+    cat >"$VK_BASALT_PRESET_DIR/oled-clean.conf" <<EOF
+# OLED-clean denoised sharpening preset (no gamma/tonemap/depth filters).
+effects = dls:cas
+dlsSharpness = 0.50
+dlsDenoise = 0.20
 casSharpness = 0.45
-dlsSharpness = 0.25
+depthCapture = off
+enableOnLaunch = True
+toggleKey = ${VKBASALT_TOGGLE_KEY}
 EOF
 fi
 

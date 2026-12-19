@@ -163,6 +163,23 @@ class UiTests(unittest.TestCase):
         self.assertEqual(hunt_norm["USE_NET_OPT"], "1")
         self.assertTrue(any("594650" in w for w in hunt_warns))
 
+        # Hunt 594650 explicit vkBasalt opt-in is allowed with sharp-taa & EAC caveat, while generic AC blocks it
+        hunt_sharp, hunt_sharp_warns = ui.validate_profile(
+            {"USE_SHARPEN": "1", "USE_FSR4": "1"},
+            "competitive-anticheat",
+            appid="594650",
+        )
+        self.assertEqual(hunt_sharp["USE_SHARPEN"], "1")
+        self.assertEqual(hunt_sharp["USE_FSR4"], "0")
+        self.assertEqual(hunt_sharp["SHARPEN_PRESET"], "sharp-taa")
+        self.assertTrue(any("ReShade" in w or "EAC" in w for w in hunt_sharp_warns))
+
+        generic_ac_sharp, _ = ui.validate_profile(
+            {"USE_SHARPEN": "1"},
+            "competitive-anticheat",
+        )
+        self.assertEqual(generic_ac_sharp["USE_SHARPEN"], "0")
+
         # v2.4.0: AFMF mutual exclusion with MLFG and hard locks on competitive-anticheat, 594650, and VR
         afmf_mlfg, afmf_mlfg_warns = ui.validate_profile({"USE_MLFG": "1", "USE_AFMF": "1"}, "standard")
         self.assertEqual(afmf_mlfg["USE_MLFG"], "1")
@@ -496,13 +513,13 @@ class UiTests(unittest.TestCase):
             try:
                 backend = ui.ProfilerBackend(home=home)
 
-                # Non-anticheat RDNA 4 title with Reflex DLL loads smart defaults ON
+                # Non-anticheat RDNA 4 title with Reflex DLL keeps safe defaults (low_latency_layer#39 / Mesa 27 transfer_queue off by default)
                 fh_prof = backend.load_profile("990001")
                 self.assertEqual(fh_prof["USE_BLEEDING_EDGE"], "1")
-                self.assertEqual(fh_prof["USE_TRANSFER_QUEUE"], "1")
+                self.assertEqual(fh_prof["USE_TRANSFER_QUEUE"], "0")
                 self.assertEqual(fh_prof["USE_NATIVE_ANTILAG"], "1")
                 self.assertEqual(fh_prof["USE_VK_VIDEO_DECODE"], "1")
-                self.assertEqual(fh_prof["USE_REFLEX_LAYER"], "1")
+                self.assertEqual(fh_prof["USE_REFLEX_LAYER"], "0")
                 self.assertEqual(fh_prof["USE_MLFG"], "0")
                 self.assertEqual(fh_prof["USE_OPTISCALER"], "0")
 
@@ -530,7 +547,7 @@ class UiTests(unittest.TestCase):
                 ow_prof = backend.load_profile("2357570")
                 self.assertEqual(ow_prof["USE_BLEEDING_EDGE"], "0")
                 self.assertEqual(ow_prof["USE_REFLEX_LAYER"], "0")
-                self.assertEqual(ow_prof["USE_TRANSFER_QUEUE"], "1")
+                self.assertEqual(ow_prof["USE_TRANSFER_QUEUE"], "0")
                 self.assertEqual(ow_prof["USE_NATIVE_ANTILAG"], "1")
                 self.assertEqual(ow_prof["USE_VK_VIDEO_DECODE"], "1")
 
@@ -598,7 +615,7 @@ class UiTests(unittest.TestCase):
                 inherited = backend.load_profile("990001")
                 self.assertEqual(inherited["USE_SDL"], "1")
                 self.assertEqual(inherited["USE_BLEEDING_EDGE"], "1")
-                self.assertEqual(inherited["USE_TRANSFER_QUEUE"], "1")
+                self.assertEqual(inherited["USE_TRANSFER_QUEUE"], "0")
                 self.assertEqual(inherited["USE_VK_VIDEO_DECODE"], "1")
 
                 (backend.profile_dir / "990001.env").write_text("USE_BLEEDING_EDGE=0\nUSE_TRANSFER_QUEUE=0\n", encoding="utf-8")
@@ -611,14 +628,14 @@ class UiTests(unittest.TestCase):
                 backend.reset_profile("990001")
                 reloaded = backend.load_profile("990001")
                 self.assertEqual(reloaded["USE_BLEEDING_EDGE"], "1")
-                self.assertEqual(reloaded["USE_TRANSFER_QUEUE"], "1")
+                self.assertEqual(reloaded["USE_TRANSFER_QUEUE"], "0")
 
                 # discover_games() populates smart_defaults for fast zero-subprocess load_profile(appid, game=...)
                 games = backend.discover_games()
                 self.assertEqual(len(games), 1)
                 from_game = backend.load_profile("990001", game=games[0])
                 self.assertEqual(from_game["USE_BLEEDING_EDGE"], "1")
-                self.assertEqual(from_game["USE_REFLEX_LAYER"], "1")
+                self.assertEqual(from_game["USE_REFLEX_LAYER"], "0")
                 self.assertEqual(from_game["USE_VK_VIDEO_DECODE"], "1")
 
                 # v2.3.0: Legacy-upscaler RDNA 4 title loads USE_OPTISCALER=1 & AUTO_HDR_SWITCH=1 on Wayland+kscreen-doctor

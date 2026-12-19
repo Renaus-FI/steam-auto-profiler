@@ -967,7 +967,7 @@ class RunTests(unittest.TestCase):
                 "SAP_DRM_DIR": str(rdna4_drm),
             })
 
-            # Mesa 27 / RDNA 4 places transfer_queue in RADV_EXPERIMENTAL (+ radv_enable_transfer_queue=true) and keeps RADV_PERFTEST=sam clean
+            # Mesa 27 / RDNA 4 defaults transfer_queue=0 for vkd3d_queue stability and keeps RADV_PERFTEST=sam clean
             res_default = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env=base_env,
@@ -977,8 +977,21 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_default.returncode, 0, res_default.stderr)
             self.assertIn("RADV_PERFTEST=sam\n", res_default.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,", res_default.stdout)
-            self.assertIn("radv_enable_transfer_queue=true\n", res_default.stdout)
+            self.assertNotIn("transfer_queue", res_default.stdout)
+            self.assertNotIn("radv_enable_transfer_queue", res_default.stdout)
+
+            # Explicit env opt-in TRANSFER_QUEUE=1 places transfer_queue in RADV_EXPERIMENTAL (+ radv_enable_transfer_queue=true)
+            res_optin = subprocess.run(
+                [str(RUN), "--dry-run", "361420"],
+                env={**base_env, "TRANSFER_QUEUE": "1"},
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_optin.returncode, 0, res_optin.stderr)
+            self.assertIn("RADV_PERFTEST=sam\n", res_optin.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,", res_optin.stdout)
+            self.assertIn("radv_enable_transfer_queue=true\n", res_optin.stdout)
 
             # Explicit env opt-out TRANSFER_QUEUE=0 strips transfer_queue & unsets radv_enable_transfer_queue
             res_optout = subprocess.run(
@@ -1154,7 +1167,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_vid.returncode, 0, res_vid.stderr)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode,hic,bfloat16,msrtss\n", res_vid.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_vid.stdout)
+            self.assertNotIn("transfer_queue", res_vid.stdout)
+            self.assertNotIn("bfloat16", res_vid.stdout)
+            self.assertNotIn("msrtss", res_vid.stdout)
             self.assertIn("RADV_PERFTEST=sam\n", res_vid.stdout)
             self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_vid.stdout)
             self.assertIn("VKD3D_LOW_LATENCY_OFFSET=150\n", res_vid.stdout)
@@ -1169,7 +1185,7 @@ class RunTests(unittest.TestCase):
             ):
                 self.assertNotIn(retired, res_vid.stdout)
 
-            # Legacy RADV_PERFTEST=sam,cswave32,video_decode,transfer_queue strips cswave32 and migrates video_decode/transfer_queue to RADV_EXPERIMENTAL
+            # Legacy RADV_PERFTEST=sam,cswave32,video_decode,transfer_queue strips cswave32 and migrates video_decode to RADV_EXPERIMENTAL
             res_mig = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**env, "RADV_PERFTEST": "sam,cswave32,video_decode,transfer_queue"},
@@ -1178,9 +1194,10 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_mig.returncode, 0, res_mig.stderr)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode,hic,bfloat16,msrtss\n", res_mig.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_mig.stdout)
             self.assertIn("RADV_PERFTEST=sam\n", res_mig.stdout)
             self.assertNotIn("cswave32", res_mig.stdout)
+            self.assertNotIn("transfer_queue", res_mig.stdout)
 
             # Explicit VK_VIDEO_DECODE=0 disables video_decode in RADV_EXPERIMENTAL
             res_off = subprocess.run(
@@ -1217,7 +1234,7 @@ class RunTests(unittest.TestCase):
                 "SAP_IGNORE_REAL_ENVD": "1",
             })
 
-            # v2.2.0: Non-anticheat RDNA 4 title activates full experimental stack BY DEFAULT & disables vkBasalt
+            # Non-anticheat RDNA 4 title keeps safe RADV_EXPERIMENTAL=video_decode (no transfer_queue/hic/bfloat16/msrtss) & disables vkBasalt
             res = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**env, "SHARPEN": "1"},
@@ -1227,7 +1244,8 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("RADV_PERFTEST=sam\n", res.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res.stdout)
+            self.assertNotIn("transfer_queue", res.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res.stdout)
             self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res.stdout)
             self.assertIn("VKD3D_FEATURE_LEVEL=12_2", res.stdout)
@@ -1285,12 +1303,14 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_gs.returncode, 0, res_gs.stderr)
             self.assertNotIn("WAYLANDDRV_RAWINPUT=", res_gs.stdout)
 
-            # Pre-set RADV_PERFTEST and RADV_EXPERIMENTAL tokens are cleanly deduplicated
+            # Pre-set RADV_PERFTEST and RADV_EXPERIMENTAL tokens are cleanly deduplicated; risky compute tokens require RADV_EXP_COMPUTE=1
             res_dedupe = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={
                     **env,
                     "USE_BLEEDING_EDGE": "1",
+                    "TRANSFER_QUEUE": "1",
+                    "RADV_EXP_COMPUTE": "1",
                     "SAP_DISCORD_IPC": "1",
                     "RADV_PERFTEST": "sam,transfer_queue,sam,gpl,transfer_queue",
                     "RADV_EXPERIMENTAL": "video_decode,video_decode",
@@ -1328,7 +1348,8 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_ac.returncode, 0, res_ac.stderr)
             self.assertIn("RADV_PERFTEST=sam\n", res_ac.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_ac.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_ac.stdout)
+            self.assertNotIn("transfer_queue", res_ac.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res_ac.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_ac.stdout)
             self.assertIn("PROTON_MLFG_UPGRADE=0", res_ac.stdout)
@@ -1385,8 +1406,15 @@ class RunTests(unittest.TestCase):
                 "WAYLAND_DISPLAY": "wayland-0",
             })
 
-            # 1) Smart Reflex -> Anti-Lag 2 auto-activation on AMD non-anticheat title with sl.reflex.dll
-            res_rx = subprocess.run([str(RUN), "--dry-run", "4101"], env=env, text=True, capture_output=True, check=False)
+            # 1) RDNA 4 keeps Reflex -> Anti-Lag 2 layer OFF by default (low_latency_layer#39); explicit REFLEX_LAYER=1 opts in
+            res_rx_default = subprocess.run([str(RUN), "--dry-run", "4101"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_rx_default.returncode, 0, res_rx_default.stderr)
+            self.assertIn("LOW_LATENCY_LAYER=0", res_rx_default.stdout)
+            self.assertIn("LOW_LATENCY_LAYER_REFLEX=0", res_rx_default.stdout)
+            self.assertNotIn("lowlatencylayer", res_rx_default.stdout)
+            self.assertIn("PROTON_USE_WOW64=1", res_rx_default.stdout)
+
+            res_rx = subprocess.run([str(RUN), "--dry-run", "4101"], env={**env, "REFLEX_LAYER": "1"}, text=True, capture_output=True, check=False)
             self.assertEqual(res_rx.returncode, 0, res_rx.stderr)
             self.assertIn("LOW_LATENCY_LAYER=1", res_rx.stdout)
             self.assertIn("LOW_LATENCY_LAYER_REFLEX=1", res_rx.stdout)
@@ -1457,8 +1485,9 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_USE_SDL=1", res_inherit.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res_inherit.stdout)
             self.assertIn("RADV_PERFTEST=sam\n", res_inherit.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_inherit.stdout)
-            self.assertIn("LOW_LATENCY_LAYER=1", res_inherit.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_inherit.stdout)
+            self.assertNotIn("transfer_queue", res_inherit.stdout)
+            self.assertIn("LOW_LATENCY_LAYER=0", res_inherit.stdout)
 
             (profiles / "4101.env").write_text(
                 "USE_BLEEDING_EDGE=0\nUSE_TRANSFER_QUEUE=0\nUSE_NATIVE_ANTILAG=0\nUSE_REFLEX_LAYER=0\nUSE_VK_VIDEO_DECODE=0\n",
@@ -2382,9 +2411,11 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_scrub.returncode, 0, res_scrub.stderr)
             self.assertIn("RADV_PERFTEST=sam\n", res_scrub.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=other_exp,hic,bfloat16,msrtss\n", res_scrub.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=other_exp\n", res_scrub.stdout)
             self.assertNotIn("video_decode", res_scrub.stdout)
             self.assertNotIn("transfer_queue", res_scrub.stdout)
+            self.assertNotIn("bfloat16", res_scrub.stdout)
+            self.assertNotIn("msrtss", res_scrub.stdout)
 
     def test_v242_steam_controller_2026_right_trackpad_rawinput_and_desktop_restore(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -4527,6 +4558,177 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_wl.returncode, 0, res_wl.stderr)
             self.assertIn("PROTON_ENABLE_WAYLAND=1\n", res_wl.stdout)
             self.assertIn("PROTON_USE_WAYLAND=1\n", res_wl.stdout)
+
+    def test_rdna4_gpu_hang_defaults_and_explicit_opt_ins(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            rdna4_drm = self._make_mock_drm(home / "rdna4", "0x1002", "0x7550")
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            steamapps = home / ".local/share/Steam/steamapps"
+            cp_dir = steamapps / "common/Cyberpunk_2077"
+            cp_dir.mkdir(parents=True)
+            (cp_dir / "REDprelauncher.exe").touch()
+            (cp_dir / "sl.reflex.dll").touch()
+            (cp_dir / "amd_fidelityfx_upscaler_dx12.dll").touch()
+            (steamapps / "appmanifest_1091500.acf").write_text(
+                '"AppState"\n{\n\t"appid"\t\t"1091500"\n\t"installdir"\t\t"Cyberpunk_2077"\n\t"name"\t\t"Cyberpunk 2077"\n}\n',
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            for k in (
+                "RADV_PERFTEST", "RADV_EXPERIMENTAL", "TRANSFER_QUEUE", "USE_TRANSFER_QUEUE",
+                "RADV_EXP_COMPUTE", "USE_RADV_EXPERIMENTAL_COMPUTE", "REFLEX_LAYER", "USE_REFLEX_LAYER",
+                "LOW_LATENCY_LAYER", "LOW_LATENCY_LAYER_REFLEX", "CONSERVATIVE", "USE_CONSERVATIVE",
+                "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "MLFG", "USE_MLFG",
+            ):
+                env.pop(k, None)
+            env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "NO_GUI": "1",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_REAL_ENVD": "1",
+            })
+
+            res_def = subprocess.run([str(RUN), "--dry-run", "1091500"], env=env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_def.returncode, 0, res_def.stderr)
+            self.assertIn("LOW_LATENCY_LAYER=0\n", res_def.stdout)
+            self.assertIn("LOW_LATENCY_LAYER_REFLEX=0\n", res_def.stdout)
+            self.assertNotIn("lowlatencylayer", res_def.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_def.stdout)
+            self.assertNotIn("transfer_queue", res_def.stdout)
+            self.assertNotIn("radv_enable_transfer_queue", res_def.stdout)
+            self.assertNotIn("bfloat16", res_def.stdout)
+            self.assertNotIn("msrtss", res_def.stdout)
+            self.assertIn("PROTON_DXVK_LOWLATENCY=1\n", res_def.stdout)
+            self.assertIn("PROTON_VKD3D_LOWLATENCY=1\n", res_def.stdout)
+            self.assertIn("PROTON_ENABLE_WAYLAND=1\n", res_def.stdout)
+            self.assertIn("DXVK_HDR=1\n", res_def.stdout)
+            self.assertIn("PROTON_FSR4_UPGRADE=1\n", res_def.stdout)
+
+            res_opt = subprocess.run(
+                [str(RUN), "--dry-run", "1091500"],
+                env={**env, "TRANSFER_QUEUE": "1", "RADV_EXP_COMPUTE": "1", "REFLEX_LAYER": "1"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_opt.returncode, 0, res_opt.stderr)
+            self.assertIn("LOW_LATENCY_LAYER=1\n", res_opt.stdout)
+            self.assertIn("LOW_LATENCY_LAYER_REFLEX=1\n", res_opt.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode,hic,bfloat16,msrtss\n", res_opt.stdout)
+            self.assertIn("radv_enable_transfer_queue=true\n", res_opt.stdout)
+
+    def test_vkbasalt_sharp_taa_presets_and_hunt_594650_opt_in(self):
+        install_sh = ROOT / "install.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            cfg_home = home / ".config"
+            preset_dir = cfg_home / "vkBasalt/presets"
+            preset_dir.mkdir(parents=True)
+            # Legacy stock file should be upgraded; custom user files must stay untouched
+            (preset_dir / "standard.conf").write_text(
+                "# Balanced built-in vkBasalt preset.\neffects = cas:dls\ncasSharpness = 0.55\n",
+                encoding="utf-8",
+            )
+            custom_shooter = "# Custom shooter\neffects = das\nreshadeIncludePath = /tmp/shaders\n"
+            custom_oled = "# Custom oled\neffects = deband:dls\nreshadeIncludePath = /tmp/shaders\n"
+            (preset_dir / "shooter.conf").write_text(custom_shooter, encoding="utf-8")
+            (preset_dir / "oled-clean.conf").write_text(custom_oled, encoding="utf-8")
+
+            inst_env = os.environ.copy()
+            inst_env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(cfg_home),
+                "XDG_DATA_HOME": str(home / ".local/share"),
+                "PREFIX": str(home / ".local"),
+            })
+            inst_res = subprocess.run([str(install_sh)], env=inst_env, text=True, capture_output=True, check=False)
+            self.assertEqual(inst_res.returncode, 0, inst_res.stderr)
+
+            for pname in ("sharp-taa.conf", "competitive.conf", "standard.conf", "vivid.conf"):
+                txt = (preset_dir / pname).read_text(encoding="utf-8")
+                active_lines = "\n".join(
+                    line for line in txt.splitlines() if not line.lstrip().startswith("#")
+                ).lower()
+                self.assertIn("effects = dls:cas", txt, pname)
+                self.assertIn("depthCapture = off", txt, pname)
+                self.assertIn("enableOnLaunch = True", txt, pname)
+                self.assertIn("toggleKey = Pause", txt, pname)
+                self.assertNotIn("gamma", active_lines, pname)
+                self.assertNotIn("tonemap", active_lines, pname)
+            sharp_txt = (preset_dir / "sharp-taa.conf").read_text(encoding="utf-8")
+            self.assertIn("dlsSharpness = 0.40", sharp_txt)
+            self.assertIn("dlsDenoise = 0.25", sharp_txt)
+            self.assertIn("casSharpness = 0.30", sharp_txt)
+            self.assertEqual((preset_dir / "shooter.conf").read_text(encoding="utf-8"), custom_shooter)
+            self.assertEqual((preset_dir / "oled-clean.conf").read_text(encoding="utf-8"), custom_oled)
+
+            # Re-running install.sh preserves customized sharp-taa.conf untouched
+            custom_sharp = "effects = dls:cas\ntoggleKey = Pause\ndlsSharpness = 0.33\n"
+            (preset_dir / "sharp-taa.conf").write_text(custom_sharp, encoding="utf-8")
+            inst_res2 = subprocess.run([str(install_sh)], env=inst_env, text=True, capture_output=True, check=False)
+            self.assertEqual(inst_res2.returncode, 0, inst_res2.stderr)
+            self.assertEqual((preset_dir / "sharp-taa.conf").read_text(encoding="utf-8"), custom_sharp)
+
+            # VKBASALT_TOGGLE_KEY env override applies to newly installed stock presets
+            alt_home = home / "alt-home"
+            alt_cfg = alt_home / ".config"
+            alt_res = subprocess.run(
+                [str(install_sh)],
+                env={
+                    **inst_env,
+                    "HOME": str(alt_home),
+                    "XDG_CONFIG_HOME": str(alt_cfg),
+                    "XDG_DATA_HOME": str(alt_home / ".local/share"),
+                    "VKBASALT_TOGGLE_KEY": "Home",
+                },
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(alt_res.returncode, 0, alt_res.stderr)
+            self.assertIn("toggleKey = Home", (alt_cfg / "vkBasalt/presets/sharp-taa.conf").read_text(encoding="utf-8"))
+
+            # Hunt 594650 on Valve Proton 11: default ENABLE_VKBASALT=0; explicit SHARPEN=1 enables sharp-taa.conf
+            rdna4_drm = self._make_mock_drm(home / "rdna4", "0x1002", "0x7550")
+            empty_usb = home / "usb-empty"
+            empty_usb.mkdir()
+            steam_cfg = home / ".local/share/Steam/config/config.vdf"
+            steam_cfg.parent.mkdir(parents=True)
+            steam_cfg.write_text(
+                '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n\t\t\t\t\t"594650"\n\t\t\t\t\t{\n'
+                '\t\t\t\t\t\t"name"\t\t"proton_11"\n\t\t\t\t\t}\n\t\t\t\t}\n'
+                '\t\t\t}\n\t\t}\n\t}\n}\n',
+                encoding="utf-8",
+            )
+            run_env = os.environ.copy()
+            for k in ("SHARPEN", "USE_SHARPEN", "RCAS", "USE_RCAS", "SHARPEN_PRESET", "ENABLE_VKBASALT", "VKBASALT_CONFIG_FILE"):
+                run_env.pop(k, None)
+            run_env.update({
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(cfg_home),
+                "XDG_STATE_HOME": str(home / ".local/state"),
+                "NO_GUI": "1",
+                "WAYLAND_DISPLAY": "wayland-0",
+                "SAP_DRM_DIR": str(rdna4_drm),
+                "SAP_USB_DIR": str(empty_usb),
+                "SAP_IGNORE_REAL_ENVD": "1",
+            })
+
+            res_hunt_def = subprocess.run([str(RUN), "--dry-run", "594650"], env=run_env, text=True, capture_output=True, check=False)
+            self.assertEqual(res_hunt_def.returncode, 0, res_hunt_def.stderr)
+            self.assertIn("ENABLE_VKBASALT=0\n", res_hunt_def.stdout)
+
+            res_hunt_sharp = subprocess.run(
+                [str(RUN), "--dry-run", "594650"],
+                env={**run_env, "SHARPEN": "1"},
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_hunt_sharp.returncode, 0, res_hunt_sharp.stderr)
+            self.assertIn("ENABLE_VKBASALT=1\n", res_hunt_sharp.stdout)
+            self.assertIn(f"VKBASALT_CONFIG_FILE={preset_dir / 'sharp-taa.conf'}\n", res_hunt_sharp.stdout)
 
 
 if __name__ == "__main__":

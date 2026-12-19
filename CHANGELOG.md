@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.6.1] - 2026-12-19
+
+### Fixed
+- Mitigated RDNA 4 / `mesa-git` `comp_1.0.1` (`vkd3d_queue`) GPU hangs (confirmed in Cyberpunk 2077 `1091500` and upstream `Korthos-Software/low_latency_layer#39`): disabled `LOW_LATENCY_LAYER=1` (`AUTO_REFLEX_LAYER=0`) by default on RDNA 4 and whenever `PROTON_VKD3D_LOWLATENCY=1` is active, and moved `RADV_EXPERIMENTAL` `transfer_queue` (on RDNA 4) and `hic,bfloat16,msrtss` (`RADV_EXP_COMPUTE=1`) to explicit opt-ins while keeping `video_decode`, `PROTON_DXVK_LOWLATENCY=1`, `PROTON_VKD3D_LOWLATENCY=1`, native Wayland, HDR, and FSR 4 defaults intact.
+- Allowed explicit opt-in `USE_SHARPEN=1` / `SHARPEN=1` (`SHARPEN_PRESET=sharp-taa`) on Hunt: Showdown 1896 (`594650`) under Valve Proton (with Crytek/EAC caveat) while keeping anti-cheat defaults at `ENABLE_VKBASALT=0`.
+
+### Changed
+- Upgraded stock `vkBasalt` presets to denoised `dls:cas` (`depthCapture = off`, `enableOnLaunch = True`, configurable `VKBASALT_TOGGLE_KEY` defaulting to `Pause`) and added `sharp-taa.conf` (`dlsSharpness = 0.40`, `dlsDenoise = 0.25`, `casSharpness = 0.30`).
+
 ## [2.6.0] - 2026-12-19
 
 ### Added

@@ -1609,8 +1609,18 @@ def validate_profile(
             norm["USE_OPTISCALER"] = "0"
             warnings.append("OptiScaler disabled automatically for competitive-anticheat titles.")
         if norm["USE_SHARPEN"] == "1":
-            norm["USE_SHARPEN"] = "0"
-            warnings.append("vkBasalt sharpening disabled automatically for competitive-anticheat titles.")
+            if str(appid).strip() == "594650":
+                norm["USE_FSR4"] = "0"
+                if not str(norm.get("SHARPEN_PRESET", "")).strip():
+                    norm["SHARPEN_PRESET"] = "sharp-taa"
+                warnings.append(
+                    "Hunt: Showdown 1896 (AppID 594650) explicit vkBasalt opt-in enabled "
+                    f"(preset={norm['SHARPEN_PRESET']}; denoised DLS+CAS, depthCapture=off, no gamma/tonemap). "
+                    "Crytek/EAC ReShade caveat applies; Valve Proton ignores PROTON_FSR4_UPGRADE."
+                )
+            else:
+                norm["USE_SHARPEN"] = "0"
+                warnings.append("vkBasalt sharpening disabled automatically for competitive-anticheat titles.")
         if norm["USE_REFLEX_LAYER"] == "1":
             norm["USE_REFLEX_LAYER"] = "0"
             warnings.append("Reflex -> Anti-Lag 2 layer disabled automatically for competitive-anticheat titles.")
@@ -2278,10 +2288,12 @@ class ProfilerBackend:
             profile["USE_NATIVE_ANTILAG"] = "1"
             profile["USE_VK_VIDEO_DECODE"] = "0" if (is_guarded_rdna4 or (is_godot and not is_native)) else "1"
             if is_rdna3 or is_rdna4:
-                profile["USE_TRANSFER_QUEUE"] = "0" if (is_guarded_rdna4 or is_ue or (is_godot and not is_native)) else "1"
+                # Default transfer_queue off on RDNA 4 / Mesa 27 (opt in via TRANSFER_QUEUE=1)
+                profile["USE_TRANSFER_QUEUE"] = "1" if (is_rdna3 and not is_rdna4 and not is_guarded_rdna4 and not is_ue and not (is_godot and not is_native)) else "0"
                 if game_class == "legacy-upscaler" and not is_native and not is_hunt and not is_guarded_rdna4 and not is_godot:
                     profile["USE_OPTISCALER"] = "1"
-            if has_reflex and game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not is_godot:
+            # Keep LOW_LATENCY_LAYER off by default on RDNA 4 (upstream Korthos-Software/low_latency_layer#39)
+            if has_reflex and not is_rdna4 and game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not is_godot:
                 profile["USE_REFLEX_LAYER"] = "1"
         if game_class != "competitive-anticheat" and not is_native and not is_hunt and not is_guarded_rdna4 and not (gpu_vendor == "amd" and is_ue) and not is_godot:
             profile["USE_BLEEDING_EDGE"] = "1"

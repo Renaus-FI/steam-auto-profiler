@@ -23,6 +23,7 @@ DEFAULT_API_URL = "https://api.github.com/repos/CachyOS/proton-cachyos/releases?
 DEFAULT_SLOT_NAME = "proton-cachyos-auto-slr"
 DEFAULT_CHANNEL = "stable"
 DEFAULT_ARCH = "auto"
+DEFAULT_TOOLCHAIN = "gcc"
 DEFAULT_KEEP_FALLBACKS = 1
 USER_AGENT = "steam-auto-profiler/steam-auto-proton-update"
 
@@ -31,7 +32,7 @@ VERSION_RE = re.compile(
     re.IGNORECASE,
 )
 ASSET_VERSION_RE = re.compile(
-    r"proton-cachyos-(\d+)\.(\d+)-(\d{8})(?:-(base)-(\d+)-g([0-9a-fA-F]+)|-(slr|native))?-(x86_64_v3|x86_64)\.tar\.xz$",
+    r"proton-cachyos-(\d+)\.(\d+)-(\d{8})(?:-(base)-(\d+)-g([0-9a-fA-F]+)|-(slr|native))?-(x86_64_v3|x86_64)(-llvm)?\.tar\.xz$",
     re.IGNORECASE,
 )
 REQUIRE_TOOL_APPID_RE = re.compile(r'"require_tool_appid"\s+"(\d+)"', re.IGNORECASE)
@@ -66,6 +67,7 @@ def load_config(path: Path) -> dict[str, str]:
     cfg = {
         "CHANNEL": DEFAULT_CHANNEL,
         "ARCH": DEFAULT_ARCH,
+        "TOOLCHAIN": DEFAULT_TOOLCHAIN,
         "KEEP_FALLBACKS": str(DEFAULT_KEEP_FALLBACKS),
         "SLOT_NAME": DEFAULT_SLOT_NAME,
     }
@@ -88,6 +90,9 @@ def load_config(path: Path) -> dict[str, str]:
         cfg["CHANNEL"] = DEFAULT_CHANNEL
     if cfg["ARCH"] not in ("auto", "x86_64_v3", "x86_64"):
         cfg["ARCH"] = DEFAULT_ARCH
+    cfg["TOOLCHAIN"] = cfg["TOOLCHAIN"].lower()
+    if cfg["TOOLCHAIN"] not in ("gcc", "llvm"):
+        cfg["TOOLCHAIN"] = DEFAULT_TOOLCHAIN
     try:
         cfg["KEEP_FALLBACKS"] = str(max(1, int(cfg["KEEP_FALLBACKS"])))
     except ValueError:
@@ -101,6 +106,7 @@ def save_config(path: Path, cfg: dict[str, str]) -> None:
         "# Managed by steam-auto-proton-update\n"
         f"CHANNEL={cfg['CHANNEL']}\n"
         f"ARCH={cfg['ARCH']}\n"
+        f"TOOLCHAIN={cfg.get('TOOLCHAIN', DEFAULT_TOOLCHAIN)}\n"
         f"KEEP_FALLBACKS={cfg['KEEP_FALLBACKS']}\n"
         f"SLOT_NAME={cfg['SLOT_NAME']}\n"
     )
@@ -166,6 +172,7 @@ def parse_proton_version(text: str) -> dict[str, Any] | None:
         commits = int(m.group(5)) if m.group(5) else 0
         git_hash = (m.group(6) or "").lower()
         flavor = (m.group(7) or "").lower()
+        toolchain = "llvm" if m.group(9) else "gcc"
         is_nightly = is_base
         if is_base:
             canonical = f"cachyos-{major}.{minor}-{date_int}-base-{commits}-g{git_hash}"
@@ -180,6 +187,7 @@ def parse_proton_version(text: str) -> dict[str, Any] | None:
             "is_nightly": is_nightly,
             "commits": commits,
             "git_hash": git_hash,
+            "toolchain": toolchain,
             "canonical": canonical,
             "order": (major, minor, date_int, 0 if is_nightly else 1, commits),
         }
@@ -194,6 +202,7 @@ def parse_proton_version(text: str) -> dict[str, Any] | None:
     commits = int(m2.group(5)) if m2.group(5) else 0
     git_hash = (m2.group(6) or "").lower()
     flavor = (m2.group(7) or "").lower()
+    toolchain = "llvm" if "-llvm" in text.lower() else "gcc"
     is_nightly = is_base or flavor == "nightly"
     if is_base:
         canonical = f"cachyos-{major}.{minor}-{date_int}-base-{commits}-g{git_hash}"
@@ -208,6 +217,7 @@ def parse_proton_version(text: str) -> dict[str, Any] | None:
         "is_nightly": is_nightly,
         "commits": commits,
         "git_hash": git_hash,
+        "toolchain": toolchain,
         "canonical": canonical,
         "order": (major, minor, date_int, 0 if is_nightly else 1, commits),
     }
@@ -260,8 +270,12 @@ def read_build_version_info(entry: Path) -> dict[str, Any] | None:
     )
     if not parsed:
         return None
+    meta_toolchain = str(meta.get("toolchain", "")).lower()
+    if meta_toolchain not in ("gcc", "llvm"):
+        meta_toolchain = "llvm" if "-llvm" in entry.name.lower() or "-llvm" in ver_text.lower() else str(parsed.get("toolchain", "gcc"))
     return {
         **parsed,
+        "toolchain": meta_toolchain,
         "raw_version": ver_text or meta.get("canonical_version", entry.name),
         "published_at": str(meta.get("published_at", "")),
         "channel": str(meta.get("channel", "")),
@@ -292,24 +306,33 @@ def fetch_releases(api_url: str, releases_file: Path | None) -> list[dict[str, A
     return data
 
 
-def _match_release_assets(assets: list[dict[str, Any]], arch: str) -> tuple[dict[str, Any], dict[str, Any], str] | None:
+def _match_release_assets(
+    assets: list[dict[str, Any]],
+    arch: str,
+    toolchain: str = "gcc",
+) -> tuple[dict[str, Any], dict[str, Any], str] | None:
     by_name = {
         str(a.get("name", "")): a
         for a in assets
         if isinstance(a, dict) and a.get("name") and a.get("browser_download_url")
     }
+    want_llvm = toolchain.lower() == "llvm"
     arch_candidates = ["x86_64_v3", "x86_64"] if arch == "x86_64_v3" else ["x86_64"]
     for candidate_arch in arch_candidates:
-        suffix = f"-{candidate_arch}.tar.xz"
+        suffix = f"-{candidate_arch}-llvm.tar.xz" if want_llvm else f"-{candidate_arch}.tar.xz"
         for name, asset in by_name.items():
             low = name.lower()
             if not low.startswith("proton-cachyos-"):
                 continue
-            if "-llvm" in low or "-arm64" in low or "-native" in low:
+            if "-arm64" in low or "-native" in low:
+                continue
+            if not want_llvm and "-llvm" in low:
                 continue
             if not low.endswith(suffix):
                 continue
-            if candidate_arch == "x86_64" and low.endswith("-x86_64_v3.tar.xz"):
+            if candidate_arch == "x86_64" and (
+                low.endswith("-x86_64_v3.tar.xz") or low.endswith("-x86_64_v3-llvm.tar.xz")
+            ):
                 continue
             stem = name[: -len(".tar.xz")]
             sha_asset = by_name.get(f"{stem}.sha512sum")
@@ -323,6 +346,7 @@ def select_release_and_assets(
     releases: list[dict[str, Any]],
     channel: str,
     arch: str,
+    toolchain: str = "gcc",
 ) -> dict[str, Any] | None:
     best: dict[str, Any] | None = None
     best_sort_key: tuple[Any, ...] | None = None
@@ -334,7 +358,7 @@ def select_release_and_assets(
         if channel == "stable" and is_prerelease:
             continue
         assets = rel.get("assets") or []
-        matched = _match_release_assets(assets, arch)
+        matched = _match_release_assets(assets, arch, toolchain=toolchain)
         if not matched:
             continue
         tar_asset, sha_asset, matched_arch = matched
@@ -362,6 +386,7 @@ def select_release_and_assets(
                 "tar_asset": tar_asset,
                 "sha_asset": sha_asset,
                 "arch": matched_arch,
+                "toolchain": "llvm" if toolchain.lower() == "llvm" else "gcc",
                 "version_info": parsed,
             }
     return best
@@ -572,6 +597,10 @@ def resolve_active_managed_build(compat_dir: Path, builds_dir: Path, slot_name: 
 
 def _build_matches_upstream(local_info: dict[str, Any], upstream: dict[str, Any]) -> bool:
     up_v = upstream["version_info"]
+    loc_tc = str(local_info.get("toolchain", "gcc")).lower()
+    up_tc = str(upstream.get("toolchain", up_v.get("toolchain", "gcc"))).lower()
+    if loc_tc != up_tc:
+        return False
     if local_info["order"] < up_v["order"]:
         return False
     if local_info["order"] > up_v["order"]:
@@ -805,11 +834,15 @@ def stage_and_install_release(
         validate_proton_build_dir(extracted_proton)
 
         vinfo = release["version_info"]
+        toolchain = str(release.get("toolchain", vinfo.get("toolchain", "gcc"))).lower()
         short_ver = vinfo["canonical"].removeprefix("cachyos-")
+        tags = []
         if vinfo["is_nightly"]:
-            display_name = f"Proton-CachyOS Auto [nightly] ({short_ver} {release['arch']})"
-        else:
-            display_name = f"Proton-CachyOS Auto ({short_ver} {release['arch']})"
+            tags.append("nightly")
+        if toolchain == "llvm":
+            tags.append("llvm")
+        tag_str = f" [{'/'.join(tags)}]" if tags else ""
+        display_name = f"Proton-CachyOS Auto{tag_str} ({short_ver} {release['arch']})"
         rewrite_compatibilitytool_vdf(extracted_proton, slot_name, display_name)
 
         meta = {
@@ -818,6 +851,7 @@ def stage_and_install_release(
             "published_at": release["published_at"],
             "canonical_version": vinfo["canonical"],
             "arch": release["arch"],
+            "toolchain": toolchain,
             "sha512": actual_digest,
             "installed_at": datetime.now(timezone.utc).isoformat(),
             "slot_name": slot_name,
@@ -878,23 +912,36 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     cfg_path = Path(args.config) if args.config else default_config_path()
     cfg = load_config(cfg_path)
 
-    if args.set_channel:
-        cfg["CHANNEL"] = args.set_channel
+    if args.set_channel or args.set_toolchain:
+        if args.set_channel:
+            cfg["CHANNEL"] = args.set_channel
+        if args.set_toolchain:
+            cfg["TOOLCHAIN"] = args.set_toolchain
         if args.arch:
             cfg["ARCH"] = args.arch
         if args.keep_fallbacks is not None:
             cfg["KEEP_FALLBACKS"] = str(max(1, args.keep_fallbacks))
         save_config(cfg_path, cfg)
         if not args.apply:
+            parts = []
+            if args.set_channel:
+                parts.append(f"channel='{cfg['CHANNEL']}'")
+            if args.set_toolchain:
+                parts.append(f"toolchain='{cfg['TOOLCHAIN']}'")
+            action = "channel_updated" if args.set_channel and not args.set_toolchain else (
+                "toolchain_updated" if args.set_toolchain and not args.set_channel else "config_updated"
+            )
             return 0, {
                 "status": "ok",
-                "action": "channel_updated",
+                "action": action,
                 "channel": cfg["CHANNEL"],
+                "toolchain": cfg["TOOLCHAIN"],
                 "config": str(cfg_path),
-                "message": f"Channel set to '{cfg['CHANNEL']}' in {cfg_path}",
+                "message": f"Updated {', '.join(parts)} in {cfg_path}",
             }
 
     channel = args.channel or cfg["CHANNEL"]
+    toolchain = (args.toolchain or cfg["TOOLCHAIN"]).lower()
     arch = resolve_arch(args.arch or cfg["ARCH"])
     keep_fallbacks = max(1, args.keep_fallbacks if args.keep_fallbacks is not None else int(cfg["KEEP_FALLBACKS"]))
     slot_name = cfg["SLOT_NAME"]
@@ -933,22 +980,37 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     releases_file = Path(args.releases_file) if args.releases_file else None
     releases = fetch_releases(args.api_url, releases_file)
-    upstream = select_release_and_assets(releases, channel, arch)
+    upstream = select_release_and_assets(releases, channel, arch, toolchain=toolchain)
     if upstream is None:
         return 1, {
             "status": "error",
             "action": "no_matching_release",
             "channel": channel,
             "arch": arch,
-            "message": f"No matching Proton-CachyOS SLR release found for channel={channel}, arch={arch}.",
+            "toolchain": toolchain,
+            "message": f"No matching Proton-CachyOS SLR release found for channel={channel}, arch={arch}, toolchain={toolchain}.",
         }
 
     up_ver = upstream["version_info"]
     dry_run = bool(args.check or args.dry_run)
+    active_info = read_build_version_info(active_managed) if active_managed else None
 
-    # Check if system package caught up on stable channel
+    # Check if system package caught up on stable/gcc channel.
+    # If the managed slot is referenced in config.vdf and lags behind upstream,
+    # do NOT return early — fall through to activate a staged build or download.
     system_latest = max(system_builds, key=lambda b: b["order"], default=None)
-    if channel == "stable" and not args.force and system_latest and _build_matches_upstream(system_latest, upstream):
+    slot_referenced = slot_name in referenced_tools
+    referenced_slot_caught_up = (
+        active_info is not None and _build_matches_upstream(active_info, upstream)
+    )
+    if (
+        channel == "stable"
+        and toolchain == "gcc"
+        and not args.force
+        and system_latest
+        and _build_matches_upstream(system_latest, upstream)
+        and (not slot_referenced or referenced_slot_caught_up)
+    ):
         running, proc_info = (False, "") if args.ignore_running else is_game_running()
         removed: list[str] = []
         cleaned_slot = False
@@ -960,6 +1022,7 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     "action": "system_caught_up_deferred",
                     "channel": channel,
                     "arch": arch,
+                    "toolchain": toolchain,
                     "upstream": up_ver["canonical"],
                     "system": system_latest["canonical"],
                     "message": f"{msg} Cleanup deferred while game is running ({proc_info}).",
@@ -976,6 +1039,7 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "action": "system_up_to_date",
             "channel": channel,
             "arch": arch,
+            "toolchain": toolchain,
             "upstream": up_ver["canonical"],
             "system": system_latest["canonical"],
             "cleaned_slot": cleaned_slot,
@@ -984,7 +1048,6 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         }
 
     # Check if managed slot or staged build or local unmanaged build already satisfies upstream
-    active_info = read_build_version_info(active_managed) if active_managed else None
     if not args.force and active_info and _build_matches_upstream(active_info, upstream):
         running, proc_info = (False, "") if args.ignore_running else is_game_running()
         removed = []
@@ -995,6 +1058,7 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "action": "up_to_date",
             "channel": channel,
             "arch": arch,
+            "toolchain": toolchain,
             "upstream": up_ver["canonical"],
             "active": active_info["canonical"],
             "removed": removed,
@@ -1106,7 +1170,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--json", action="store_true", help="Output result as JSON")
     parser.add_argument("--channel", choices=("stable", "nightly"), help="Override release channel for this run")
     parser.add_argument("--set-channel", choices=("stable", "nightly"), help="Persist release channel in proton-updater.conf")
-    parser.add_argument("--apply", action="store_true", help="Immediately apply update after --set-channel")
+    parser.add_argument("--toolchain", choices=("gcc", "llvm"), help="Override compiler toolchain variant for this run")
+    parser.add_argument("--set-toolchain", choices=("gcc", "llvm"), help="Persist compiler toolchain variant in proton-updater.conf")
+    parser.add_argument("--apply", action="store_true", help="Immediately apply update after --set-channel or --set-toolchain")
     parser.add_argument("--arch", choices=("auto", "x86_64_v3", "x86_64"), help="Target build architecture")
     parser.add_argument("--force", action="store_true", help="Download and install into managed slot even if already satisfied")
     parser.add_argument("--rollback", action="store_true", help="Switch managed slot back to previous fallback build")

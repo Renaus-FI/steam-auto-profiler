@@ -107,6 +107,7 @@ MANAGED_ENV_PREFIXES = (
     "STEAM_CONTROLLER=", "USE_STEAM_CONTROLLER=",
     "AFMF=", "USE_AFMF=", "AFMF_ENABLE=", "DISABLE_AFMF=",
     "AFMF_GAMESCOPE=", "AFMF_PACING=", "AFMF_PRESENT_MODE=",
+    "SPATIAL_SOUND=", "USE_SPATIAL_SOUND=", "FSR4_MODEL=",
 )
 RETIRED_PROTON_VARS = {
     "PROTON_ENABLE_HDR",
@@ -867,11 +868,15 @@ def main():
         return 1
 
     skip_re = re.compile(
-        r"^(Proton\b|Steam Linux Runtime|Steamworks Common Redistributables|"
+        r"^(Proton\b|Steam Linux Runtime|Legacy Steam Runtime|Steamworks Common Redistributables|"
         r"Wallpaper Engine|Lossless Scaling|SteamVR\b|\bVR\b)",
         re.I,
     )
-    ignored_ids = {"228980", "250820"}
+    ignored_ids = {
+        "228980", "250820", "4690330",
+        "1070560", "1391110", "1628350", "4183110",
+        "1161040", "1826330", "3086180",
+    }
     cfg_home = config_home(home)
     ignore_file = cfg_home / "steam-auto-profiler/ignore_appids.txt"
     if ignore_file.exists():

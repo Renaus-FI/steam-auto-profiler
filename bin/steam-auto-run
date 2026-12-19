@@ -70,7 +70,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|SPATIAL_SOUND|WINE_AUDIO_DRIVER|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -735,11 +735,113 @@ PY
         } <<<"$compat_dump"
         local hunt_tool_lower="${hunt_tool,,}"
         if [[ -z "$hunt_tool" ]]; then
-            echo "[WARN] Hunt: Showdown 1896 (AppID 594650) CompatToolMapping is unset in config.vdf (proton-cachyos triggers late-2026 EAC launch/kick bug); set Hunt: Showdown 1896 -> Properties -> Compatibility to Valve's 'Proton 11.0-2' or 'Proton Hotfix'"
-        elif [[ "$hunt_tool_lower" == proton-cachyos* || "$hunt_tool_lower" == proton_cachyos* ]]; then
-            echo "[WARN] Hunt: Showdown 1896 (AppID 594650) is mapped to '$hunt_tool' in config.vdf (triggers late-2026 EAC launch/kick bug); set Hunt: Showdown 1896 -> Properties -> Compatibility to Valve's 'Proton 11.0-2' or 'Proton Hotfix'"
+            echo "[WARN] Hunt: Showdown 1896 (AppID 594650) CompatToolMapping is unset in config.vdf (proton-cachyos triggers EAC launch/kick bug); set Hunt: Showdown 1896 -> Properties -> Compatibility to Valve's 'Proton 11.0-2', 'Proton Experimental', or 'Proton Hotfix'"
+        elif [[ "$hunt_tool_lower" == proton-cachyos* ]]; then
+            echo "[WARN] Hunt: Showdown 1896 (AppID 594650) is mapped to '$hunt_tool' in config.vdf (triggers EAC launch/kick bug); set Hunt: Showdown 1896 -> Properties -> Compatibility to Valve's 'Proton 11.0-2', 'Proton Experimental', or 'Proton Hotfix'"
         else
             echo "[OK] Hunt: Showdown 1896 (AppID 594650) CompatToolMapping: $hunt_tool"
+        fi
+        # Check Proton-CachyOS SLR managed slot drift and THE FINALS (#369)
+        if command -v python3 >/dev/null 2>&1; then
+            local _extra_doctor=""
+            _extra_doctor="$(run_host_cmd python3 - "$steam_cfg_vdf" "$HOME/.local/share/Steam/compatibilitytools.d" "/usr/share/steam/compatibilitytools.d" <<'PYDOC' 2>/dev/null || true
+import json, re, sys
+from pathlib import Path
+
+cfg_path = Path(sys.argv[1])
+user_dir = Path(sys.argv[2])
+sys_dir = Path(sys.argv[3])
+
+def read_ver(d: Path) -> str:
+    vf = d / "version"
+    if vf.is_file():
+        try:
+            return vf.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            pass
+    return ""
+
+def read_tc(d: Path) -> str:
+    mf = d / ".sap-managed.json"
+    if mf.is_file():
+        try:
+            tc = str(json.loads(mf.read_text(encoding="utf-8")).get("toolchain", "")).lower()
+            if tc in ("gcc", "llvm"):
+                return tc
+        except Exception:
+            pass
+    return "llvm" if "-llvm" in d.name.lower() or "-llvm" in read_ver(d).lower() else "gcc"
+
+def date_key(s: str) -> int:
+    m = re.search(r"(\d+)\.(\d+)-(\d{8})", s)
+    return int(f"{m.group(1)}{int(m.group(2)):02d}{m.group(3)}") if m else 0
+
+text = cfg_path.read_text(encoding="utf-8", errors="ignore") if cfg_path.is_file() else ""
+tokens, i, n = [], 0, len(text)
+while i < n:
+    c = text[i]
+    if c.isspace(): i += 1
+    elif c == "/" and i + 1 < n and text[i + 1] == "/":
+        nl = text.find("\n", i); i = n if nl == -1 else nl + 1
+    elif c in "{}": tokens.append(("B", c)); i += 1
+    elif c == '"':
+        j = i + 1; parts = []
+        while j < n:
+            if text[j] == "\\" and j + 1 < n: parts.append(text[j + 1]); j += 2
+            elif text[j] == '"': break
+            else: parts.append(text[j]); j += 1
+        tokens.append(("S", "".join(parts))); i = j + 1
+    else:
+        j = i
+        while j < n and not text[j].isspace() and text[j] not in '{}"': j += 1
+        tokens.append(("S", text[i:j])); i = j
+
+stack, pending, mapping = [], None, {}
+for kind, val in tokens:
+    if kind == "S":
+        if pending is None: pending = val
+        else:
+            if len(stack) >= 2 and stack[-2] == "compattoolmapping" and pending.lower() == "name":
+                mapping[stack[-1]] = val.strip()
+            pending = None
+    elif kind == "B" and val == "{":
+        stack.append((pending or "").lower()); pending = None
+    elif kind == "B" and val == "}":
+        if stack: stack.pop()
+        pending = None
+
+sys_slr = sys_dir / "proton-cachyos-slr"
+user_slot = user_dir / "proton-cachyos-auto-slr"
+sys_ver = read_ver(sys_slr) if sys_slr.is_dir() else ""
+slot_ver = read_ver(user_slot) if user_slot.is_dir() else ""
+if sys_ver:
+    print(f"[INFO] System proton-cachyos-slr: {sys_ver} ({read_tc(sys_slr)})")
+if slot_ver:
+    tc = read_tc(user_slot)
+    print(f"[INFO] Managed proton-cachyos-auto-slr: {slot_ver} ({tc})")
+    if sys_ver and date_key(slot_ver) < date_key(sys_ver):
+        print(f"[WARN] Managed slot proton-cachyos-auto-slr ({slot_ver}) lags behind system ({sys_ver}); run: steam-auto-proton-update")
+
+finals_tool = mapping.get("2073850") or mapping.get("0", "")
+if finals_tool and "cachyos" in finals_tool.lower():
+    tdir = (user_dir / finals_tool) if (user_dir / finals_tool).is_dir() else (sys_dir / finals_tool)
+    fver = read_ver(tdir) if tdir.is_dir() else ""
+    if re.search(r"11\.0-2026120[34]", fver):
+        print(f"[WARN] THE FINALS (AppID 2073850) uses {finals_tool} ({fver}): open upstream Wayland crash #369; steam-auto-run defaults XWayland automatically")
+PYDOC
+)"
+            [[ -n "$_extra_doctor" ]] && printf '%s\n' "$_extra_doctor"
+        fi
+        if command -v pactl >/dev/null 2>&1; then
+            local _doc_sink=""
+            _doc_sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
+            if [[ -n "$_doc_sink" ]]; then
+                if [[ "${_doc_sink,,}" =~ (headphone|headset|dt990|dt770|dt1990|hd600|hd650|hd560|iem|earbud|earphone|prox_eq|phones|buds) ]]; then
+                    echo "[OK] PipeWire default sink: $_doc_sink (headphone profile; PROTON_SPATIAL_SOUND auto=1 on Proton-CachyOS)"
+                else
+                    echo "[INFO] PipeWire default sink: $_doc_sink (speaker profile; PROTON_SPATIAL_SOUND auto=0)"
+                fi
+            fi
         fi
 
         local sot_installed=0
@@ -1671,7 +1773,9 @@ for _exp_k in \
     PROTON_USE_PIPEWIRE PROTON_USE_NTSYNC PROTON_NO_NTSYNC PROTON_DISCORD_BRIDGE \
     PROTON_ENABLE_MEDIACONV \
     PROTON_FSR4_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND \
-    PROTON_USE_WOW64 DXVK_HDR DXVK_FRAME_RATE VKD3D_FRAME_RATE \
+    SPATIAL_SOUND USE_SPATIAL_SOUND WINE_AUDIO_DRIVER \
+    PROTON_DXVK_SAREK DXVK_SHADER_COMPILATION_METHOD DXVK_ALL_CORES \
+    PROTON_USE_WOW64 DXVK_HDR DXVK_NO_HDR DXVK_FRAME_RATE VKD3D_FRAME_RATE \
     VKD3D_CONFIG RADV_PERFTEST RADV_EXPERIMENTAL SDL_VIDEO_DRIVER SDL_VIDEODRIVER \
     VRR_CAP VRR_MINUS_MARGIN WAYLANDDRV_SHORTCUT_INHIBIT AUTO_HDR_SWITCH \
     GAME_PERFORMANCE USE_GAME_PERFORMANCE XWAYLAND USE_XWAYLAND FSR4 USE_FSR4 \
@@ -2635,9 +2739,39 @@ if [[ "$APPID" == "2668510" || "$APPID" == "1174180" ]]; then
     add_guard_note "Rockstar RDR guard: SafeDX12, XWayland and CEF fix forced; bleeding-edge and WoW64 disabled"
 fi
 
+# Version-aware THE FINALS (AppID 2073850) Wayland crash guard (CachyOS/proton-cachyos#369)
+if [[ "$APPID" == "2073850" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$PROTON_FLAVOR" == proton-cachyos* ]]; then
+    _finals_pver="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
+    if [[ "$_finals_pver" =~ 11\.0-2026120[34] ]]; then
+        _finals_user_forced_wl=0
+        if [[ "${IS_CALLER_EXPLICIT[XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[XWAYLAND]}" == "0" ]] ||
+           [[ "${IS_CALLER_EXPLICIT[USE_XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[USE_XWAYLAND]}" == "0" ]] ||
+           [[ "${IS_CALLER_EXPLICIT[PROTON_ENABLE_WAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[PROTON_ENABLE_WAYLAND]}" == "1" ]]; then
+            _finals_user_forced_wl=1
+        fi
+        if [[ "$_finals_user_forced_wl" -eq 0 ]]; then
+            USE_XWAYLAND=1
+            add_guard_note "AppID 2073850 (#369) guard: XWayland defaulted on Proton-CachyOS $_finals_pver"
+        else
+            USE_XWAYLAND=0
+        fi
+    fi
+fi
+
 # Reconcile Steam Controller 2026 mode if a per-AppID guard forced XWayland
 if [[ "$USE_XWAYLAND" -eq 1 && "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
     STEAM_CONTROLLER_MODE="xwayland"
+fi
+
+# Crash recovery Stage 2/3 always beats environment.d Wayland defaults unless caller explicitly forced Wayland
+if (( EARLY_RECOVERY_STAGE >= 2 )) || [[ "$USE_SAFE_BASELINE" -eq 1 ]]; then
+    if ! { [[ "${IS_CALLER_EXPLICIT[XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[XWAYLAND]}" == "0" ]] ||
+           [[ "${IS_CALLER_EXPLICIT[PROTON_ENABLE_WAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[PROTON_ENABLE_WAYLAND]}" == "1" ]]; }; then
+        USE_XWAYLAND=1
+        if [[ "$STEAM_CONTROLLER_MODE" == "wayland-hdr" ]]; then
+            STEAM_CONTROLLER_MODE="xwayland"
+        fi
+    fi
 fi
 
 # Mutual exclusion: never stack OptiScaler + VK_LAYER_AFMF simultaneously (swapchain/DXGI conflict)
@@ -2777,7 +2911,10 @@ else
         export SDL_VIDEODRIVER="wayland,x11"
     fi
     export WINE_DISABLE_VULKAN_OPWR="${WINE_DISABLE_VULKAN_OPWR:-1}"
-    if [[ "${DXVK_NO_HDR:-0}" != "1" ]]; then
+    if [[ "${DXVK_NO_HDR:-0}" == "1" ]]; then
+        unset DXVK_HDR
+        AUTO_HDR_SWITCH=0
+    else
         export DXVK_HDR="${DXVK_HDR:-1}"
     fi
 fi
@@ -2817,10 +2954,12 @@ if [[ "$GAMESCOPE_SESSION" -eq 1 && -z "${VRR_CAP:-}" ]]; then
     unset DXVK_FRAME_RATE VKD3D_FRAME_RATE
 fi
 
-if [[ "${PROTON_SPATIAL_SOUND:-}" == "1" ]]; then
+if [[ "${PROTON_SPATIAL_SOUND:-}" == "1" || "${SPATIAL_SOUND:-}" == "1" || "${USE_SPATIAL_SOUND:-auto}" == "1" ]]; then
     export PROTON_SPATIAL_SOUND=1
-elif [[ "${PROTON_SPATIAL_SOUND:-}" == "0" ]]; then
+elif [[ "${PROTON_SPATIAL_SOUND:-}" == "0" || "${SPATIAL_SOUND:-}" == "0" || "${USE_SPATIAL_SOUND:-auto}" == "0" ]]; then
     export PROTON_SPATIAL_SOUND=0
+elif [[ "${AUTO_HEADPHONE_SINK:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "${PROTON_USE_PIPEWIRE:-1}" != "0" && "$PROTON_FLAVOR" == proton-cachyos* ]]; then
+    export PROTON_SPATIAL_SOUND=1
 fi
 
 if [[ "$GPU_VENDOR" == "nvidia" ]]; then
@@ -2880,7 +3019,10 @@ if [[ "$USE_MLFG" -eq 1 ]]; then
     export PROTON_DXVK_LOWLATENCY=0
     unset DXVK_FRAME_RATE VKD3D_FRAME_RATE DXVK_FRAME_PACE VKD3D_LOW_LATENCY_OFFSET
     if [[ "$GPU_VENDOR" == "amd" && "$AUTO_RDNA3" -eq 1 ]]; then
-        export DXIL_SPIRV_CONFIG="${DXIL_SPIRV_CONFIG:-wmma_rdna3_workaround}"
+        _mlfg_model="${PROTON_FSR4_MODEL:-${FSR4_MODEL:-}}"
+        if [[ "$_mlfg_model" != "int8" && "$_mlfg_model" != "int8_lite" && "$_mlfg_model" != "int8_rdna2" ]]; then
+            export DXIL_SPIRV_CONFIG="${DXIL_SPIRV_CONFIG:-wmma_rdna3_workaround}"
+        fi
     fi
     add_guard_note "MLFG active: Anti-Lag, AFMF, Reflex layer and VRR frame caps disabled"
 else
@@ -2897,12 +3039,24 @@ else
     else
         export ENABLE_LAYER_MESA_ANTI_LAG="${ENABLE_LAYER_MESA_ANTI_LAG:-1}"
     fi
-    export PROTON_DXVK_LOWLATENCY="${PROTON_DXVK_LOWLATENCY:-1}"
-    export PROTON_VKD3D_LOWLATENCY="${PROTON_VKD3D_LOWLATENCY:-1}"
-    if [[ "${PROTON_VKD3D_LOWLATENCY}" == "1" ]]; then
-        export VKD3D_LOW_LATENCY_OFFSET="${VKD3D_LOW_LATENCY_OFFSET:-150}"
+    # Legacy Vulkan <1.3 DXVK-Sarek mode (strictly non-anticheat)
+    if [[ ( "${AUTO_DXVK_SAREK:-0}" -eq 1 || "${PROTON_DXVK_SAREK:-0}" == "1" ) && "$AUTO_CLASS" != "competitive-anticheat" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; then
+        export PROTON_DXVK_SAREK=1
+        export PROTON_DXVK_LOWLATENCY=0
+        export DXVK_SHADER_COMPILATION_METHOD="${DXVK_SHADER_COMPILATION_METHOD:-dyasync}"
     else
+        export PROTON_DXVK_LOWLATENCY="${PROTON_DXVK_LOWLATENCY:-1}"
+    fi
+    if [[ "$GPU_VENDOR" == "intel" && "${IS_CALLER_EXPLICIT[PROTON_VKD3D_LOWLATENCY]:-0}" -ne 1 ]]; then
+        export PROTON_VKD3D_LOWLATENCY=0
         unset VKD3D_LOW_LATENCY_OFFSET
+    else
+        export PROTON_VKD3D_LOWLATENCY="${PROTON_VKD3D_LOWLATENCY:-1}"
+        if [[ "${PROTON_VKD3D_LOWLATENCY}" == "1" ]]; then
+            export VKD3D_LOW_LATENCY_OFFSET="${VKD3D_LOW_LATENCY_OFFSET:-150}"
+        else
+            unset VKD3D_LOW_LATENCY_OFFSET
+        fi
     fi
     if [[ "$USE_AFMF" -eq 1 ]]; then
         unset DISABLE_AFMF
@@ -2950,7 +3104,12 @@ if [[ "${FSR4:-1}" -eq 1 ]]; then
         fi
         unset PROTON_FSR4_RDNA3_UPGRADE
     elif [[ "$AUTO_RDNA3" -eq 1 ]]; then
-        export PROTON_FSR4_UPGRADE=0
+        if [[ "$PROTON_FLAVOR" == proton-cachyos* ]]; then
+            export PROTON_FSR4_UPGRADE="${PROTON_FSR4_UPGRADE:-1}"
+            [[ "${PROTON_FSR4_UPGRADE}" == "0" ]] && export PROTON_FSR4_UPGRADE=1
+        else
+            export PROTON_FSR4_UPGRADE=0
+        fi
         export PROTON_FSR4_RDNA3_UPGRADE=1
     else
         export PROTON_FSR4_UPGRADE=0
@@ -2962,8 +3121,30 @@ else
 fi
 
 if [[ "${PROTON_FSR4_UPGRADE:-0}" != "0" || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" == "1" ]]; then
-    [[ -n "${PROTON_FSR4_MODEL:-}" ]] && export PROTON_FSR4_MODEL
-    [[ -n "${FSR4_MODEL:-}" ]] && export FSR4_MODEL
+    _fsr4_model_val="${PROTON_FSR4_MODEL:-${FSR4_MODEL:-}}"
+    case "${_fsr4_model_val,,}" in
+        fp8|int8|int8_lite|int8_rdna2)
+            _fsr4_model_val="${_fsr4_model_val,,}"
+            export PROTON_FSR4_MODEL="$_fsr4_model_val"
+            export FSR4_MODEL="$_fsr4_model_val"
+            # Issue #364: DXIL_SPIRV_CONFIG=wmma_rdna3_workaround overrides explicit int8* models on RDNA 3
+            if [[ "$AUTO_RDNA3" -eq 1 && ( "$_fsr4_model_val" == "int8" || "$_fsr4_model_val" == "int8_lite" || "$_fsr4_model_val" == "int8_rdna2" ) ]]; then
+                if [[ ",${DXIL_SPIRV_CONFIG:-}," == *",wmma_rdna3_workaround,"* ]]; then
+                    DXIL_SPIRV_CONFIG="$(strip_csv_token "${DXIL_SPIRV_CONFIG:-}" "wmma_rdna3_workaround")"
+                    if [[ -n "$DXIL_SPIRV_CONFIG" ]]; then
+                        export DXIL_SPIRV_CONFIG
+                    else
+                        unset DXIL_SPIRV_CONFIG
+                    fi
+                fi
+            fi
+            ;;
+        "")
+            ;;
+        *)
+            unset PROTON_FSR4_MODEL FSR4_MODEL
+            ;;
+    esac
 else
     unset PROTON_FSR4_MODEL FSR4_MODEL
 fi
@@ -3080,7 +3261,8 @@ if [[ "$USE_SAFEDX12" -eq 0 ]]; then COMPAT_TOKENS+=("vkd3dbindlesstb"); fi
 if [[ "${PROTON_LOCAL_SHADER_CACHE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("localshadercache"); fi
 if [[ "${PROTON_USE_PIPEWIRE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("pipewire"); fi
 if [[ "${PROTON_SPATIAL_SOUND:-0}" == "1" ]]; then COMPAT_TOKENS+=("spatialsound"); fi
-if [[ "${PROTON_DXVK_LOWLATENCY:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("dxvklowlatency"); fi
+if [[ "${PROTON_DXVK_SAREK:-0}" == "1" ]]; then COMPAT_TOKENS+=("dxvksarek"); fi
+if [[ "${PROTON_DXVK_LOWLATENCY:-0}" -eq 1 && "${PROTON_DXVK_SAREK:-0}" != "1" ]]; then COMPAT_TOKENS+=("dxvklowlatency"); fi
 if [[ "${PROTON_VKD3D_LOWLATENCY:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("vkd3dlowlatency"); fi
 if [[ "$USE_MLFG" -eq 0 && "$USE_REFLEX_LAYER" -eq 1 && "${LOW_LATENCY_LAYER:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("lowlatencylayer"); fi
 if [[ "${PROTON_FSR4_UPGRADE:-0}" != "0" || "${PROTON_FSR4_RDNA3_UPGRADE:-0}" == "1" ]]; then COMPAT_TOKENS+=("fsr4"); fi

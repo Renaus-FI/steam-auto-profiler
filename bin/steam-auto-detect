@@ -31,7 +31,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|SPATIAL_SOUND|WINE_AUDIO_DRIVER|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -122,8 +122,14 @@ AUTO_STEAM_CONTROLLER_MODE="off"
 AUTO_LAUNCHER_CLIENT="steam"
 AUTO_OVERLAY_MODE="disabled"
 AUTO_PIPEWIRE=1
+AUTO_HEADPHONE_SINK=0
+AUTO_SPATIAL_SOUND=0
+AUTO_DXVK_SAREK=0
+AUTO_VULKAN_API_MINOR=3
 AUTO_NATIVE_LINUX=0
 AUTO_PROTON_FLAVOR="proton-cachyos-slr"
+AUTO_PROTON_VERSION=""
+AUTO_PROTON_TOOLCHAIN="gcc"
 AUTO_NTSYNC_AVAILABLE=0
 AUTO_GAME_PERFORMANCE=1
 AUTO_IS_VR=0
@@ -253,6 +259,43 @@ detect_rdna4() {
         return
     fi
     echo 0
+}
+
+detect_pipewire_headphone_sink() {
+    local sink=""
+    if [[ -n "${SAP_DEFAULT_AUDIO_SINK:-}" ]]; then
+        sink="$SAP_DEFAULT_AUDIO_SINK"
+    elif command -v pactl >/dev/null 2>&1; then
+        sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
+    fi
+    local low="${sink,,}"
+    if [[ "$low" =~ (headphone|headset|dt990|dt770|dt1990|hd600|hd650|hd560|iem|earbud|earphone|prox_eq|phones|buds) ]]; then
+        echo 1
+    else
+        echo 0
+    fi
+}
+
+detect_vulkan_api_minor() {
+    if [[ -n "${SAP_VULKAN_API_VERSION:-}" ]]; then
+        if [[ "$SAP_VULKAN_API_VERSION" =~ ^1\.([0-9]+) ]]; then
+            echo "${BASH_REMATCH[1]}"
+            return 0
+        fi
+    fi
+    if [[ "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ]]; then
+        echo 3
+        return 0
+    fi
+    if command -v vulkaninfo >/dev/null 2>&1; then
+        local ver
+        ver="$(grep -m1 -oE 'apiVersion[[:space:]]*=[[:space:]]*1\.[0-9]+' < <(run_host_cmd vulkaninfo --summary </dev/null 2>/dev/null || true) | grep -oE '1\.[0-9]+' || true)"
+        if [[ "$ver" =~ ^1\.([0-9]+) ]]; then
+            echo "${BASH_REMATCH[1]}"
+            return 0
+        fi
+    fi
+    echo 3
 }
 
 detect_afmf_layer() {
@@ -1104,12 +1147,18 @@ resolve_compat_tool_meta() {
 
 detect_proton_flavor_from_config() {
     local appid="$1"
+    AUTO_PROTON_VERSION="${SAP_PROTON_VERSION:-}"
+    AUTO_PROTON_TOOLCHAIN="gcc"
     if [[ -n "${SAP_PROTON_FLAVOR:-}" ]]; then
-        printf '%s\n' "${SAP_PROTON_FLAVOR,,}"
+        AUTO_PROTON_FLAVOR="${SAP_PROTON_FLAVOR,,}"
+        if [[ "$AUTO_PROTON_VERSION" == *-llvm* || "$AUTO_PROTON_FLAVOR" == *llvm* ]]; then
+            AUTO_PROTON_TOOLCHAIN="llvm"
+        fi
         return 0
     fi
     if [[ "$AUTO_NATIVE_LINUX" -eq 1 ]]; then
-        echo native
+        AUTO_PROTON_FLAVOR="native"
+        AUTO_PROTON_VERSION=""
         return 0
     fi
     local cfg_vdf=""
@@ -1128,7 +1177,7 @@ detect_proton_flavor_from_config() {
         done
     fi
     if [[ -z "$cfg_vdf" ]] || ! command -v python3 >/dev/null 2>&1; then
-        echo "proton-cachyos-slr"
+        AUTO_PROTON_FLAVOR="proton-cachyos-slr"
         return 0
     fi
     local mapped=""
@@ -1223,37 +1272,58 @@ PY
             meta_base="$(basename -- "$meta_dir")"
         fi
     fi
+    if [[ -z "$AUTO_PROTON_VERSION" && -n "$meta_ver" ]]; then
+        AUTO_PROTON_VERSION="$meta_ver"
+    fi
+    if [[ -n "$meta_dir" && -f "$meta_dir/.sap-managed.json" ]]; then
+        local managed_tc=""
+        managed_tc="$(run_host_cmd python3 - "$meta_dir/.sap-managed.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+    print(str(d.get("toolchain", "")).lower())
+except Exception:
+    pass
+PY
+)"
+        if [[ "$managed_tc" == "llvm" || "$managed_tc" == "gcc" ]]; then
+            AUTO_PROTON_TOOLCHAIN="$managed_tc"
+        fi
+    fi
+    if [[ "$AUTO_PROTON_TOOLCHAIN" != "llvm" ]] && [[ "${meta_base,,} ${meta_ver,,} ${chosen,,}" == *-llvm* ]]; then
+        AUTO_PROTON_TOOLCHAIN="llvm"
+    fi
     local low="${chosen,,}"
     local meta_low="${meta_ver,,} ${meta_base,,}"
     case "$low" in
         steamlinuxruntime*|sniper*|soldier*)
-            echo native
+            AUTO_PROTON_FLAVOR="native"
             return 0
             ;;
     esac
     if [[ "$low" == *cachyos* || "$meta_low" == *cachyos* ]]; then
         if [[ "$low" == *slr* || "$meta_low" == *slr* ]] ||
            { [[ -n "$meta_dir" ]] && is_slr_compat_tool_dir "$meta_dir"; }; then
-            echo proton-cachyos-slr
+            AUTO_PROTON_FLAVOR="proton-cachyos-slr"
         else
-            echo proton-cachyos
+            AUTO_PROTON_FLAVOR="proton-cachyos"
         fi
         return 0
     fi
     case "$low" in
         *ge-proton*|*proton-ge*|*proton-em*)
-            echo ge-proton
+            AUTO_PROTON_FLAVOR="ge-proton"
             ;;
         proton_experimental|proton_hotfix|proton_11*|proton_10*|proton_9*|proton_8*|*proton*experimental*|*proton*hotfix*)
-            echo valve-proton
+            AUTO_PROTON_FLAVOR="valve-proton"
             ;;
         *)
-            echo proton-cachyos-slr
+            AUTO_PROTON_FLAVOR="proton-cachyos-slr"
             ;;
     esac
 }
 
-AUTO_PROTON_FLAVOR="$(detect_proton_flavor_from_config "$APPID")"
+detect_proton_flavor_from_config "$APPID"
 if [[ "$AUTO_PROTON_FLAVOR" == "native" ]]; then
     AUTO_NATIVE_LINUX=1
 fi
@@ -1262,6 +1332,14 @@ GPU_VENDOR="$(detect_gpu_vendor)"
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     AUTO_RDNA3="$(detect_rdna3)"
     AUTO_RDNA4="$(detect_rdna4)"
+fi
+AUTO_VULKAN_API_MINOR="$(detect_vulkan_api_minor)"
+AUTO_HEADPHONE_SINK="$(detect_pipewire_headphone_sink)"
+if [[ "$AUTO_HEADPHONE_SINK" -eq 1 && "$AUTO_NATIVE_LINUX" -eq 0 && "$AUTO_PIPEWIRE" -eq 1 && "$AUTO_PROTON_FLAVOR" == proton-cachyos* ]]; then
+    AUTO_SPATIAL_SOUND=1
+fi
+if [[ "$AUTO_NATIVE_LINUX" -eq 0 && "$AUTO_CLASS" != "competitive-anticheat" && "$AUTO_PROTON_FLAVOR" == proton-cachyos* && "$AUTO_VULKAN_API_MINOR" -lt 3 ]]; then
+    AUTO_DXVK_SAREK=1
 fi
 AUTO_AFMF_INSTALLED="$(detect_afmf_layer)"
 
@@ -1308,6 +1386,11 @@ fi
 if [[ "$APPID" == "594650" ]]; then
     AUTO_TRANSFER_QUEUE=0
     AUTO_VK_VIDEO_DECODE=0
+fi
+# Version-aware THE FINALS (2073850) Wayland crash guard (CachyOS/proton-cachyos#369)
+if [[ "$APPID" == "2073850" && "$AUTO_NATIVE_LINUX" -eq 0 && "$AUTO_PROTON_FLAVOR" == proton-cachyos* && "$AUTO_PROTON_VERSION" =~ 11\.0-2026120[34] ]]; then
+    AUTO_XWAYLAND=1
+    AUTO_REASON="THE FINALS (2073850) Proton-CachyOS #369 Wayland guard: defaulting XWayland on $AUTO_PROTON_VERSION (override with XWAYLAND=0 / PROTON_ENABLE_WAYLAND=1)"
 fi
 if [[ "$APPID" == "2483190" ]]; then
     AUTO_SAFEDX12=1
@@ -1784,7 +1867,11 @@ if [[ -n "$APPID" && "$APPID" =~ ^[A-Za-z0-9_-]+$ && -f "$RECOVERY_STATE_FILE" ]
 fi
 
 COMPAT_TOKENS=()
-if [[ "$USE_SAFE_BASELINE" -eq 1 ]]; then
+if [[ "$USE_SAFE_BASELINE" -eq 1 ]] || {
+    [[ "$AUTO_NATIVE_LINUX" -eq 1 ]] &&
+    [[ "$AUTO_CLASS" != "native-fsr" && "$AUTO_CLASS" != "native-fsr4" && "$AUTO_HAS_FSR" -eq 0 ]] &&
+    [[ "${USE_MLFG:-0}" -ne 1 && "${USE_SDL:-0}" -ne 1 && "${PROTON_NO_NTSYNC:-0}" != "1" ]];
+}; then
     AUTO_PROTON_ADD_CONFIG=""
 else
 if [[ "$AUTO_STEAM_CONTROLLER_MODE" == "wayland-hdr" && "$APPID" != "594650" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
@@ -1805,9 +1892,11 @@ fi
 if [[ "${USE_SAFEDX12:-0}" -eq 0 && "${AUTO_SAFEDX12:-0}" -eq 0 ]]; then
     COMPAT_TOKENS+=("vkd3dbindlesstb")
 fi
-if [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
+if [[ "${AUTO_DXVK_SAREK:-0}" -eq 1 || "${PROTON_DXVK_SAREK:-0}" == "1" ]] && [[ "$AUTO_CLASS" != "competitive-anticheat" ]]; then
+    COMPAT_TOKENS+=("dxvksarek")
+elif [[ "${USE_MLFG:-0}" -eq 0 ]] || [[ "$APPID" == "594650" ]]; then
     COMPAT_TOKENS+=("dxvklowlatency")
-    if [[ "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
+    if [[ "$GPU_VENDOR" != "intel" && "$APPID" != "594650" && "$APPID" != "2483190" && "$APPID" != "1172620" && "$APPID" != "2668510" && "$APPID" != "1174180" ]]; then
         COMPAT_TOKENS+=("vkd3dlowlatency")
     fi
     if [[ "$GPU_VENDOR" == "nvidia" ]]; then
@@ -1848,7 +1937,8 @@ COMPAT_TOKENS+=("localshadercache")
 if [[ "$AUTO_PIPEWIRE" -eq 1 ]]; then
     COMPAT_TOKENS+=("pipewire")
 fi
-if [[ "${PROTON_SPATIAL_SOUND:-0}" == "1" ]]; then
+if [[ "${USE_SPATIAL_SOUND:-auto}" == "1" || "${SPATIAL_SOUND:-}" == "1" || "${PROTON_SPATIAL_SOUND:-}" == "1" ]] ||
+   { [[ "${USE_SPATIAL_SOUND:-auto}" != "0" && "${SPATIAL_SOUND:-}" != "0" && "${PROTON_SPATIAL_SOUND:-}" != "0" ]] && [[ "$AUTO_SPATIAL_SOUND" -eq 1 ]]; }; then
     COMPAT_TOKENS+=("spatialsound")
 fi
 AUTO_PROTON_ADD_CONFIG=$(IFS=','; echo "${COMPAT_TOKENS[*]}")
@@ -1870,7 +1960,9 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         "$AUTO_ENGINE_UE" "$AUTO_RECOVERY_STAGE" "$AUTO_RECOVERY_MODE" "$AUTO_CRASH_COUNT" \
         "$AUTO_LAUNCHER_CLIENT" "$AUTO_OVERLAY_MODE" "$AUTO_PIPEWIRE" \
         "$AUTO_PROTON_FLAVOR" "$AUTO_NTSYNC_AVAILABLE" "$AUTO_GAME_PERFORMANCE" \
-        "$AUTO_ENGINE_GODOT" "$DEFAULT_FSR4" <<'PY'
+        "$AUTO_ENGINE_GODOT" "$DEFAULT_FSR4" \
+        "$AUTO_PROTON_VERSION" "$AUTO_PROTON_TOOLCHAIN" "$AUTO_SPATIAL_SOUND" \
+        "$AUTO_DXVK_SAREK" "$AUTO_VULKAN_API_MINOR" "$AUTO_HEADPHONE_SINK" <<'PY'
 import json
 import sys
 
@@ -1887,7 +1979,9 @@ import sys
     launcher_client, overlay_mode, pipewire_audio,
     proton_flavor, ntsync_available, game_performance,
     engine_godot, def_fsr4,
-) = sys.argv[1:58]
+    proton_version, proton_toolchain, spatial_sound,
+    dxvk_sarek, vulkan_api_minor, headphone_sink,
+) = sys.argv[1:64]
 
 print(json.dumps({
     "app_id": appid or None,
@@ -1896,9 +1990,15 @@ print(json.dumps({
     "launcher_client": launcher_client,
     "overlay_mode": overlay_mode,
     "pipewire_audio": pipewire_audio == "1",
+    "headphone_sink": headphone_sink == "1",
+    "spatial_sound": spatial_sound == "1",
+    "dxvk_sarek": dxvk_sarek == "1",
+    "vulkan_api_minor": int(vulkan_api_minor) if vulkan_api_minor.isdigit() else 3,
     "install_dir": game_dir or None,
     "runtime": "native_linux" if native == "1" else "proton",
     "proton_flavor": proton_flavor,
+    "proton_version": proton_version,
+    "proton_toolchain": proton_toolchain,
     "ntsync_available": ntsync_available == "1",
     "game_performance": game_performance == "1",
     "class": game_class,
@@ -1948,6 +2048,7 @@ print(json.dumps({
         "USE_SHARPEN": "0",
         "USE_FSR4": def_fsr4,
         "USE_MLFG": "0",
+        "USE_SPATIAL_SOUND": spatial_sound,
         "AUTO_HDR_SWITCH": def_hdr,
         "USE_STEAM_CONTROLLER": "auto",
         "USE_GAME_PERFORMANCE": game_performance,
@@ -1975,7 +2076,9 @@ Audio Stack  : $([[ "$AUTO_PIPEWIRE" -eq 1 ]] && echo "Native PipeWire (PROTON_U
 Install Dir  : ${GAME_DIR:-Not found locally}
 NTFS Mount   : $([[ "$NTFS_MOUNT" -eq 1 ]] && echo "WARNING: Proton prefix/games on NTFS are unsupported or unsafe" || echo "No")
 Runtime      : $([[ "$AUTO_NATIVE_LINUX" -eq 1 ]] && echo "Native Linux" || echo "Proton / Windows")
-Proton Flavor: $AUTO_PROTON_FLAVOR
+Proton Flavor: $AUTO_PROTON_FLAVOR${AUTO_PROTON_VERSION:+ ($AUTO_PROTON_VERSION)}$([[ "$AUTO_PROTON_TOOLCHAIN" == "llvm" ]] && echo " [llvm]" || true)
+Spatial Sound: $([[ "$AUTO_SPATIAL_SOUND" -eq 1 ]] && echo "1 (headphone sink)" || echo "0")
+DXVK Sarek   : $([[ "$AUTO_DXVK_SAREK" -eq 1 ]] && echo "1 (Vulkan 1.$AUTO_VULKAN_API_MINOR)" || echo "0 (Vulkan 1.$AUTO_VULKAN_API_MINOR)")
 NTSync       : $([[ "$AUTO_NTSYNC_AVAILABLE" -eq 1 ]] && echo "Available (/dev/ntsync)" || echo "Unavailable")
 Game Perf    : $AUTO_GAME_PERFORMANCE
 VR Title     : $AUTO_IS_VR
@@ -2013,6 +2116,10 @@ else
     printf 'AUTO_LAUNCHER_CLIENT=%q\n' "$AUTO_LAUNCHER_CLIENT"
     printf 'AUTO_OVERLAY_MODE=%q\n' "$AUTO_OVERLAY_MODE"
     printf 'AUTO_PIPEWIRE=%q\n' "$AUTO_PIPEWIRE"
+    printf 'AUTO_HEADPHONE_SINK=%q\n' "$AUTO_HEADPHONE_SINK"
+    printf 'AUTO_SPATIAL_SOUND=%q\n' "$AUTO_SPATIAL_SOUND"
+    printf 'AUTO_DXVK_SAREK=%q\n' "$AUTO_DXVK_SAREK"
+    printf 'AUTO_VULKAN_API_MINOR=%q\n' "$AUTO_VULKAN_API_MINOR"
     printf 'AUTO_PRESET=%q\n' "$AUTO_PRESET"
     printf 'AUTO_OPTISCALER=%q\n' "$AUTO_OPTISCALER"
     printf 'AUTO_AFMF=%q\n' "$AUTO_AFMF"
@@ -2038,6 +2145,8 @@ else
     printf 'AUTO_STEAM_CONTROLLER_MODE=%q\n' "$AUTO_STEAM_CONTROLLER_MODE"
     printf 'AUTO_NATIVE_LINUX=%q\n' "$AUTO_NATIVE_LINUX"
     printf 'AUTO_PROTON_FLAVOR=%q\n' "$AUTO_PROTON_FLAVOR"
+    printf 'AUTO_PROTON_VERSION=%q\n' "$AUTO_PROTON_VERSION"
+    printf 'AUTO_PROTON_TOOLCHAIN=%q\n' "$AUTO_PROTON_TOOLCHAIN"
     printf 'AUTO_NTSYNC_AVAILABLE=%q\n' "$AUTO_NTSYNC_AVAILABLE"
     printf 'AUTO_GAME_PERFORMANCE=%q\n' "$AUTO_GAME_PERFORMANCE"
     printf 'AUTO_IS_VR=%q\n' "$AUTO_IS_VR"

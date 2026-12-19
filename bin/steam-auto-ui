@@ -25,11 +25,15 @@ import zlib
 
 
 SKIP_TITLE_RE = re.compile(
-    r"^(Proton\b|Steam Linux Runtime|Steamworks Common Redistributables|"
+    r"^(Proton\b|Steam Linux Runtime|Legacy Steam Runtime|Steamworks Common Redistributables|"
     r"Wallpaper Engine|Lossless Scaling|SteamVR\b)",
     re.I,
 )
-IGNORED_APPIDS = {"228980", "250820"}
+IGNORED_APPIDS = {
+    "228980", "250820", "4690330",
+    "1070560", "1391110", "1628350", "4183110",
+    "1161040", "1826330", "3086180",
+}
 
 VENDOR_NAMES = {
     "0x1002": "AMD",
@@ -66,6 +70,7 @@ PROFILE_TOGGLES = (
     ("USE_BLEEDING_EDGE", "Ultra Bleeding-Edge (Experimental)"),
     ("USE_STEAM_CONTROLLER", "Steam Controller 2026 / Puck Routing"),
     ("USE_GAME_PERFORMANCE", "CachyOS game-performance Wrapper"),
+    ("USE_SPATIAL_SOUND", "Spatial Sound (PROTON_SPATIAL_SOUND)"),
 )
 
 SUPPORTED_LANGUAGES: tuple[tuple[str, str], ...] = (
@@ -135,6 +140,7 @@ _I18N_KEYS: tuple[str, ...] = (
     "sys_profile_banner", "preset_auto", "preset_wayland_hdr",
     "preset_safe_ac", "preset_conservative",
     "preset_balanced", "preview_label", "preview_placeholder",
+    "toggle_USE_SPATIAL_SOUND",
 )
 
 _I18N_PACKS: dict[str, tuple[str, ...]] = {
@@ -175,6 +181,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance Wrapper", "Save Global Defaults", "Saved global defaults to {path}",
         "System Profile: {info}", "Bleeding-Edge Experimental (Default)", "Wayland + HDR", "Safe Anti-Cheat", "Conservative",
         "Balanced Modern", "Resolved Effective Env (live dry-run, nothing is saved)", "Select a game to preview the resolved launch environment and active guards...",
+            "Spatial Sound (PROTON_SPATIAL_SOUND)",
     ),
     "fi": (
         "Steam Auto-Profiler -hallintakeskus", "Kieli:", "Valmis", "Ladataan kirjastoa ja telemetriaa...",
@@ -213,6 +220,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance -kääre", "Tallenna yleiset oletukset", "Yleiset oletukset tallennettu: {path}",
         "Järjestelmäprofiili: {info}", "Bleeding-Edge Kokeellinen (Oletus)", "Wayland + HDR", "Turvallinen Anti-Cheat", "Konservatiivinen",
         "Tasapainoinen moderni", "Ratkaistu ympäristö (live dry-run, mitään ei tallenneta)", "Valitse peli nähdäksesi käynnistysympäristön ja aktiiviset suojaukset...",
+            "Tilaääni (PROTON_SPATIAL_SOUND)",
     ),
     "ru": (
         "Центр управления Steam Auto-Profiler", "Язык:", "Готово", "Загрузка библиотеки и телеметрии...",
@@ -251,6 +259,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Обёртка CachyOS game-performance", "Сохранить общие настройки", "Общие настройки сохранены в {path}",
         "Профиль системы: {info}", "Bleeding-Edge Экспериментальный (По умолчанию)", "Wayland + HDR", "Безопасный Anti-Cheat", "Консервативный",
         "Сбалансированный современный", "Итоговое окружение (живой dry-run, без записи на диск)", "Выберите игру для предпросмотра итогового окружения и активных защит...",
+            "Пространственный звук (PROTON_SPATIAL_SOUND)",
     ),
     "uk": (
         "Центр керування Steam Auto-Profiler", "Мова:", "Готово", "Завантаження бібліотеки та телеметрії...",
@@ -289,6 +298,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Обгортка CachyOS game-performance", "Зберегти глобальні налаштування", "Глобальні налаштування збережено у {path}",
         "Профіль системи: {info}", "Bleeding-Edge Експериментальний (За замовчуванням)", "Wayland + HDR", "Безпечний Anti-Cheat", "Консервативний",
         "Збалансований сучасний", "Підсумкове середовище (живий dry-run, без запису на диск)", "Виберіть гру для попереднього перегляду середовища запуску та активних захистів...",
+            "Просторовий звук (PROTON_SPATIAL_SOUND)",
     ),
     "be": (
         "Цэнтр кіравання Steam Auto-Profiler", "Мова:", "Гатова", "Загрузка бібліятэкі і тэлеметрыі...",
@@ -327,6 +337,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Абгортка CachyOS game-performance", "Захаваць глабальныя налады", "Глабальныя налады захаваны ў {path}",
         "Профіль сістэмы: {info}", "Bleeding-Edge Эксперыментальны (Па змаўчанні)", "Wayland + HDR", "Бяспечны Anti-Cheat", "Кансерватыўны",
         "Збалансаваны сучасны", "Выніковае асяроддзе (жывы dry-run, без запісу на дыск)", "Выберыце гульню для прадпрагляду асяроддзя запуску і актыўных абарон...",
+            "Прасторавы гук (PROTON_SPATIAL_SOUND)",
     ),
     "kk": (
         "Steam Auto-Profiler басқару орталығы", "Тіл:", "Дайын", "Кітапхана мен телеметрия жүктелуде...",
@@ -365,6 +376,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance қабығы", "Жалпы әдепкі мәндерді сақтау", "Жалпы баптаулар {path} ішіне сақталды",
         "Жүйе профилі: {info}", "Bleeding-Edge Эксперименттік (Әдепкі)", "Wayland + HDR", "Қауіпсіз Anti-Cheat", "Консервативті",
         "Теңдестірілген заманауи", "Қорытынды орта (тікелей dry-run, дискіге жазылмайды)", "Іске қосу ортасы мен белсенді қорғаныстарды көру үшін ойынды таңдаңыз...",
+            "Кеңістіктік дыбыс (PROTON_SPATIAL_SOUND)",
     ),
     "uz": (
         "Steam Auto-Profiler boshqaruv markazi", "Til:", "Tayyor", "Kutubxona va telemetriya yuklanmoqda...",
@@ -403,6 +415,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance qobig'i", "Umumiy sozlamalarni saqlash", "Umumiy sozlamalar {path} ga saqlandi",
         "Tizim profili: {info}", "Bleeding-Edge Eksperimental (Standart)", "Wayland + HDR", "Xavfsiz Anti-Cheat", "Konservativ",
         "Muvozanatli zamonaviy", "Yakuniy muhit (jonli dry-run, diskka saqlanmaydi)", "Ishga tushirish muhiti va faol himoyalarni ko'rish uchun o'yinni tanlang...",
+            "Fazoviy ovoz (PROTON_SPATIAL_SOUND)",
     ),
     "hy": (
         "Steam Auto-Profiler կառավարման կենտրոն", "Լեզու՝", "Պատրաստ է", "Բեռնվում են գրադարանը և տելեմետրիան...",
@@ -441,6 +454,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance փաթեթ", "Պահել ընդհանուր լռելյայնը", "Ընդհանուր կարգավորումները պահվել են {path}-ում",
         "Համակարգի պրոֆիլ՝ {info}", "Bleeding-Edge Փորձարարական (Լռելյայն)", "Wayland + HDR", "Անվտանգ Anti-Cheat", "Պահպանողական",
         "Հավասարակշռված ժամանակակից", "Վերջնական միջավայր (ուղիղ dry-run, սկավառակում չի պահպանվում)", "Ընտրեք խաղը՝ գործարկման միջավայրը և ակտիվ պաշտպանությունները դիտելու համար...",
+            "Տարածական ձայն (PROTON_SPATIAL_SOUND)",
     ),
     "az": (
         "Steam Auto-Profiler İdarəetmə Mərkəzi", "Dil:", "Hazırdır", "Kitabxana və telemetriya yüklənir...",
@@ -479,6 +493,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance sarğısı", "Qlobal standartları saxla", "Qlobal standartlar {path} ünvanına saxlandı",
         "Sistem profili: {info}", "Bleeding-Edge Eksperimental (Standart)", "Wayland + HDR", "Təhlükəsiz Anti-Cheat", "Konservativ",
         "Balanslı müasir", "Yekun mühit (canlı dry-run, diskə yazılmır)", "Başlatma mühitini və aktiv qorumaları görmək üçün oyun seçin...",
+            "Fəza səsi (PROTON_SPATIAL_SOUND)",
     ),
     "ky": (
         "Steam Auto-Profiler башкаруу борбору", "Тил:", "Даяр", "Китепкана жана телеметрия жүктөлүүдө...",
@@ -517,6 +532,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance кабыгы", "Жалпы жөндөөлөрдү сактоо", "Жалпы жөндөөлөр {path} ичине сакталды",
         "Тутум профили: {info}", "Bleeding-Edge Эксперименттик (Демейки)", "Wayland + HDR", "Коопсуз Anti-Cheat", "Консервативдик",
         "Тең салмактуу заманбап", "Жыйынтык чөйрө (жандуу dry-run, дискке сакталбайт)", "Иштетүү чөйрөсүн жана активдүү коргоолорду көрүү үчүн оюнду тандаңыз...",
+            "Мейкиндик үнү (PROTON_SPATIAL_SOUND)",
     ),
     "tg": (
         "Маркази идоракунии Steam Auto-Profiler", "Забон:", "Омода", "Китобхона ва телеметрия бор мешавад...",
@@ -555,6 +571,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Пӯшиши CachyOS game-performance", "Захираи танзимоти умумӣ", "Танзимоти умумӣ дар {path} захира шуд",
         "Профили система: {info}", "Bleeding-Edge Таҷрибавӣ (Пешфарз)", "Wayland + HDR", "Anti-Cheat-и бехатар", "Консервативӣ",
         "Мувозини муосир", "Муҳити ниҳоӣ (dry-run-и зинда, ба диск сабт намешавад)", "Барои пешнамоиши муҳити оғоз ва муҳофизатҳои фаъол бозиро интихоб кунед...",
+            "Садои фазоӣ (PROTON_SPATIAL_SOUND)",
     ),
     "pl": (
         "Centrum sterowania Steam Auto-Profiler", "Język:", "Gotowe", "Wczytywanie biblioteki i telemetrii...",
@@ -593,6 +610,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Wrapper CachyOS game-performance", "Zapisz ustawienia globalne", "Zapisano ustawienia globalne w {path}",
         "Profil systemu: {info}", "Bleeding-Edge Eksperymentalny (Domyślny)", "Wayland + HDR", "Bezpieczny Anti-Cheat", "Konserwatywny",
         "Zrównoważony nowoczesny", "Wynikowe środowisko (dry-run na żywo, bez zapisu na dysk)", "Wybierz grę, aby podejrzeć środowisko uruchomieniowe i aktywne zabezpieczenia...",
+            "Dźwięk przestrzenny (PROTON_SPATIAL_SOUND)",
     ),
     "cs": (
         "Ovládací centrum Steam Auto-Profiler", "Jazyk:", "Připraveno", "Načítání knihovny a telemetrie...",
@@ -631,6 +649,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Wrapper CachyOS game-performance", "Uložit globální výchozí", "Globální nastavení uloženo do {path}",
         "Profil systému: {info}", "Bleeding-Edge Experimentální (Výchozí)", "Wayland + HDR", "Bezpečný Anti-Cheat", "Konzervativní",
         "Vyvážený moderní", "Výsledné prostředí (živý dry-run, nic se neukládá)", "Vyberte hru pro náhled výsledného prostředí spuštění a aktivních ochran...",
+            "Prostorový zvuk (PROTON_SPATIAL_SOUND)",
     ),
     "sk": (
         "Ovládacie centrum Steam Auto-Profiler", "Jazyk:", "Pripravené", "Načítavam knižnicu a telemetriu...",
@@ -669,6 +688,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Wrapper CachyOS game-performance", "Uložiť globálne predvolené", "Globálne nastavenia uložené do {path}",
         "Profil systému: {info}", "Bleeding-Edge Experimentálny (Predvolený)", "Wayland + HDR", "Bezpečný Anti-Cheat", "Konzervatívny",
         "Vyvážený moderný", "Výsledné prostredie (živý dry-run, nič sa neukladá)", "Vyberte hru na náhľad výsledného prostredia spustenia a aktívnych ochrán...",
+            "Priestorový zvuk (PROTON_SPATIAL_SOUND)",
     ),
     "bg": (
         "Контролен център на Steam Auto-Profiler", "Език:", "Готово", "Зареждане на библиотеката и телеметрията...",
@@ -707,6 +727,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Обвивка CachyOS game-performance", "Запази глобалните настройки", "Глобалните настройки са запазени в {path}",
         "Системен профил: {info}", "Bleeding-Edge Експериментален (По подразбиране)", "Wayland + HDR", "Сигурен Anti-Cheat", "Консервативен",
         "Балансиран модерен", "Резултатна среда (dry-run на живо, без запис на диска)", "Изберете игра за преглед на средата за стартиране и активните защити...",
+            "Пространствен звук (PROTON_SPATIAL_SOUND)",
     ),
     "sr": (
         "Контролни центар Steam Auto-Profiler", "Језик:", "Спремно", "Учитавање библиотеке и телеметрије...",
@@ -745,6 +766,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance омотач", "Сачувај глобална подешавања", "Глобална подешавања сачувана у {path}",
         "Профил система: {info}", "Bleeding-Edge Експериментални (Подразумевано)", "Wayland + HDR", "Безбедни Anti-Cheat", "Конзервативни",
         "Уравнотежени савремени", "Резултујуће окружење (уживо dry-run, ништа се не чува)", "Изаберите игру за преглед окружења покретања и активних заштита...",
+            "Просторни звук (PROTON_SPATIAL_SOUND)",
     ),
     "hr": (
         "Kontrolni centar Steam Auto-Profiler", "Jezik:", "Spremno", "Učitavanje biblioteke i telemetrije...",
@@ -783,6 +805,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance omotač", "Spremi globalne zadane postavke", "Globalne postavke spremljene u {path}",
         "Profil sustava: {info}", "Bleeding-Edge Eksperimentalni (Zadano)", "Wayland + HDR", "Siguran Anti-Cheat", "Konzervativni",
         "Uravnoteženi moderni", "Rezultirajuće okruženje (uživo dry-run, ništa se ne sprema)", "Odaberite igru za pregled okruženja pokretanja i aktivnih zaštita...",
+            "Prostorni zvuk (PROTON_SPATIAL_SOUND)",
     ),
     "sl": (
         "Nadzorni center Steam Auto-Profiler", "Jezik:", "Pripravljeno", "Nalaganje knjižnice in telemetrije...",
@@ -821,6 +844,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Ovoj CachyOS game-performance", "Shrani globalne privzete nastavitve", "Globalne nastavitve shranjene v {path}",
         "Profil sistema: {info}", "Bleeding-Edge Eksperimentalni (Privzeto)", "Wayland + HDR", "Varni Anti-Cheat", "Konservativni",
         "Uravnoteženi sodobni", "Končno okolje (dry-run v živo, nič se ne shrani)", "Izberite igro za predogled zagonskega okolja in aktivnih zaščit...",
+            "Prostorski zvok (PROTON_SPATIAL_SOUND)",
     ),
     "de": (
         "Steam Auto-Profiler Kontrollzentrum", "Sprache:", "Bereit", "Bibliothek und Telemetrie werden geladen...",
@@ -859,6 +883,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance Wrapper", "Globale Standards speichern", "Globale Standards gespeichert unter {path}",
         "Systemprofil: {info}", "Bleeding-Edge Experimentell (Standard)", "Wayland + HDR", "Sicherer Anti-Cheat", "Konservativ",
         "Ausgewogen Modern", "Aufgelöste Umgebung (Live-Dry-Run, nichts wird gespeichert)", "Spiel auswählen, um die aufgelöste Startumgebung und aktive Schutzregeln anzuzeigen...",
+            "Raumklang (PROTON_SPATIAL_SOUND)",
     ),
     "fr": (
         "Centre de contrôle Steam Auto-Profiler", "Langue :", "Prêt", "Chargement de la bibliothèque et de la télémétrie...",
@@ -897,6 +922,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Wrapper CachyOS game-performance", "Enregistrer les défauts globaux", "Paramètres globaux enregistrés dans {path}",
         "Profil système : {info}", "Bleeding-Edge Expérimental (Par défaut)", "Wayland + HDR", "Anti-triche sûr", "Conservateur",
         "Équilibré moderne", "Environnement résolu (dry-run en direct, rien n'est enregistré)", "Sélectionnez un jeu pour prévisualiser l'environnement de lancement et les protections actives...",
+            "Son spatial (PROTON_SPATIAL_SOUND)",
     ),
     "es": (
         "Centro de control de Steam Auto-Profiler", "Idioma:", "Listo", "Cargando biblioteca y telemetría...",
@@ -935,6 +961,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Envoltorio CachyOS game-performance", "Guardar valores globales", "Valores globales guardados en {path}",
         "Perfil del sistema: {info}", "Bleeding-Edge Experimental (Predeterminado)", "Wayland + HDR", "Anti-Cheat seguro", "Conservador",
         "Equilibrado moderno", "Entorno efectivo resuelto (dry-run en vivo, no se guarda nada)", "Selecciona un juego para previsualizar el entorno de lanzamiento y las protecciones activas...",
+            "Sonido espacial (PROTON_SPATIAL_SOUND)",
     ),
     "pt": (
         "Central de Controle Steam Auto-Profiler", "Idioma:", "Pronto", "Carregando biblioteca e telemetria...",
@@ -973,6 +1000,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Wrapper CachyOS game-performance", "Guardar padrões globais", "Padrões globais salvos em {path}",
         "Perfil do sistema: {info}", "Bleeding-Edge Experimental (Padrão)", "Wayland + HDR", "Anti-Cheat seguro", "Conservador",
         "Equilibrado moderno", "Ambiente efetivo resolvido (dry-run ao vivo, nada é salvo)", "Selecione um jogo para visualizar o ambiente de execução e as proteções ativas...",
+            "Som espacial (PROTON_SPATIAL_SOUND)",
     ),
     "it": (
         "Centro di controllo Steam Auto-Profiler", "Lingua:", "Pronto", "Caricamento libreria e telemetria...",
@@ -1011,6 +1039,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Wrapper CachyOS game-performance", "Salva predefiniti globali", "Predefiniti globali salvati in {path}",
         "Profilo di sistema: {info}", "Bleeding-Edge Sperimentale (Predefinito)", "Wayland + HDR", "Anti-Cheat sicuro", "Conservativo",
         "Bilanciato moderno", "Ambiente effettivo risolto (dry-run live, nulla viene salvato)", "Seleziona un gioco per visualizzare l'ambiente di avvio risolto e le protezioni attive...",
+            "Audio spaziale (PROTON_SPATIAL_SOUND)",
     ),
     "ja": (
         "Steam Auto-Profiler コントロールセンター", "言語:", "準備完了", "ライブラリとテレメトリを読み込み中...",
@@ -1049,6 +1078,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance ラッパー", "グローバル設定を保存", "グローバル設定を {path} に保存しました",
         "システムプロファイル: {info}", "Bleeding-Edge 実験的 (デフォルト)", "Wayland + HDR", "安全アンチチート", "保守的",
         "バランス最新", "解決済み環境変数 (ライブ dry-run、ディスクには保存されません)", "ゲームを選択して、解決済み起動環境と有効なガードをプレビュー...",
+            "空間オーディオ (PROTON_SPATIAL_SOUND)",
     ),
     "ko": (
         "Steam Auto-Profiler 제어 센터", "언어:", "준비됨", "라이브러리 및 텔레메트리 불러오는 중...",
@@ -1087,6 +1117,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance 래퍼", "전역 기본값 저장", "전역 기본값을 {path}에 저장했습니다",
         "시스템 프로필: {info}", "Bleeding-Edge 실험적 (기본값)", "Wayland + HDR", "안전 안티치트", "보수적",
         "균형 최신", "적용될 환경 변수 (실시간 dry-run, 저장되지 않음)", "게임을 선택하여 최종 실행 환경과 활성 가드를 미리 보세요...",
+            "공간 음향 (PROTON_SPATIAL_SOUND)",
     ),
     "zh-CN": (
         "Steam Auto-Profiler 控制中心", "语言：", "就绪", "正在加载游戏库与遥测数据...",
@@ -1125,6 +1156,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance 包装器", "保存全局默认配置", "全局默认配置已保存至 {path}",
         "系统配置档: {info}", "Bleeding-Edge 实验性 (默认)", "Wayland + HDR", "安全反作弊", "保守模式",
         "均衡现代", "解析后的有效环境 (实时 dry-run，不写入磁盘)", "选择游戏以预览解析后的启动环境和生效的保护规则...",
+            "空间音频 (PROTON_SPATIAL_SOUND)",
     ),
     "tr": (
         "Steam Auto-Profiler Kontrol Merkezi", "Dil:", "Hazır", "Kütüphane ve telemetri yükleniyor...",
@@ -1163,6 +1195,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "CachyOS game-performance Sarmalayıcı", "Genel Varsayılanları Kaydet", "Genel varsayılanlar {path} konumuna kaydedildi",
         "Sistem Profili: {info}", "Bleeding-Edge Deneysel (Varsayılan)", "Wayland + HDR", "Güvenli Anti-Cheat", "Muhafazakar",
         "Dengeli Modern", "Çözümlenen Etkin Ortam (canlı dry-run, diske kaydedilmez)", "Çözümlenen başlatma ortamını ve etkin korumaları önizlemek için bir oyun seçin...",
+            "Uzamsal Ses (PROTON_SPATIAL_SOUND)",
     ),
 }
 
@@ -2593,6 +2626,24 @@ class ProfilerBackend:
                 )
         return {"found": True, "tool": effective_tool, "version": version_str, "warning": warning}
 
+    def check_finals_compat_tool(self, config_vdf: Path | str | None = None) -> dict[str, Any]:
+        """Warn if THE FINALS (AppID 2073850) uses Proton-CachyOS 11.0-20261203/20261204 (#369)."""
+        found, mapping = self._read_compat_tool_mapping(config_vdf)
+        if not found:
+            return {"found": False, "tool": "", "version": "", "warning": None}
+        effective_tool = mapping.get("2073850") or mapping.get("0", "")
+        if not effective_tool or "cachyos" not in effective_tool.lower():
+            return {"found": True, "tool": effective_tool, "version": "", "warning": None}
+        version_str = self._resolve_compat_tool_version(effective_tool)
+        warning = None
+        if re.search(r"11\.0-2026120[34]", version_str):
+            warning = (
+                f"[WARN] THE FINALS (AppID 2073850) uses '{effective_tool}' ({version_str}; "
+                "open upstream Wayland crash CachyOS/proton-cachyos#369); "
+                "steam-auto-run automatically defaults to XWayland for this build."
+            )
+        return {"found": True, "tool": effective_tool, "version": version_str, "warning": warning}
+
     def check_title_compat_warning(self, appid: str, config_vdf: Path | str | None = None) -> str | None:
         """Return compatibility-tool warning for titles with known Proton/vkd3d issues."""
         aid = str(appid).strip()
@@ -2600,6 +2651,8 @@ class ProfilerBackend:
             return self.check_hunt_compat_tool(config_vdf).get("warning")
         if aid == "1172620":
             return self.check_sot_compat_tool(config_vdf).get("warning")
+        if aid == "2073850":
+            return self.check_finals_compat_tool(config_vdf).get("warning")
         return None
 
     def reset_profile(self, appid: str) -> str:
@@ -2656,7 +2709,7 @@ class ProfilerBackend:
             val = "" if value is None else str(value).strip()
             if not val:
                 continue
-            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+)", key):
+            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+|FSR4_MODEL|SPATIAL_SOUND|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES)", key):
                 env[key] = val
         _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
         return out
@@ -4279,7 +4332,7 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         f"SDK: {cur.get('upscaler_info', 'None detected')}",
                         max_x - split_x - 1,
                     )
-                    hotkeys = ("x", "f", "m", "g", "b", "d", "n", "l", "o", "u", "h", "t", "a", "r", "V", "e", "c", "P")
+                    hotkeys = ("x", "f", "m", "g", "b", "d", "n", "l", "o", "u", "h", "t", "a", "r", "V", "e", "c", "P", "S")
                     for i, ((k, _label), hk) in enumerate(zip(PROFILE_TOGGLES, hotkeys)):
                         if 4 + i >= max_y - 2:
                             break
@@ -4412,6 +4465,7 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         ord("e"): "USE_BLEEDING_EDGE",
                         ord("c"): "USE_STEAM_CONTROLLER",
                         ord("P"): "USE_GAME_PERFORMANCE",
+                        ord("S"): "USE_SPATIAL_SOUND",
                     }
                     if ch in hk_map:
                         k = hk_map[ch]

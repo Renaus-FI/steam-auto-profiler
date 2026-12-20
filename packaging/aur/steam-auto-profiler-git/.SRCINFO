@@ -1,0 +1,29 @@
+pkgbase = steam-auto-profiler-git
+	pkgdesc = Zero-touch Steam & Proton launch profiler for Wayland, RDNA, and VR (git)
+	pkgver = 2.7.0.r0.g0000000
+	pkgrel = 1
+	url = https://github.com/Renaus-FI/steam-auto-profiler
+	install = steam-auto-profiler.install
+	arch = any
+	license = MIT
+	makedepends = git
+	depends = bash
+	depends = python
+	optdepends = python-pyqt6: graphical control center backend (preferred)
+	optdepends = pyside6: alternative graphical control center backend
+	optdepends = mangohud: silent frametime CSV benchmarks (BENCH=1)
+	optdepends = kdialog: optional interactive KDE launch dialogs
+	optdepends = zenity: optional interactive GTK launch dialogs
+	optdepends = iproute2: network QoS inspection for steam-net-boost
+	optdepends = ethtool: Ethernet EEE state management for steam-net-boost
+	optdepends = vulkan-radeon: RADV Vulkan driver for AMD GPUs
+	optdepends = wivrn-server: wireless OpenXR VR streaming via vr-run
+	optdepends = xrizer: OpenVR-to-OpenXR compatibility layer for vr-run
+	optdepends = jq: JSON processing support in shell diagnostics
+	optdepends = libnotify: desktop notifications for background updates
+	provides = steam-auto-profiler
+	conflicts = steam-auto-profiler
+	source = steam-auto-profiler::git+https://github.com/Renaus-FI/steam-auto-profiler.git
+	sha256sums = SKIP
+
+pkgname = steam-auto-profiler-git

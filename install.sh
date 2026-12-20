@@ -18,15 +18,29 @@ TARGET_DIR="${TARGET_HOME}/.local/bin"
 APPLICATIONS_DIR="${DATA_HOME}/applications"
 SYSTEM_BIN_DIR="${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-/usr/local/bin}"
 SYSTEM_SHARE_DIR="${STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR:-/usr/local/share/steam-auto-profiler}"
+SYSTEM_USR_SHARE_DIR="${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-/usr/share}"
 SUDOERS_DIR="${STEAM_AUTO_PROFILER_SUDOERS_DIR:-/etc/sudoers.d}"
 UDEV_RULES_DIR="${STEAM_AUTO_PROFILER_UDEV_DIR:-/etc/udev/rules.d}"
 PACMAN_HOOKS_DIR="${STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR:-/etc/pacman.d/hooks}"
+CLI_COMMANDS=(
+    steam-auto-run
+    steam-auto-detect
+    steam-auto-sync
+    steam-auto-proton-update
+    steam-auto-ui
+    steam-auto-clean-shaders
+    vr-run
+    steam-net-boost
+)
 WITH_NET_BOOST=0
 COMPAT_CACHY_RUN=0
 WITH_AUTO_SYNC=0
 WITH_STEAM_CONTROLLER=0
 WITH_MESA_HOOK=0
 WITH_PROTON_UPDATER=0
+WITH_COMPLETIONS=0
+WITH_MAN=0
+SYSTEM_MODE=0
 VKBASALT_TOGGLE_KEY="${VKBASALT_TOGGLE_KEY:-Pause}"
 if [[ ! "$VKBASALT_TOGGLE_KEY" =~ ^[A-Za-z0-9_]+$ ]]; then
     VKBASALT_TOGGLE_KEY="Pause"
@@ -53,12 +67,22 @@ for arg in "$@"; do
         --with-proton-updater)
             WITH_PROTON_UPDATER=1
             ;;
+        --with-completions)
+            WITH_COMPLETIONS=1
+            ;;
+        --with-man)
+            WITH_MAN=1
+            ;;
+        --system)
+            SYSTEM_MODE=1
+            ;;
         --uninstall)
             UNINSTALL=1
             ;;
         --help|-h)
-            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-proton-updater] [--uninstall]"
+            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-proton-updater] [--with-completions] [--with-man] [--system] [--uninstall]"
             echo "Env:   VKBASALT_TOGGLE_KEY=<Key>  vkBasalt toggleKey for newly installed stock presets (default: Pause)"
+            echo "       STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR=<dir>  Override /usr/share for system completions/man pages"
             exit 0
             ;;
         *)
@@ -173,6 +197,36 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             fi
             echo "Removed $SYSTEM_BIN_DIR/$script"
         fi
+    done
+    # Remove user shell completions and man pages
+    for cmd in "${CLI_COMMANDS[@]}"; do
+        for target in \
+            "$DATA_HOME/bash-completion/completions/$cmd" \
+            "$DATA_HOME/zsh/site-functions/_$cmd" \
+            "$CONFIG_HOME/fish/completions/$cmd.fish" \
+            "$DATA_HOME/man/man1/$cmd.1"; do
+            if [[ -e "$target" || -L "$target" ]]; then
+                rm -f "$target"
+                echo "Removed $target"
+            fi
+        done
+    done
+    # Remove system shell completions and man pages if present
+    for cmd in "${CLI_COMMANDS[@]}"; do
+        for target in \
+            "$SYSTEM_USR_SHARE_DIR/bash-completion/completions/$cmd" \
+            "$SYSTEM_USR_SHARE_DIR/zsh/site-functions/_$cmd" \
+            "$SYSTEM_USR_SHARE_DIR/fish/vendor_completions.d/$cmd.fish" \
+            "$SYSTEM_USR_SHARE_DIR/man/man1/$cmd.1"; do
+            if [[ -e "$target" || -L "$target" ]]; then
+                if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-}" || "$(id -u)" -eq 0 ]]; then
+                    rm -f "$target"
+                else
+                    sudo rm -f "$target"
+                fi
+                echo "Removed $target"
+            fi
+        done
     done
     echo "Steam Auto-Profiler uninstalled."
     exit 0
@@ -536,6 +590,64 @@ EOF
     else
         echo "Installed systemd user Proton-CachyOS updater units (user session unavailable; enable manually)."
     fi
+fi
+
+if [[ "$WITH_COMPLETIONS" -eq 1 ]]; then
+    if [[ "$SYSTEM_MODE" -eq 1 ]]; then
+        BASH_COMP_DIR="$SYSTEM_USR_SHARE_DIR/bash-completion/completions"
+        ZSH_COMP_DIR="$SYSTEM_USR_SHARE_DIR/zsh/site-functions"
+        FISH_COMP_DIR="$SYSTEM_USR_SHARE_DIR/fish/vendor_completions.d"
+        if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-}" || "$(id -u)" -eq 0 ]]; then
+            mkdir -p "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+            for cmd in "${CLI_COMMANDS[@]}"; do
+                [[ -f "$REPO_DIR/completions/bash/$cmd" ]] && install -m 644 "$REPO_DIR/completions/bash/$cmd" "$BASH_COMP_DIR/$cmd"
+                [[ -f "$REPO_DIR/completions/zsh/_$cmd" ]] && install -m 644 "$REPO_DIR/completions/zsh/_$cmd" "$ZSH_COMP_DIR/_$cmd"
+                [[ -f "$REPO_DIR/completions/fish/$cmd.fish" ]] && install -m 644 "$REPO_DIR/completions/fish/$cmd.fish" "$FISH_COMP_DIR/$cmd.fish"
+            done
+        else
+            sudo mkdir -p "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+            for cmd in "${CLI_COMMANDS[@]}"; do
+                [[ -f "$REPO_DIR/completions/bash/$cmd" ]] && sudo install -m 644 "$REPO_DIR/completions/bash/$cmd" "$BASH_COMP_DIR/$cmd"
+                [[ -f "$REPO_DIR/completions/zsh/_$cmd" ]] && sudo install -m 644 "$REPO_DIR/completions/zsh/_$cmd" "$ZSH_COMP_DIR/_$cmd"
+                [[ -f "$REPO_DIR/completions/fish/$cmd.fish" ]] && sudo install -m 644 "$REPO_DIR/completions/fish/$cmd.fish" "$FISH_COMP_DIR/$cmd.fish"
+            done
+        fi
+    else
+        BASH_COMP_DIR="$DATA_HOME/bash-completion/completions"
+        ZSH_COMP_DIR="$DATA_HOME/zsh/site-functions"
+        FISH_COMP_DIR="$CONFIG_HOME/fish/completions"
+        mkdir -p "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+        for cmd in "${CLI_COMMANDS[@]}"; do
+            [[ -f "$REPO_DIR/completions/bash/$cmd" ]] && install -m 644 "$REPO_DIR/completions/bash/$cmd" "$BASH_COMP_DIR/$cmd"
+            [[ -f "$REPO_DIR/completions/zsh/_$cmd" ]] && install -m 644 "$REPO_DIR/completions/zsh/_$cmd" "$ZSH_COMP_DIR/_$cmd"
+            [[ -f "$REPO_DIR/completions/fish/$cmd.fish" ]] && install -m 644 "$REPO_DIR/completions/fish/$cmd.fish" "$FISH_COMP_DIR/$cmd.fish"
+        done
+    fi
+    echo "Installed shell completions ($BASH_COMP_DIR, $ZSH_COMP_DIR, $FISH_COMP_DIR)"
+fi
+
+if [[ "$WITH_MAN" -eq 1 ]]; then
+    if [[ "$SYSTEM_MODE" -eq 1 ]]; then
+        MAN1_DIR="$SYSTEM_USR_SHARE_DIR/man/man1"
+        if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-}" || "$(id -u)" -eq 0 ]]; then
+            mkdir -p "$MAN1_DIR"
+            for manpage in "$REPO_DIR"/docs/man/*.1; do
+                [[ -f "$manpage" ]] && install -m 644 "$manpage" "$MAN1_DIR/$(basename "$manpage")"
+            done
+        else
+            sudo mkdir -p "$MAN1_DIR"
+            for manpage in "$REPO_DIR"/docs/man/*.1; do
+                [[ -f "$manpage" ]] && sudo install -m 644 "$manpage" "$MAN1_DIR/$(basename "$manpage")"
+            done
+        fi
+    else
+        MAN1_DIR="$DATA_HOME/man/man1"
+        mkdir -p "$MAN1_DIR"
+        for manpage in "$REPO_DIR"/docs/man/*.1; do
+            [[ -f "$manpage" ]] && install -m 644 "$manpage" "$MAN1_DIR/$(basename "$manpage")"
+        done
+    fi
+    echo "Installed man pages to $MAN1_DIR"
 fi
 
 echo "Done! Test with: $TARGET_DIR/steam-auto-run --help"

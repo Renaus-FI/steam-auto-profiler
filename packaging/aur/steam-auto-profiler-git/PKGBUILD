@@ -1,0 +1,99 @@
+# Maintainer: Steam Auto-Profiler Maintainers <https://github.com/Renaus-FI/steam-auto-profiler>
+
+_pkgname=steam-auto-profiler
+pkgname="$_pkgname-git"
+pkgver=2.7.0.r0.g0000000
+pkgrel=1
+pkgdesc='Zero-touch Steam & Proton launch profiler for Wayland, RDNA, and VR (git)'
+arch=('any')
+url='https://github.com/Renaus-FI/steam-auto-profiler'
+license=('MIT')
+depends=('bash' 'python')
+makedepends=('git')
+optdepends=(
+    'python-pyqt6: graphical control center backend (preferred)'
+    'pyside6: alternative graphical control center backend'
+    'mangohud: silent frametime CSV benchmarks (BENCH=1)'
+    'kdialog: optional interactive KDE launch dialogs'
+    'zenity: optional interactive GTK launch dialogs'
+    'iproute2: network QoS inspection for steam-net-boost'
+    'ethtool: Ethernet EEE state management for steam-net-boost'
+    'vulkan-radeon: RADV Vulkan driver for AMD GPUs'
+    'wivrn-server: wireless OpenXR VR streaming via vr-run'
+    'xrizer: OpenVR-to-OpenXR compatibility layer for vr-run'
+    'jq: JSON processing support in shell diagnostics'
+    'libnotify: desktop notifications for background updates'
+)
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+install="$_pkgname.install"
+source=("$_pkgname::git+$url.git")
+sha256sums=('SKIP')
+
+pkgver() {
+    cd "$_pkgname"
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+}
+
+package() {
+    cd "$_pkgname"
+
+    local _cmds=(
+        steam-auto-run
+        steam-auto-detect
+        steam-auto-sync
+        steam-auto-proton-update
+        steam-auto-ui
+        steam-auto-clean-shaders
+        vr-run
+        steam-net-boost
+    )
+    local _cmd
+    for _cmd in "${_cmds[@]}"; do
+        install -Dm755 "bin/$_cmd" "$pkgdir/usr/bin/$_cmd"
+        install -Dm644 "completions/bash/$_cmd" \
+            "$pkgdir/usr/share/bash-completion/completions/$_cmd"
+        install -Dm644 "completions/zsh/_$_cmd" \
+            "$pkgdir/usr/share/zsh/site-functions/_$_cmd"
+        install -Dm644 "completions/fish/$_cmd.fish" \
+            "$pkgdir/usr/share/fish/vendor_completions.d/$_cmd.fish"
+        install -Dm644 "docs/man/$_cmd.1" \
+            "$pkgdir/usr/share/man/man1/$_cmd.1"
+    done
+
+    install -Dm644 share/rules.json \
+        "$pkgdir/usr/share/steam-auto-profiler/rules.json"
+
+    install -dm755 "$pkgdir/usr/share/applications"
+    cat >"$pkgdir/usr/share/applications/steam-auto-profiler.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Steam Auto-Profiler
+GenericName=Steam Gaming Control Center
+Comment=Manage Steam Auto-Profiler profiles, VR mode, network QoS, and crash recovery
+Exec=/usr/bin/steam-auto-ui --gui
+TryExec=/usr/bin/steam-auto-ui
+Icon=steam
+Terminal=false
+Categories=Game;Settings;System;Utility;
+Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;
+StartupNotify=true
+StartupWMClass=steam-auto-profiler
+EOF
+    chmod 644 "$pkgdir/usr/share/applications/steam-auto-profiler.desktop"
+
+    local _docs=(
+        README.md
+        CHANGELOG.md
+        docs/USER_GUIDE.md
+        docs/ARCHITECTURE.md
+        docs/TROUBLESHOOTING.md
+        docs/FAQ.md
+    )
+    local _doc
+    for _doc in "${_docs[@]}"; do
+        install -Dm644 "$_doc" "$pkgdir/usr/share/doc/$pkgname/${_doc##*/}"
+    done
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,25 @@
+# shellcheck shell=bash
+# Bash completion for steam-auto-ui
+
+_steam_auto_ui_completions() {
+    local cur prev opts langs
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-h --help --gui --tui --check --lang"
+    langs="en fi ru uk be kk uz hy az ky tg pl cs sk bg sr hr sl de fr es pt it ja ko zh-CN tr"
+
+    case "$prev" in
+        --lang)
+            mapfile -t COMPREPLY < <(compgen -W "$langs" -- "$cur")
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _steam_auto_ui_completions steam-auto-ui

@@ -1,0 +1,45 @@
+# shellcheck shell=bash
+# Bash completion for steam-net-boost
+
+_steam_net_boost_completions() {
+    local cur prev opts subcmds
+    local -a ifaces
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    subcmds="on off status"
+    opts="-h --help --iface --pid"
+
+    if (( COMP_CWORD == 1 )); then
+        if [[ "$cur" == -* ]]; then
+            mapfile -t COMPREPLY < <(compgen -W "-h --help" -- "$cur")
+        else
+            mapfile -t COMPREPLY < <(compgen -W "$subcmds" -- "$cur")
+        fi
+        return 0
+    fi
+
+    case "$prev" in
+        --iface)
+            ifaces=()
+            if [[ -d /sys/class/net ]]; then
+                local path
+                for path in /sys/class/net/*; do
+                    [[ -e "$path" ]] && ifaces+=("${path##*/}")
+                done
+            fi
+            mapfile -t COMPREPLY < <(compgen -W "${ifaces[*]}" -- "$cur")
+            return 0
+            ;;
+        --pid)
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _steam_net_boost_completions steam-net-boost

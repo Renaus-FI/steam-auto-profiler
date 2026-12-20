@@ -1,0 +1,23 @@
+#compdef steam-net-boost
+
+_steam_net_boost() {
+    local state
+    local -a subcmds
+    subcmds=(
+        'on:Enable low-latency gaming network profile'
+        'off:Restore network interface settings'
+        'status:Show current network boost status'
+    )
+
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show usage message]' \
+        '--iface[Network interface to configure]:interface:_net_interfaces' \
+        '--pid[Owner process ID for session ref-counting]:pid:' \
+        '1:mode:->mode'
+
+    if [[ $state == mode ]]; then
+        _describe 'command' subcmds
+    fi
+}
+
+_steam_net_boost "$@"

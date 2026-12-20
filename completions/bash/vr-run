@@ -1,0 +1,17 @@
+# shellcheck shell=bash
+# Bash completion for vr-run
+
+_vr_run_completions() {
+    local cur opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    opts="-h --help --dry-run"
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    else
+        mapfile -t COMPREPLY < <(compgen -c -- "$cur")
+    fi
+}
+
+complete -F _vr_run_completions vr-run

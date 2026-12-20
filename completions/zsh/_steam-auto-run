@@ -1,0 +1,24 @@
+#compdef steam-auto-run
+
+_steam_auto_run() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '(-i --inspect)'{-i,--inspect}'[Run the heuristic scanner]' \
+        '--configure[Force-open the optional configuration GUI]:appid:' \
+        '--dry-run[Resolve and print launch environment without launching]' \
+        '--json[Output dry-run result as JSON]' \
+        '--export-diag[Export a sanitized diagnostic report]' \
+        '(-o --output)'{-o,--output}'[Output path for --export-diag]:file:_files' \
+        '--vr[Include VR diagnostics in --export-diag]' \
+        '--reset[Remove a saved profile]:appid:' \
+        '--list-profiles[List saved profiles]' \
+        '--last-log[Show the bounded last-launch log]:appid:' \
+        '--doctor[Run read-only CachyOS system readiness audit]' \
+        '--check-system[Alias for --doctor]' \
+        '--clean-stale[Clean stale user-space files with --doctor]' \
+        '--reapply-input[Re-apply Steam Input layout via steam://forceinputappid]:appid or 0:(0)' \
+        '--ui[Launch the unified Qt6 GUI / curses TUI control center]' \
+        '*:appid or command:'
+}
+
+_steam_auto_run "$@"

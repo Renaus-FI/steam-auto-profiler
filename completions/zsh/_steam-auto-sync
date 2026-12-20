@@ -1,0 +1,21 @@
+#compdef steam-auto-sync
+
+_steam_auto_sync() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '(-n --dry-run)'{-n,--dry-run}'[Preview changes without writing localconfig.vdf]' \
+        '--remove[Remove managed launch options from Steam localconfig.vdf]' \
+        '--report[Report current sync status]' \
+        '--status[Alias for --report]' \
+        '--wrapper[Override wrapper command]:wrapper:_command_names' \
+        '--sanitize[Sanitize stale or conflicting launch options]' \
+        '--clean[Alias for --sanitize]' \
+        '--migrate-cachy-run[Migrate legacy cachy-run wrappers to steam-auto-run]' \
+        '--install-systemd[Install systemd user auto-sync watcher units]' \
+        '--keep-backups[Number of localconfig backups to keep (0 keeps all)]:count:(0 5 10 20)' \
+        '--print-library-paths[Print discovered Steam library paths and exit]' \
+        '--wait-for-steam-exit[Wait for Steam to exit before modifying localconfig.vdf]' \
+        '--steam-exit-timeout[Maximum seconds to wait for Steam to exit]:seconds:(60 120 300 600)'
+}
+
+_steam_auto_sync "$@"

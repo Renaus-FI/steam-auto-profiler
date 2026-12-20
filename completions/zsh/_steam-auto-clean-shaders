@@ -1,0 +1,12 @@
+#compdef steam-auto-clean-shaders
+
+_steam_auto_clean_shaders() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '(-n --dry-run)'{-n,--dry-run}'[Preview shader caches without deleting]' \
+        '(-u --user)'{-u,--user}'[Clean shader caches for a specific Linux user]:user:_users' \
+        '--hook[Run in automated pacman post-transaction hook mode]' \
+        '--user-only[Internal mode: clean only current user caches]'
+}
+
+_steam_auto_clean_shaders "$@"

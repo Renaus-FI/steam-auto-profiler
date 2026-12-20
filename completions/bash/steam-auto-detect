@@ -1,0 +1,15 @@
+# shellcheck shell=bash
+# Bash completion for steam-auto-detect
+
+_steam_auto_detect_completions() {
+    local cur opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    opts="-h --help -i --inspect --json --audio-info"
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _steam_auto_detect_completions steam-auto-detect

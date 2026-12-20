@@ -1,11 +1,13 @@
 # Steam Auto-Profiler — Multilingual Documentation Index
 
-All 27 localized user guides are complete, up-to-date references covering **Steam Auto-Profiler v2.0** (`steam-auto-run`, `vr-run`, `steam-auto-ui` Qt6/TUI with 27-language UI localization, `steam-auto-detect`, `steam-auto-sync`, `steam-net-boost`, `shortcuts.vdf`, `AUTO_HDR_SWITCH=1`, `BENCH=1`, `AUTO_UPSCALER_INFO`, fast-crash Safe Mode recovery, and `HTB+CAKE` QoS preservation).
+All 27 localized user guides are complete, up-to-date references covering **Steam Auto-Profiler v2.7.0** (all 8 tools: `steam-auto-run`, `vr-run`, `steam-auto-ui` Qt6/TUI with 27-language UI localization, `steam-auto-detect`, `steam-auto-sync`, `steam-auto-proton-update`, `steam-net-boost`, `steam-auto-clean-shaders`, plus `share/rules.json`, 3-layer cache, Low-Latency-First defaults, headphones-only 3D spatial audio, RDNA 4 stability guards, `sharp-taa.conf` vkBasalt presets, `--dry-run --json`, `--export-diag`, `--doctor --clean-stale`, and Proton `-llvm` toolchain support).
 
 ## Canonical English Documentation
 
 - [English User Guide (`en`)](../USER_GUIDE.md)
 - [Architecture Overview (`en`)](../ARCHITECTURE.md)
+- [Troubleshooting Guide (`en`)](../TROUBLESHOOTING.md)
+- [FAQ (`en`)](../FAQ.md)
 
 ## Nordic / Featured
 

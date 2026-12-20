@@ -1,0 +1,74 @@
+.TH STEAM\-AUTO\-UI 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-ui \- unified Qt6 GUI and curses TUI control center
+.SH SYNOPSIS
+.B steam-auto-ui
+.RB [ \-\-gui " | " \-\-tui " | " \-\-check ]
+.RB [ \-\-lang
+.IR LANG ]
+.SH DESCRIPTION
+.B steam-auto-ui
+provides the unified graphical (PySide6/PyQt6) and terminal (curses)
+control center for Steam Auto-Profiler.
+It exposes per-game profile management, system telemetry, library sync,
+logs and recovery, and benchmark inspection.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.B \-\-gui
+Launch the native Qt6 GUI (PySide6 or PyQt6).
+.TP
+.B \-\-tui
+Launch the terminal curses TUI.
+.TP
+.B \-\-check
+Run a headless CI self-check and exit.
+.TP
+.BI \-\-lang " LANG"
+Select the UI language code (auto-detected from the locale by default).
+Supported codes:
+.IR en ", " fi ", " ru ", " uk ", " be ", " kk ", " uz ", " hy ", "
+.IR az ", " ky ", " tg ", " pl ", " cs ", " sk ", " bg ", " sr ", "
+.IR hr ", " sl ", " de ", " fr ", " es ", " pt ", " it ", " ja ", "
+.IR ko ", " zh\-CN ", " tr .
+.SH ENVIRONMENT
+.TP
+.B XDG_CACHE_HOME
+Base directory for cached telemetry and UI state.
+.TP
+.B LANG ", " LC_ALL
+Used for automatic UI language selection when
+.B \-\-lang
+is not specified.
+.SH FILES
+.TP
+.I $XDG_DATA_HOME/applications/steam\-auto\-profiler.desktop
+Desktop launcher installed by
+.IR install.sh .
+.TP
+.I $XDG_DATA_HOME/steam\-auto\-profiler/venv/
+Optional isolated PyQt6 runtime created by
+.IR install.sh .
+.SH EXAMPLES
+.PP
+Run the headless self-check:
+.PP
+.RS
+.nf
+steam\-auto\-ui \-\-check
+.fi
+.RE
+.PP
+Launch the terminal interface in English:
+.PP
+.RS
+.nf
+steam\-auto\-ui \-\-tui \-\-lang en
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-sync (1),
+.BR steam-auto-detect (1)

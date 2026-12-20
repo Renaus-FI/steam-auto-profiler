@@ -1,0 +1,122 @@
+.TH STEAM\-AUTO\-PROTON\-UPDATE 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-proton-update \- user-space updater for Proton-CachyOS SLR builds
+.SH SYNOPSIS
+.B steam-auto-proton-update
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B steam-auto-proton-update
+downloads, verifies, installs, rolls back, and prunes user-space
+Proton-CachyOS SLR compatibility tool builds from GitHub Releases.
+It can also audit active Proton
+.I PROTON_*
+environment variables against managed rules.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.BR \-\-check ", " \-\-dry\-run
+Check status against GitHub Releases without modifying files.
+.TP
+.B \-\-json
+Output result as JSON.
+.TP
+.BI \-\-channel " {stable,nightly}"
+Override the release channel for this run.
+.TP
+.BI \-\-set\-channel " {stable,nightly}"
+Persist the release channel in
+.IR proton\-updater.conf .
+.TP
+.BI \-\-toolchain " {gcc,llvm}"
+Override the compiler toolchain variant for this run.
+.TP
+.BI \-\-set\-toolchain " {gcc,llvm}"
+Persist the compiler toolchain variant in
+.IR proton\-updater.conf .
+.TP
+.B \-\-apply
+Immediately apply an update after
+.B \-\-set\-channel
+or
+.BR \-\-set\-toolchain .
+.TP
+.BI \-\-arch " {auto,x86_64_v3,x86_64}"
+Select the target build architecture.
+.TP
+.B \-\-force
+Download and install into the managed slot even if already up to date.
+.TP
+.B \-\-rollback
+Switch the managed slot back to the previous fallback build.
+.TP
+.B \-\-cleanup\-only
+Prune old managed builds without downloading.
+.TP
+.BI \-\-keep\-fallbacks " N"
+Number of fallback builds to keep (minimum 1).
+.TP
+.BI \-\-config " FILE"
+Override the configuration file path.
+.TP
+.BI \-\-compat\-dir " DIR"
+Override the Steam
+.I compatibilitytools.d
+directory.
+.TP
+.BI \-\-store\-dir " DIR"
+Override the managed
+.I proton\-cachyos\-auto\-store
+directory.
+.TP
+.BI \-\-system\-compat\-dir " DIR"
+Override the system
+.I /usr/share/steam/compatibilitytools.d
+directory.
+.TP
+.BI \-\-steam\-config\-vdf " FILE"
+Override the Steam
+.I config/config.vdf
+path.
+.TP
+.BI \-\-releases\-file " FILE"
+Read GitHub releases JSON from a local file for offline use or testing.
+.TP
+.BI \-\-api\-url " URL"
+Override the GitHub Releases API URL.
+.TP
+.B \-\-ignore\-running
+Skip the active Wine/Steam game process guard.
+.TP
+.B \-\-audit\-contract
+Audit active Proton script
+.I PROTON_*
+variables against managed rules.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/steam\-auto\-profiler/proton\-updater.conf
+Persistent channel and toolchain configuration.
+.TP
+.I $XDG_DATA_HOME/Steam/compatibilitytools.d/
+User Steam compatibility tools directory.
+.SH EXAMPLES
+.PP
+Check for updates and print JSON status:
+.PP
+.RS
+.nf
+steam\-auto\-proton\-update \-\-check \-\-json
+.fi
+.RE
+.PP
+Roll back to the previous managed build:
+.PP
+.RS
+.nf
+steam\-auto\-proton\-update \-\-rollback
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-ui (1)

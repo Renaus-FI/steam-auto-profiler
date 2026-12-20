@@ -1,0 +1,31 @@
+# shellcheck shell=bash
+# Bash completion for steam-auto-run
+
+_steam_auto_run_completions() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-h --help -i --inspect --configure --dry-run --json --export-diag --output -o --vr --reset --list-profiles --last-log --doctor --check-system --clean-stale --reapply-input --ui"
+
+    case "$prev" in
+        --output|-o)
+            mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+            return 0
+            ;;
+        --reapply-input)
+            mapfile -t COMPREPLY < <(compgen -W "0" -- "$cur")
+            return 0
+            ;;
+        --configure|--reset|--last-log)
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _steam_auto_run_completions steam-auto-run

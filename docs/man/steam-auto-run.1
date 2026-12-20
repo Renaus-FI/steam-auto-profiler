@@ -1,0 +1,150 @@
+.TH STEAM\-AUTO\-RUN 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-run \- pre-launch Steam game profiler and orchestrator
+.SH SYNOPSIS
+.B steam-auto-run
+.I %command%
+.br
+.B steam-auto-run
+.RI [ OPTIONS ]
+.RI [ APPID ]
+.SH DESCRIPTION
+.B steam-auto-run
+is the pre-launch wrapper for Steam Auto-Profiler.
+It classifies each game using
+.BR steam-auto-detect (1),
+applies native Wayland, PipeWire, NTSync, RADV, and safety overrides,
+and then executes the game command without unnecessary overlay wrappers.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.BR \-i ", " \-\-inspect
+Run the heuristic scanner and print the classification report.
+.TP
+.BI \-\-configure " APPID"
+Force-open the optional configuration GUI for
+.IR APPID .
+.TP
+.BR \-\-dry\-run " [" \-\-json "] [" \fIAPPID\fR "]"
+Resolve and print the launch environment without launching the game.
+When
+.B \-\-json
+is given, emit structured JSON output.
+.TP
+.BR \-\-export\-diag " [" \fIAPPID\fR "] [" \-\-output " " \fIPATH\fR "] [" \-\-vr "]"
+Export a sanitized diagnostic report suitable for bug reports.
+.TP
+.BR \-o ", " \-\-output " " \fIPATH\fR
+Write diagnostic output from
+.B \-\-export\-diag
+to
+.IR PATH .
+.TP
+.B \-\-vr
+Include VR runtime diagnostics when used with
+.BR \-\-export\-diag .
+.TP
+.BI \-\-reset " APPID"
+Remove a saved per-game profile.
+.TP
+.B \-\-list\-profiles
+List saved per-game profiles.
+.TP
+.BR \-\-last\-log " [" \fIAPPID\fR "]"
+Display the bounded last-launch log.
+.TP
+.BR \-\-doctor " [" \-\-clean\-stale "], " \-\-check\-system
+Run a read-only CachyOS system readiness audit.
+With
+.BR \-\-clean\-stale ,
+perform safe user-space stale file cleanup.
+.TP
+.BI \-\-reapply\-input " APPID|0"
+Re-apply the Steam Input layout via
+.I steam://forceinputappid/<APPID>
+(pass
+.B 0
+to reset to the desktop layout).
+.TP
+.B \-\-ui
+Launch the unified Qt6 GUI / curses TUI control center.
+.SH ENVIRONMENT
+.TP
+.BR FORCE_GUI=1
+Open the interactive pre-launch checklist dialog on demand.
+.TP
+.BR NO_GUI=0|1
+Run silently with zero popups (default:
+.BR 1 ).
+.TP
+.BR VRR_CAP= \fIfps\fR
+Override the calculated VRR frame cap
+.RB ( 0
+disables capping).
+.TP
+.BR VRR_MINUS_MARGIN=1
+Enable an optional 6% VRR safety margin.
+.TP
+.BR XWAYLAND=1
+Force XWayland instead of native Wayland.
+.TP
+.BR MLFG=1
+Enable frame generation (disables Anti-Lag, AFMF, and VRR caps).
+.TP
+.BR AFMF=0|1
+Control user-space afmf-linux frame generation.
+.TP
+.BR OPTISCALER=0|1
+Control the OptiScaler upscaler bridge on supported AMD GPUs.
+.TP
+.BR SHARPEN=1
+Enable vkBasalt sharpening when FSR4 and OptiScaler are inactive.
+.TP
+.BR SAFEDX12=1
+Omit experimental VKD3D_CONFIG flags and bindless tokens.
+.TP
+.BR NETOPT=1
+Enable the optional session network QoS helper.
+.TP
+.BR PROTON_USE_PIPEWIRE=0|1
+Route Proton, SDL, and OpenAL audio natively through PipeWire
+(default:
+.BR 1 ).
+.TP
+.BR KEEP_OVERLAY=1 ", " NO_OVERLAY=1
+Preserve or force-disable the Steam Overlay.
+.TP
+.BR CONSERVATIVE=1
+Master opt-out disabling experimental default optimizations.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/steam\-auto\-profiler/profiles/
+Saved per-game profile overrides.
+.TP
+.I $XDG_DATA_HOME/steam\-auto\-profiler/rules.json
+Managed game classification rules.
+.SH EXAMPLES
+.PP
+Inspect the resolved environment for a title without launching:
+.PP
+.RS
+.nf
+steam\-auto\-run \-\-dry\-run 1245620
+.fi
+.RE
+.PP
+Run the system readiness audit:
+.PP
+.RS
+.nf
+steam\-auto\-run \-\-doctor
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-detect (1),
+.BR steam-auto-sync (1),
+.BR steam-auto-ui (1),
+.BR vr-run (1),
+.BR steam-net-boost (1)

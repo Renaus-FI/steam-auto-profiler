@@ -1,0 +1,64 @@
+.TH STEAM\-AUTO\-DETECT 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-detect \- heuristic game, upscaler, anti-cheat, and audio classifier
+.SH SYNOPSIS
+.B steam-auto-detect
+.RB [ \-\-inspect ]
+.RB [ \-\-json ]
+.RB [ \-\-audio\-info ]
+.RI [ APPID ]
+.SH DESCRIPTION
+.B steam-auto-detect
+inspects Steam game metadata, executables, DLLs, anti-cheat markers,
+VR intent, GPU capabilities, and the default PipeWire audio sink to
+classify a title for
+.BR steam-auto-run (1).
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.BR \-i ", " \-\-inspect
+Print a human-readable diagnostic classification report.
+.TP
+.B \-\-json
+Print the classification report as JSON when combined with
+.BR \-\-inspect .
+.TP
+.B \-\-audio\-info
+Inspect the default PipeWire sink and spatial audio routing.
+.SH ENVIRONMENT
+.TP
+.B XDG_CONFIG_HOME
+Base directory for user configuration and saved profiles.
+.TP
+.B XDG_DATA_HOME
+Base directory for installed rules and Steam data directories.
+.SH FILES
+.TP
+.I $XDG_DATA_HOME/steam\-auto\-profiler/rules.json
+Managed classification rules database.
+.TP
+.I $XDG_DATA_HOME/Steam/
+Default Steam installation directory scanned for manifests and VDF files.
+.SH EXAMPLES
+.PP
+Print a JSON classification report for an AppID:
+.PP
+.RS
+.nf
+steam\-auto\-detect \-\-inspect \-\-json 1245620
+.fi
+.RE
+.PP
+Inspect the active PipeWire output routing:
+.PP
+.RS
+.nf
+steam\-auto\-detect \-\-audio\-info
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-sync (1),
+.BR steam-auto-ui (1)

@@ -1,0 +1,32 @@
+# shellcheck shell=bash
+# Bash completion for steam-auto-sync
+
+_steam_auto_sync_completions() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-h --help -n --dry-run --remove --report --status --wrapper --sanitize --clean --migrate-cachy-run --install-systemd --keep-backups --print-library-paths --wait-for-steam-exit --steam-exit-timeout"
+
+    case "$prev" in
+        --wrapper)
+            mapfile -t COMPREPLY < <(compgen -c -- "$cur")
+            return 0
+            ;;
+        --keep-backups)
+            mapfile -t COMPREPLY < <(compgen -W "0 5 10 20" -- "$cur")
+            return 0
+            ;;
+        --steam-exit-timeout)
+            mapfile -t COMPREPLY < <(compgen -W "60 120 300 600" -- "$cur")
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _steam_auto_sync_completions steam-auto-sync

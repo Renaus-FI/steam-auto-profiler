@@ -1,0 +1,47 @@
+# shellcheck shell=bash
+# Bash completion for steam-auto-proton-update
+
+_steam_auto_proton_update_completions() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-h --help --check --dry-run --json --channel --set-channel --toolchain --set-toolchain --apply --arch --force --rollback --cleanup-only --keep-fallbacks --config --compat-dir --store-dir --system-compat-dir --steam-config-vdf --releases-file --api-url --ignore-running --audit-contract"
+
+    case "$prev" in
+        --channel|--set-channel)
+            mapfile -t COMPREPLY < <(compgen -W "stable nightly" -- "$cur")
+            return 0
+            ;;
+        --toolchain|--set-toolchain)
+            mapfile -t COMPREPLY < <(compgen -W "gcc llvm" -- "$cur")
+            return 0
+            ;;
+        --arch)
+            mapfile -t COMPREPLY < <(compgen -W "auto x86_64_v3 x86_64" -- "$cur")
+            return 0
+            ;;
+        --keep-fallbacks)
+            mapfile -t COMPREPLY < <(compgen -W "1 2 3 5" -- "$cur")
+            return 0
+            ;;
+        --config|--steam-config-vdf|--releases-file)
+            mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+            return 0
+            ;;
+        --compat-dir|--store-dir|--system-compat-dir)
+            mapfile -t COMPREPLY < <(compgen -d -- "$cur")
+            return 0
+            ;;
+        --api-url)
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _steam_auto_proton_update_completions steam-auto-proton-update

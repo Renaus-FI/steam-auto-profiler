@@ -24,8 +24,7 @@ optdepends=(
 )
 install="$pkgname.install"
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-# Run `updpkgsums` after tag v2.7.0 is published on GitHub.
-sha256sums=('SKIP')
+sha256sums=('cb8f00a611306d3e2a5805688f7e1dbb8a775b4053e2de213af72ceaab3bd6b9')
 
 package() {
     cd "$pkgname-$pkgver"

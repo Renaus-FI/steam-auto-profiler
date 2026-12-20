@@ -1,6 +1,6 @@
 pkgbase = steam-auto-profiler-git
 	pkgdesc = Zero-touch Steam & Proton launch profiler for Wayland, RDNA, and VR (git)
-	pkgver = 2.7.0.r0.g0000000
+	pkgver = 2.7.1.r0.g0000000
 	pkgrel = 1
 	url = https://github.com/Renaus-FI/steam-auto-profiler
 	install = steam-auto-profiler.install

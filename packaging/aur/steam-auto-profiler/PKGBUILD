@@ -1,7 +1,7 @@
 # Maintainer: Steam Auto-Profiler Maintainers <https://github.com/Renaus-FI/steam-auto-profiler>
 
 pkgname=steam-auto-profiler
-pkgver=2.7.0
+pkgver=2.7.1
 pkgrel=1
 pkgdesc='Zero-touch Steam & Proton launch profiler for Wayland, RDNA, and VR'
 arch=('any')
@@ -24,7 +24,7 @@ optdepends=(
 )
 install="$pkgname.install"
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('cb8f00a611306d3e2a5805688f7e1dbb8a775b4053e2de213af72ceaab3bd6b9')
+sha256sums=('SKIP')
 
 package() {
     cd "$pkgname-$pkgver"

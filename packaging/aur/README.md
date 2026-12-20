@@ -2,7 +2,7 @@
 
 Arch Linux and CachyOS packaging definitions for Steam Auto-Profiler:
 
-- `steam-auto-profiler/` — tagged release package (`v2.7.0`)
+- `steam-auto-profiler/` — tagged release package (`v2.7.1`)
 - `steam-auto-profiler-git/` — VCS package tracking the default branch
 
 Both packages follow Arch Linux FHS conventions (`arch=('any')`, `license=('MIT')`,
@@ -59,7 +59,7 @@ inline rules. To override rules locally without modifying system paths, copy
 
 ## Maintainer Release Workflow
 
-For each tagged release (e.g. `v2.7.0`):
+For each tagged release (e.g. `v2.7.1`):
 
 1. Update `pkgver` (and reset `pkgrel=1`) in `packaging/aur/steam-auto-profiler/PKGBUILD`.
    Update the baseline `pkgver` placeholder in `steam-auto-profiler-git/PKGBUILD` if needed.

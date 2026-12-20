@@ -2,7 +2,7 @@
 
 _pkgname=steam-auto-profiler
 pkgname="$_pkgname-git"
-pkgver=2.7.0.r0.g0000000
+pkgver=2.7.1.r0.g0000000
 pkgrel=1
 pkgdesc='Zero-touch Steam & Proton launch profiler for Wayland, RDNA, and VR (git)'
 arch=('any')

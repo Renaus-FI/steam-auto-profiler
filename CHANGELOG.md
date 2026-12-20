@@ -4,6 +4,21 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.1] - 2026-12-21
+
+### Fixed
+- `bin/steam-auto-detect`: require genuine Unreal Engine markers instead of bare `*.pak` files, eliminating UE false positives.
+- `bin/steam-auto-detect`: detect the actual Vulkan API minor version (e.g., `1.4` on Mesa 27 RADV) instead of hardcoding `1.3`.
+- `bin/steam-auto-run`: include `AUTO_HAS_FSR=1` in the `fsr4` compat-token parity check used by `steam-auto-sync --report`.
+- `bin/steam-auto-run`: enforce speaker-safe OpenAL `basic` encoding via a cached `ALSOFT_CONF` even when `~/.alsoftrc` exists, and warn in `--doctor` on unconditional `stereo-encoding = hrtf`.
+- `bin/steam-auto-run`: detect broken Vulkan ICD manifests in `--doctor`, add read-only KDE HDR headroom and `bpftune` `gaming_tuner` sysctl mutation warnings, and update stale `--help` AFMF text.
+- `bin/steam-auto-run`: add `no_descriptor_heap` to SafeDX12 and Stage-2 crash-recovery `VKD3D_CONFIG`.
+- `bin/steam-auto-run` / `bin/vr-run` / docs: remove dead `RADV_PERFTEST=sam` exports from launchers, recovery profiles, and translated user guides.
+- `share/rules.json`: add HELLDIVERS 2 (`553850`) Easy Anti-Cheat (EOS, post-7.2.0) metadata.
+
+### Changed
+- `.github/workflows/ci.yml`: bump `actions/checkout` from `v6` to `v7` (#20).
+
 ## [2.7.0] - 2026-12-20
 
 ### Added

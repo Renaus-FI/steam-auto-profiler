@@ -291,7 +291,7 @@ class ReleaseHardeningTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             self.assertIn("Conservative: enabled", res.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=1", res.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res.stdout)
             self.assertNotIn("RADV_EXPERIMENTAL=video_decode", res.stdout)

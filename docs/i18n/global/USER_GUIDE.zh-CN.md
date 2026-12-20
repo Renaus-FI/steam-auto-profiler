@@ -98,7 +98,7 @@ steam-auto-run --doctor --clean-stale
 8. **静默帧时间基准测试（`BENCH=1`）：** 以隐藏 CSV 模式运行 MangoHud（`no_display,autostart_log=1,log_duration=${BENCH_DURATION:-60}`），退出时解析帧时间，将 `Avg FPS`、`1% Low FPS` 与 `P99 (ms)` 追加写入 `~/.config/steam-auto-profiler/benchmarks/<APPID>.json`，并清理临时 CSV 文件。
 9. **3 阶段递进式自愈崩溃恢复：** 自动捕获 `< 60s` 非零退出（可通过 `SAP_CRASH_THRESHOLD_SEC` 调整，覆盖 UE4 `CrashReportClient.exe` 延迟）、内核 `amdgpu` GPU 挂起/环超时（`journalctl`）、Wine/Proton 段错误（`coredumpctl`）以及 `CrashReportClient` / `VkResult` / `EXCEPTION_ACCESS_VIOLATION` 特征（即使包装器返回 `exit_code=0`）：
    - **第 1 次失败 -> 阶段 1（`SAFE_LAYERS`）：** 当任一实验特性（`AFMF`、`OptiScaler`、`BLEEDING_EDGE`、`TRANSFER_QUEUE`、`VK_VIDEO_DECODE`、`REFLEX_LAYER`）在崩溃会话中启用时，将全部六项置 `0` 保存，清除该游戏的 Steam 着色器缓存（`mesa_shader_cache_sf`、`VKD3D_shader_cache`、`DXVK_state_cache`、`radv_builtin_shaders`），并在 `$XDG_STATE_HOME/steam-auto-profiler/recovery-<APPID>.state` 中记录 `RECOVERY_STAGE=1` / `RECOVERY_MODE=SAFE_LAYERS`。若六项本就全为 `0`，则直接跳至阶段 2。
-   - **第 2 次失败 -> 阶段 2（`CONSERVATIVE_XWAYLAND`）：** 升级为 `CONSERVATIVE=1`、`USE_SAFEDX12=1`、`USE_XWAYLAND=1`、`PROTON_ENABLE_WAYLAND=0`、`PROTON_USE_WOW64=0`、`PROTON_FSR4_UPGRADE=0`、`RADV_PERFTEST=sam`（`RECOVERY_STAGE=2`）。
+   - **第 2 次失败 -> 阶段 2（`CONSERVATIVE_XWAYLAND`）：** 升级为 `CONSERVATIVE=1`、`USE_SAFEDX12=1`、`USE_XWAYLAND=1`、`PROTON_ENABLE_WAYLAND=0`、`PROTON_USE_WOW64=0`、`PROTON_FSR4_UPGRADE=0`、（`RECOVERY_STAGE=2`）。
    - **第 3 次及以上失败 -> 阶段 3（`SAFE_BASELINE`）：** 写入 `USE_SAFE_BASELINE=1`，将可选 Proton/DXVK/VKD3D 覆盖剥离至最小干净默认值（`RECOVERY_STAGE=3`）。
    - 正常游玩（`>= 120s`、`exit_code=0`、无崩溃信号）后自动重置连续崩溃计数，但**保留**让游戏恢复正常的 `.env` 覆盖项。恢复状态文件会在 Proton 或 Mesa 升级后或超过 30 天时自动过期并归档至 `recovery-archive/`。使用 `steam-auto-run --reset <APPID>`（或 `steam-auto-ui` 中的 **Reset Profile**）可同时清空两者。每次崩溃时，Steam Controller 2026 桌面布局恢复（`413080` -> `0`）都会在 `EXIT` trap 中无条件执行。
 10. **调度器与网络生命周期：** 依次通过 `game-performance` -> `powerprofilesctl launch -p performance --` -> `gamemoderun`（仅当 `ananicy-cpp.service` 未运行时）-> 直接执行，并支持可选的 `PRIME=1`（`prime-run`）。当 `USE_NET_OPT=1` 时，`steam-net-boost` 使用带 `flock` 的引用计数执行 `on`/`off`，同时保留静态 root CAKE 与 HTB + leaf CAKE 队列层次结构。
@@ -138,7 +138,7 @@ vr-run %command%
 ```
 
 - 清理继承自平面屏幕的环境变量覆盖（`DXVK_FRAME_RATE`、`VKD3D_FRAME_RATE`、`DXVK_FRAME_PACE`、`PROTON_ENABLE_WAYLAND`、`PROTON_USE_WAYLAND`、`ENABLE_LAYER_MESA_ANTI_LAG`、`ENABLE_VKBASALT`、`PROTON_MLFG_UPGRADE`、`MLFG_UPGRADE`、`AFMF_ENABLE`、`AFMF_GAMESCOPE`、`AFMF_PACING`、`AFMF_PRESENT_MODE`）并显式导出 `DISABLE_AFMF=1`。
-- 通过 `MESA_VK_DEVICE_SELECT` 自动选择显存最大的独立 GPU，并在 AMD GPU 上设置 `AMD_VULKAN_ICD=RADV` / `RADV_PERFTEST=sam`。
+- 通过 `MESA_VK_DEVICE_SELECT` 自动选择显存最大的独立 GPU，并在 AMD GPU 上设置 `AMD_VULKAN_ICD=RADV`。
 - 动态探测 WiVRn 与 xrizer 的 OpenXR/OpenVR 路径（`~/.local/share/wivrn-slr/openxr_wivrn.json`、`/usr/share/openxr/1/openxr_wivrn.json`、`/opt/xrizer`、`~/.local/share/xrizer`、`~/.config/openvr`、`$XDG_RUNTIME_DIR/wivrn`），在不覆盖用户显式配置的前提下设置 `XR_RUNTIME_JSON`、`VR_OVERRIDE`、`PRESSURE_VESSEL_FILESYSTEMS_RO`、`PRESSURE_VESSEL_FILESYSTEMS_RW` 与 `LD_LIBRARY_PATH`。
 - 当安装了 `vr-mode` 时，在 `${XDG_RUNTIME_DIR:-/tmp}/vr-run.sessions` 中通过引用计数（配 `flock`）管理 `vr-mode on` / `vr-mode off`（设置 `VR_AUTO_MODE=0` 可禁用）。
 - 沿用相同的 `ananicy-cpp` 感知调度器链（`game-performance` -> `powerprofilesctl` -> `gamemoderun` -> 直接 `exec`）。

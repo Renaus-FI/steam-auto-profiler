@@ -253,6 +253,10 @@
       "engine": "godot",
       "godot_windows_guard": true
     },
+    "553850": {
+      "name": "HELLDIVERS 2",
+      "anticheat": "Easy Anti-Cheat (EOS, post-7.2.0)"
+    },
     "5592220": {
       "name": "Defilade Demo",
       "engine": "godot",

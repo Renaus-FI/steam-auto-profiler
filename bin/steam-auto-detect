@@ -871,15 +871,11 @@ detect_vulkan_api_minor() {
             return 0
         fi
     fi
-    if [[ "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ]]; then
-        echo 3
-        return 0
-    fi
     if command -v vulkaninfo >/dev/null 2>&1; then
         local ver
-        ver="$(grep -m1 -oE 'apiVersion[[:space:]]*=[[:space:]]*1\.[0-9]+' < <(run_host_cmd vulkaninfo --summary </dev/null 2>/dev/null || true) | grep -oE '1\.[0-9]+' || true)"
-        if [[ "$ver" =~ ^1\.([0-9]+) ]]; then
-            echo "${BASH_REMATCH[1]}"
+        ver="$(grep -oE 'apiVersion[[:space:]]*=[[:space:]]*1\.[0-9]+' < <(run_host_cmd vulkaninfo --summary </dev/null 2>/dev/null || true) | sed -E 's/.*1\.([0-9]+)/\1/' | sort -rn | head -n1 || true)"
+        if [[ "$ver" =~ ^[0-9]+$ ]]; then
+            echo "$ver"
             return 0
         fi
     fi
@@ -1416,8 +1412,6 @@ PY
         EXE_MATCH=""
         HAS_ELECTRON_OR_CEF=0
         HAS_3D_ENGINE=0
-        HAS_CRYENGINE=0
-        HAS_GENERIC_PAK=0
         GODOT_PCK_CANDIDATES=()
         if [[ -d "$GAME_DIR/Engine/Binaries/Win64" ]]; then
             AUTO_ENGINE_UE=1
@@ -1432,16 +1426,9 @@ PY
                     ;;
             esac
             case "$lower" in
-                *-win64-shipping.exe|*.ucas|*.utoc|*-windowsnoeditor.pak|*-windows.pak|pakchunk*.pak)
+                *-win64-shipping.exe|*.ucas|*.utoc|*-windowsnoeditor.pak|*-windows.pak|*-windowsclient.pak|pakchunk*.pak)
                     AUTO_ENGINE_UE=1
                     HAS_3D_ENGINE=1
-                    ;;
-                *.pak)
-                    HAS_GENERIC_PAK=1
-                    HAS_3D_ENGINE=1
-                    ;;
-                crysystem.dll)
-                    HAS_CRYENGINE=1
                     ;;
                 *godot*.dll|*godot*.so|godot*.exe)
                     AUTO_ENGINE_GODOT=1
@@ -1469,7 +1456,7 @@ PY
                 electron|electron.exe|app.asar|libcef.dll|libcef.so|chrome_elf.dll|nw.exe|nw.dll|libnw.so)
                     HAS_ELECTRON_OR_CEF=1
                     ;;
-                d3d11*.dll|d3d12*.dll|dxgi*.dll|d3dcompiler_*.dll|dxcompiler.dll|vulkan-1.dll|libvulkan.so*|unityplayer.dll|unityplayer.so|gameassembly.dll|physx*.dll|crysystem.dll|nvngx_*.dll|amd_fidelityfx*.dll|ffx_*.dll|libxess*.dll|sl.interposer.dll|sl.reflex.dll|*.ucas|*.utoc|*-windowsnoeditor.pak|*-windows.pak|bink2*.dll|fmod*.dll|engine.dll|tier0.dll)
+                d3d11*.dll|d3d12*.dll|dxgi*.dll|d3dcompiler_*.dll|dxcompiler.dll|vulkan-1.dll|libvulkan.so*|unityplayer.dll|unityplayer.so|gameassembly.dll|physx*.dll|crysystem.dll|nvngx_*.dll|amd_fidelityfx*.dll|ffx_*.dll|libxess*.dll|sl.interposer.dll|sl.reflex.dll|*.ucas|*.utoc|*-windowsnoeditor.pak|*-windows.pak|*-windowsclient.pak|bink2*.dll|fmod*.dll|engine.dll|tier0.dll)
                     HAS_3D_ENGINE=1
                     ;;
             esac
@@ -1568,9 +1555,6 @@ PY
                     -o -iname '*uplay*' -o -iname '*battle.net*' -o -iname '*rockstar-games-launcher*' \
                 \) -print </dev/null 2>/dev/null
         )
-        if [[ "$AUTO_ENGINE_UE" -eq 0 && "${HAS_GENERIC_PAK:-0}" -eq 1 && "${HAS_CRYENGINE:-0}" -eq 0 && "$APPID" != "594650" ]]; then
-            AUTO_ENGINE_UE=1
-        fi
         if [[ "$AUTO_ENGINE_GODOT" -eq 0 ]]; then
             for _pck in "${GODOT_PCK_CANDIDATES[@]}"; do
                 [[ -r "$_pck" ]] || continue
@@ -2597,6 +2581,7 @@ if [[ "${FSR4:-${USE_FSR4:-1}}" -ne 0 && "${PROTON_FSR4_UPGRADE:-1}" != "0" ]] &
     [[ "$AUTO_BLEEDING_EDGE" -eq 1 ]] ||
     [[ "$AUTO_OPTISCALER" -eq 1 ]] ||
     [[ "$AUTO_CLASS" == "native-fsr4" || "$AUTO_CLASS" == "native-fsr" || "$AUTO_CLASS" == "legacy-upscaler" ||
+       ( "$AUTO_HAS_FSR" -eq 1 && "$USE_CONSERVATIVE" -eq 0 ) ||
        ( "$AUTO_ENGINE_UE" -eq 1 && "$USE_CONSERVATIVE" -eq 0 ) ||
        "${FSR4:-0}" -eq 1 || ( -n "${PROTON_FSR4_UPGRADE:-}" && "${PROTON_FSR4_UPGRADE:-0}" != "0" ) ]];
 }; then

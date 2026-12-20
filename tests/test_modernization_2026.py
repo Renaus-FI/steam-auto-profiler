@@ -612,7 +612,7 @@ class TestModernization2026Rules(unittest.TestCase):
             self.assertEqual(d_caller["env"].get("ALSOFT_CONF"), "/tmp/custom-user-alsoft.conf")
             self.assertEqual(d_caller["spatial_audio"]["openal_mode"], "caller-conf")
 
-            # Existing ~/.alsoftrc is never clobbered in auto mode
+            # Existing ~/.alsoftrc is never clobbered: preserved on headphone sink, overridden via cached ALSOFT_CONF on speakers / binaural
             user_rc = t / ".alsoftrc"
             user_rc.write_text("[general]\nhrtf = true\n", encoding="utf-8")
             r_rc = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_hp, capture_output=True, text=True, check=True)
@@ -621,9 +621,32 @@ class TestModernization2026Rules(unittest.TestCase):
             self.assertNotIn("ALSOFT_CONF", d_rc["env"])
             self.assertIn("hrtf = true", user_rc.read_text(encoding="utf-8"))
 
+            r_rc_spk = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_spk, capture_output=True, text=True, check=True)
+            d_rc_spk = json.loads(r_rc_spk.stdout)
+            self.assertEqual(d_rc_spk["spatial_audio"]["openal_mode"], "speakers-basic")
+            self.assertTrue(d_rc_spk["env"].get("ALSOFT_CONF", "").endswith("alsoft-speakers.conf"))
+            self.assertIn("hrtf = true", user_rc.read_text(encoding="utf-8"))
+
+            r_rc_bin = subprocess.run([RUN_BIN, "--dry-run", "--json", "594650"], env=env_hp, capture_output=True, text=True, check=True)
+            d_rc_bin = json.loads(r_rc_bin.stdout)
+            self.assertEqual(d_rc_bin["spatial_audio"]["openal_mode"], "speakers-basic")
+            self.assertTrue(d_rc_bin["env"].get("ALSOFT_CONF", "").endswith("alsoft-speakers.conf"))
+
+            # Caller ALSOFT_CONF is still respected on speakers even with ~/.alsoftrc present
+            env_caller_spk = dict(env_spk, ALSOFT_CONF="/tmp/custom-spk-alsoft.conf")
+            r_caller_spk = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_caller_spk, capture_output=True, text=True, check=True)
+            d_caller_spk = json.loads(r_caller_spk.stdout)
+            self.assertEqual(d_caller_spk["env"].get("ALSOFT_CONF"), "/tmp/custom-spk-alsoft.conf")
+            self.assertEqual(d_caller_spk["spatial_audio"]["openal_mode"], "caller-conf")
+
             # --doctor warns on deprecated unconditional hrtf = true
             r_doc_warn = subprocess.run([RUN_BIN, "--doctor"], env=env_hp, capture_output=True, text=True, check=True)
             self.assertIn("deprecated unconditional 'hrtf = true'", r_doc_warn.stdout)
+
+            # --doctor warns on unconditional stereo-encoding = hrtf
+            user_rc.write_text("[general]\nstereo-mode = auto\nstereo-encoding = hrtf\n", encoding="utf-8")
+            r_doc_hrtf = subprocess.run([RUN_BIN, "--doctor"], env=env_hp, capture_output=True, text=True, check=True)
+            self.assertIn("unconditional 'stereo-encoding = hrtf'", r_doc_hrtf.stdout)
 
             # Explicit USE_OPENAL_HRTF=1 overrides via cached ALSOFT_CONF without editing ~/.alsoftrc
             env_force = dict(env_hp, USE_OPENAL_HRTF="1")
@@ -631,13 +654,14 @@ class TestModernization2026Rules(unittest.TestCase):
             d_force = json.loads(r_force.stdout)
             self.assertEqual(d_force["spatial_audio"]["openal_mode"], "headphones-hrtf")
             self.assertTrue(d_force["env"].get("ALSOFT_CONF", "").endswith("alsoft-headphones.conf"))
-            self.assertIn("hrtf = true", user_rc.read_text(encoding="utf-8"))
+            self.assertIn("stereo-encoding = hrtf", user_rc.read_text(encoding="utf-8"))
 
-            # Migrated ~/.alsoftrc reports [OK] in --doctor
-            user_rc.write_text("[general]\nstereo-mode = auto\nstereo-encoding = hrtf\n", encoding="utf-8")
+            # Safe ~/.alsoftrc with stereo-encoding = basic reports [OK] in --doctor
+            user_rc.write_text("[general]\nstereo-mode = auto\nstereo-encoding = basic\n", encoding="utf-8")
             r_doc_ok = subprocess.run([RUN_BIN, "--doctor"], env=env_hp, capture_output=True, text=True, check=True)
             self.assertIn("[OK] OpenAL Soft user config detected", r_doc_ok.stdout)
             self.assertNotIn("deprecated unconditional", r_doc_ok.stdout)
+            self.assertNotIn("unconditional 'stereo-encoding = hrtf'", r_doc_ok.stdout)
 
     def test_winealsa_spatial_gating(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -398,8 +398,8 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_safe.returncode, 0, res_safe.stderr)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_safe.stdout)
-            self.assertNotIn("descriptor_heap", res_safe.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_safe.stdout)
+            self.assertNotRegex(res_safe.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
             self.assertNotIn("vkd3dbindlesstb", res_safe.stdout)
 
     def test_wayland_shortcut_inhibit_default_and_profile_override(self):
@@ -707,7 +707,7 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=0", saved2)
             self.assertIn("PROTON_USE_WOW64=0", saved2)
             self.assertIn("PROTON_FSR4_UPGRADE=0", saved2)
-            self.assertIn("RADV_PERFTEST=sam", saved2)
+            self.assertNotIn("RADV_PERFTEST=", saved2)
             state2 = (state_dir / "recovery-361420.state").read_text(encoding="utf-8")
             self.assertIn("RECOVERY_STAGE=2", state2)
             self.assertIn("RECOVERY_MODE=CONSERVATIVE_XWAYLAND", state2)
@@ -727,8 +727,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=0", res_dry2.stdout)
             self.assertIn("SDL_VIDEODRIVER=x11", res_dry2.stdout)
             self.assertIn("SDL_VIDEO_DRIVER=x11", res_dry2.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry2.stdout)
-            self.assertNotIn("descriptor_heap", res_dry2.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_dry2.stdout)
+            self.assertNotRegex(res_dry2.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res_dry2.stdout)
             self.assertIn("PROTON_USE_WOW64=0", res_dry2.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=0", res_dry2.stdout)
@@ -967,7 +967,7 @@ class RunTests(unittest.TestCase):
                 "SAP_DRM_DIR": str(rdna4_drm),
             })
 
-            # Mesa 27 / RDNA 4 defaults transfer_queue=0 for vkd3d_queue stability and keeps RADV_PERFTEST=sam clean
+            # Mesa 27 / RDNA 4 defaults transfer_queue=0 for vkd3d_queue stability and omits dead RADV_PERFTEST=sam
             res_default = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env=base_env,
@@ -976,7 +976,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_default.returncode, 0, res_default.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_default.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_default.stdout)
             self.assertNotIn("transfer_queue", res_default.stdout)
             self.assertNotIn("radv_enable_transfer_queue", res_default.stdout)
 
@@ -989,7 +989,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_optin.returncode, 0, res_optin.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_optin.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_optin.stdout)
             self.assertIn("RADV_EXPERIMENTAL=transfer_queue,", res_optin.stdout)
             self.assertIn("radv_enable_transfer_queue=true\n", res_optin.stdout)
 
@@ -1002,7 +1002,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_optout.returncode, 0, res_optout.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_optout.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_optout.stdout)
             self.assertNotIn("transfer_queue", res_optout.stdout)
 
             # Profile USE_TRANSFER_QUEUE=0 overrides smart default on RDNA 4
@@ -1017,7 +1017,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_prof.returncode, 0, res_prof.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_prof.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_prof.stdout)
             self.assertNotIn("transfer_queue", res_prof.stdout)
 
             # Older non-RDNA3/4 AMD GPU does not append transfer_queue or RDNA 4 lowlatencydec
@@ -1029,7 +1029,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_old.returncode, 0, res_old.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_old.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_old.stdout)
             self.assertNotIn("transfer_queue", res_old.stdout)
 
     def test_native_antilag_disables_legacy_layer_and_respects_mlfg(self):
@@ -1171,7 +1171,7 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("transfer_queue", res_vid.stdout)
             self.assertNotIn("bfloat16", res_vid.stdout)
             self.assertNotIn("msrtss", res_vid.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_vid.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_vid.stdout)
             self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_vid.stdout)
             self.assertIn("VKD3D_LOW_LATENCY_OFFSET=150\n", res_vid.stdout)
             for retired in (
@@ -1195,7 +1195,7 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_mig.returncode, 0, res_mig.stderr)
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_mig.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_mig.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_mig.stdout)
             self.assertNotIn("cswave32", res_mig.stdout)
             self.assertNotIn("transfer_queue", res_mig.stdout)
 
@@ -1243,7 +1243,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res.stdout)
             self.assertNotIn("transfer_queue", res.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res.stdout)
@@ -1271,7 +1271,7 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_rdna3.returncode, 0, res_rdna3.stderr)
             self.assertIn("PROTON_FSR4_RDNA3_UPGRADE=1", res_rdna3.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_rdna3.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_rdna3.stdout)
             self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_rdna3.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res_rdna3.stdout)
 
@@ -1320,7 +1320,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_dedupe.returncode, 0, res_dedupe.stderr)
-            self.assertIn("RADV_PERFTEST=sam,gpl\n", res_dedupe.stdout)
+            self.assertIn("RADV_PERFTEST=gpl\n", res_dedupe.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode,transfer_queue,hic,bfloat16,msrtss\n", res_dedupe.stdout)
             self.assertIn("SDL_VIDEO_DRIVER=wayland\n", res_dedupe.stdout)
             self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_dedupe.stdout)
@@ -1347,7 +1347,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_ac.returncode, 0, res_ac.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_ac.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_ac.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_ac.stdout)
             self.assertNotIn("transfer_queue", res_ac.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res_ac.stdout)
@@ -1451,7 +1451,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_opt0.returncode, 0, res_opt0.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_opt0.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_opt0.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=1", res_opt0.stdout)
             self.assertNotIn("LOW_LATENCY_LAYER=1", res_opt0.stdout)
             self.assertNotIn("RADV_EXPERIMENTAL=video_decode", res_opt0.stdout)
@@ -1469,7 +1469,7 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_cons.returncode, 0, res_cons.stderr)
             self.assertIn("Conservative: enabled", res_cons.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_cons.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_cons.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=1", res_cons.stdout)
             self.assertNotIn("LOW_LATENCY_LAYER=1", res_cons.stdout)
             self.assertNotIn("RADV_EXPERIMENTAL=video_decode", res_cons.stdout)
@@ -1484,7 +1484,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_inherit.returncode, 0, res_inherit.stderr)
             self.assertIn("PROTON_USE_SDL=1", res_inherit.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res_inherit.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_inherit.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_inherit.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_inherit.stdout)
             self.assertNotIn("transfer_queue", res_inherit.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_inherit.stdout)
@@ -1495,7 +1495,7 @@ class RunTests(unittest.TestCase):
             )
             res_env0 = subprocess.run([str(RUN), "--dry-run", "4101"], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(res_env0.returncode, 0, res_env0.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_env0.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_env0.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=1", res_env0.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res_env0.stdout)
             self.assertNotIn("LOW_LATENCY_LAYER=1", res_env0.stdout)
@@ -1549,8 +1549,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_NATIVE_AGS=0", res.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res.stdout)
             self.assertIn("PROTON_MLFG_UPGRADE=0", res.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res.stdout)
-            self.assertNotIn("descriptor_heap", res.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res.stdout)
+            self.assertNotRegex(res.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res.stdout)
             self.assertNotIn("vkd3dbindlesstb", res.stdout)
@@ -1783,8 +1783,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_NATIVE_AGS=0", res_hunt.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_hunt.stdout)
             self.assertIn("PROTON_MLFG_UPGRADE=0", res_hunt.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_hunt.stdout)
-            self.assertNotIn("descriptor_heap", res_hunt.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_hunt.stdout)
+            self.assertNotRegex(res_hunt.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
             self.assertNotIn("PROTON_USE_WOW64=", res_hunt.stdout)
 
             # Doctor checks udev rule presence, USB power/control, ModemManager ignore, and Vulkan RADV
@@ -1832,6 +1832,70 @@ class RunTests(unittest.TestCase):
             self.assertIn("[OK] Steam Controller 2026 udev rules installed", doc_ok.stdout)
             self.assertIn("[OK] ModemManager safely ignored for Steam Controller 2026", doc_ok.stdout)
             self.assertIn("[OK] Vulkan RADV readiness: VK_AMD_anti_lag VK_EXT_descriptor_heap VK_KHR_maintenance12", doc_ok.stdout)
+
+            # Doctor HDR headroom check (0-nit collapsed override vs healthy) and bpftune gaming_tuner check
+            hdr_warn_bin = home / "mock-hdr-warn"
+            hdr_warn_bin.mkdir()
+            (hdr_warn_bin / "kscreen-doctor").write_text(
+                "#!/bin/sh\n"
+                "cat <<'EOF'\n"
+                "Output: 1 DP-1 fake-uuid\n"
+                "\tHDR: enabled\n"
+                "\t\tSDR brightness: 430 nits\n"
+                "\t\tPeak brightness: 465 nits, overridden with: 430 nits\n"
+                "EOF\n",
+                encoding="utf-8",
+            )
+            (hdr_warn_bin / "kscreen-doctor").chmod(0o755)
+            bpf_dirty = home / "bpftune-dirty.log"
+            bpf_dirty.write_text(
+                "bpftune[1]: Applied INTENSE profile: net.core.rmem_default=262144, net.core.netdev_max_backlog=5000\n",
+                encoding="utf-8",
+            )
+            doc_hdr_warn = subprocess.run(
+                [str(RUN), "--doctor"],
+                env={
+                    **base_env,
+                    "SAP_BPFTUNE_JOURNAL_FILE": str(bpf_dirty),
+                    "PATH": f"{hdr_warn_bin}:{base_env.get('PATH', '/usr/bin:/bin')}",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(doc_hdr_warn.returncode, 0, doc_hdr_warn.stderr)
+            self.assertIn("[WARN] KDE HDR headroom collapsed on DP-1", doc_hdr_warn.stdout)
+            self.assertIn("[WARN] bpftune gaming_tuner is dynamically mutating network sysctls", doc_hdr_warn.stdout)
+
+            hdr_ok_bin = home / "mock-hdr-ok"
+            hdr_ok_bin.mkdir()
+            (hdr_ok_bin / "kscreen-doctor").write_text(
+                "#!/bin/sh\n"
+                "cat <<'EOF'\n"
+                "Output: 1 DP-1 fake-uuid\n"
+                "\tHDR: enabled\n"
+                "\t\tSDR brightness: 220 nits\n"
+                "\t\tPeak brightness: 465 nits\n"
+                "EOF\n",
+                encoding="utf-8",
+            )
+            (hdr_ok_bin / "kscreen-doctor").chmod(0o755)
+            bpf_clean = home / "bpftune-clean.log"
+            bpf_clean.write_text("bpftune[1]: bpftune started\n", encoding="utf-8")
+            doc_hdr_ok = subprocess.run(
+                [str(RUN), "--doctor"],
+                env={
+                    **base_env,
+                    "SAP_BPFTUNE_JOURNAL_FILE": str(bpf_clean),
+                    "PATH": f"{hdr_ok_bin}:{base_env.get('PATH', '/usr/bin:/bin')}",
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(doc_hdr_ok.returncode, 0, doc_hdr_ok.stderr)
+            self.assertIn("[OK] KDE HDR headroom on DP-1: SDR 220 nits / Peak 465 nits", doc_hdr_ok.stdout)
+            self.assertNotIn("bpftune gaming_tuner", doc_hdr_ok.stdout)
 
     def test_steam_controller_wayland_hdr_forceinputappid_watcher_reconnect_and_reapply(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -2379,11 +2443,11 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_fh6.stdout)
             self.assertIn("PROTON_NATIVE_AGS=1", res_fh6.stdout)
             self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res_fh6.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_fh6.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_fh6.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_fh6.stdout)
             self.assertIn("DISABLE_AFMF=1", res_fh6.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_fh6.stdout)
-            self.assertNotIn("descriptor_heap", res_fh6.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_fh6.stdout)
+            self.assertNotRegex(res_fh6.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
             self.assertNotIn("vkd3dbindlesstb", res_fh6.stdout)
             self.assertNotIn("vkd3dlowlatency", res_fh6.stdout)
             self.assertNotIn("transfer_queue", res_fh6.stdout)
@@ -2410,7 +2474,7 @@ class RunTests(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(res_scrub.returncode, 0, res_scrub.stderr)
-            self.assertIn("RADV_PERFTEST=sam\n", res_scrub.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_scrub.stdout)
             self.assertIn("RADV_EXPERIMENTAL=other_exp\n", res_scrub.stdout)
             self.assertNotIn("video_decode", res_scrub.stdout)
             self.assertNotIn("transfer_queue", res_scrub.stdout)
@@ -2566,7 +2630,7 @@ class RunTests(unittest.TestCase):
             res_ue = subprocess.run([str(RUN), "--dry-run", "8201"], env=env, text=True, capture_output=True, check=False)
             self.assertEqual(res_ue.returncode, 0, res_ue.stderr)
             self.assertIn("Unreal Engine: detected", res_ue.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_ue.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_ue.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_ue.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_ue.stdout)
             self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res_ue.stdout)
@@ -2582,7 +2646,7 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=1", res_drg.stdout)
             self.assertIn("DXVK_HDR=1", res_drg.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_drg.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_drg.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_drg.stdout)
             self.assertIn("LOW_LATENCY_LAYER=0", res_drg.stdout)
             self.assertIn("PROTON_USE_OPTISCALER=0", res_drg.stdout)
             self.assertIn("DISABLE_AFMF=1", res_drg.stdout)
@@ -2718,9 +2782,10 @@ class RunTests(unittest.TestCase):
             prof2 = (profile_dir / "8301.env").read_text(encoding="utf-8")
             for expected in (
                 "CONSERVATIVE=1", "PROTON_ENABLE_WAYLAND=0", "PROTON_USE_WOW64=0",
-                "PROTON_FSR4_UPGRADE=0", "RADV_PERFTEST=sam",
+                "PROTON_FSR4_UPGRADE=0",
             ):
                 self.assertIn(expected, prof2)
+            self.assertNotIn("RADV_PERFTEST=", prof2)
             state2 = (state_dir / "recovery-8301.state").read_text(encoding="utf-8")
             self.assertIn("RECOVERY_STAGE=2", state2)
             self.assertIn("RECOVERY_MODE=CONSERVATIVE_XWAYLAND", state2)
@@ -2748,7 +2813,7 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=0", res_dry3.stdout)
             self.assertIn("PROTON_USE_WOW64=0", res_dry3.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=0", res_dry3.stdout)
-            self.assertIn("RADV_PERFTEST=sam\n", res_dry3.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_dry3.stdout)
             self.assertNotIn("PROTON_ADD_CONFIG=", res_dry3.stdout)
             self.assertNotIn("STEAM_COMPAT_CONFIG=", res_dry3.stdout)
             self.assertNotIn("VKD3D_CONFIG=", res_dry3.stdout)
@@ -3181,8 +3246,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=1", res_dry.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_dry.stdout)
             self.assertIn("PROTON_VKD3D_LOWLATENCY=0", res_dry.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
-            self.assertNotIn("descriptor_heap", res_dry.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_dry.stdout)
+            self.assertNotRegex(res_dry.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
 
     def test_rdr1_2668510_and_rdr2_1174180_launch_and_prefix_healing(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -3246,8 +3311,8 @@ class RunTests(unittest.TestCase):
             })
 
             for appid, expected_vkd3d, expected_exe in (
-                ("2668510", "VKD3D_CONFIG=no_upload_hvv,dxr12\n", "RDR.exe"),
-                ("1174180", "VKD3D_CONFIG=dxr12\n", "RDR2.exe"),
+                ("2668510", "VKD3D_CONFIG=no_descriptor_heap,no_upload_hvv,dxr12\n", "RDR.exe"),
+                ("1174180", "VKD3D_CONFIG=no_descriptor_heap,dxr12\n", "RDR2.exe"),
             ):
                 res = subprocess.run(
                     [str(RUN), "--dry-run", appid],
@@ -3273,7 +3338,7 @@ class RunTests(unittest.TestCase):
                 self.assertIn(expected_vkd3d, res.stdout)
                 self.assertIn("fsr4", res.stdout)
                 self.assertNotIn("ENABLE_VK_LAYER_VALVE_steam_overlay_1=", res.stdout)
-                self.assertNotIn("descriptor_heap", res.stdout)
+                self.assertNotRegex(res.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
                 self.assertNotIn("vkd3dbindlesstb", res.stdout)
                 self.assertNotIn("vkd3dlowlatency", res.stdout)
 
@@ -3786,7 +3851,7 @@ class RunTests(unittest.TestCase):
             self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_dry.stdout)
             self.assertIn("SDL_VIDEODRIVER=x11\n", res_dry.stdout)
             self.assertIn("SDL_VIDEO_DRIVER=x11\n", res_dry.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_dry.stdout)
             for forbidden in (
                 "PROTON_DXVK_LOWLATENCY=",
                 "PROTON_VKD3D_LOWLATENCY=",
@@ -4195,8 +4260,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("Anti-cheat: 1\n", res_dry.stdout)
             self.assertIn("PROTON_ENABLE_WAYLAND=0\n", res_dry.stdout)
             self.assertIn("SDL_VIDEODRIVER=x11\n", res_dry.stdout)
-            self.assertIn("VKD3D_CONFIG=dxr12\n", res_dry.stdout)
-            self.assertNotIn("descriptor_heap", res_dry.stdout)
+            self.assertIn("VKD3D_CONFIG=no_descriptor_heap,dxr12\n", res_dry.stdout)
+            self.assertNotRegex(res_dry.stdout, r"VKD3D_CONFIG=([^,\n]*,)*descriptor_heap(,|\n)")
             for dropped in (
                 "PROTON_ADD_CONFIG=",
                 "STEAM_COMPAT_CONFIG=",
@@ -4534,7 +4599,7 @@ class RunTests(unittest.TestCase):
                 self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0\n", res.stdout)
                 self.assertIn("ENABLE_VKBASALT=0\n", res.stdout)
                 self.assertIn("DISABLE_AFMF=1\n", res.stdout)
-                self.assertIn("RADV_PERFTEST=sam\n", res.stdout)
+                self.assertNotIn("RADV_PERFTEST=", res.stdout)
                 self.assertNotIn("DXVK_HDR=", res.stdout)
                 self.assertNotIn("WINE_DISABLE_VULKAN_OPWR=", res.stdout)
                 self.assertNotIn("RADV_EXPERIMENTAL=", res.stdout)

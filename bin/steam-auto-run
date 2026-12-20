@@ -35,7 +35,7 @@ done
 if [[ $# -gt 0 ]]; then
     if [[ "${SteamAppId:-}" == "250820" || "${STEAM_COMPAT_APP_ID:-}" == "250820" ]]; then
         case "${1:-}" in
-            -h|--help|--inspect|-i|--doctor|--check-system|--reset|--list-profiles|--last-log|--configure|--dry-run|--ui|--reapply-input)
+            -h|--help|--inspect|-i|--doctor|--check-system|--reset|--list-profiles|--last-log|--configure|--dry-run|--ui|--reapply-input|--export-diag)
                 ;;
             *)
                 unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
@@ -54,6 +54,96 @@ if [[ $# -gt 0 ]]; then
 fi
 
 PROFILE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/profiles"
+
+# Default inline rules (overridden cleanly when share/rules.json is present)
+SAP_RULE_RDNA3_RE='PCI_ID=1002:(744C|745E|747E|7480|740F)'
+SAP_RULE_RDNA3_LSPCI_RE='1002:(744c|745e|747e|7480|740f)'
+SAP_RULE_RDNA4_RE='PCI_ID=1002:(7550|7590)'
+SAP_RULE_RDNA4_LSPCI_RE='1002:(7550|7590)'
+SAP_RULE_SC26_PIDS_RE='^(1304|1302|1303|1305|1005|1007)$'
+SAP_RULE_FINALS_RE='11\.0-2026120[34]'
+SAP_RULE_MANAGED_PROTON_VARS='PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND PROTON_USE_PIPEWIRE PROTON_SPATIAL_SOUND PROTON_FSR4_UPGRADE PROTON_FSR4_INDICATOR PROTON_FFX4_UPGRADE PROTON_XESS_UPGRADE PROTON_MLFG_UPGRADE PROTON_USE_OPTISCALER PROTON_NATIVE_AGS PROTON_USE_WOW64 PROTON_LOCAL_SHADER_CACHE PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_DXVK_SAREK PROTON_PREFER_SDL PROTON_USE_SDL PROTON_NO_STEAMINPUT PROTON_NO_WM_DECORATION'
+SAP_RULE_RETIRED_PROTON_VARS='PROTON_ENABLE_HDR PROTON_VKREFLEX PROTON_MEDIA_USE_GST PROTON_MEDIA_FORCE_GST PROTON_ENABLE_MEDIACONV PROTON_FSR3_UPGRADE PROTON_VKD3D_HEAP WINEPULSE_FAST_POLLING'
+SAP_RULES_PATH=""
+
+load_rules_registry() {
+    local cand=""
+    for cand in \
+        "${SAP_RULES_FILE:-}" \
+        "$SCRIPT_DIR/../share/rules.json" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/rules.json" \
+        "/usr/local/share/steam-auto-profiler/rules.json"; do
+        if [[ -n "$cand" && -f "$cand" && -r "$cand" ]]; then
+            SAP_RULES_PATH="$cand"
+            break
+        fi
+    done
+    [[ -n "$SAP_RULES_PATH" ]] || return 0
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+    local rules_cache="$cache_dir/rules-run-v1.sh"
+    local stamp=""
+    stamp="$(stat -c '%Y:%s' "$SAP_RULES_PATH" 2>/dev/null || true)"
+    [[ -n "$stamp" ]] || return 0
+    if [[ -f "$rules_cache" && -r "$rules_cache" ]]; then
+        local cached_stamp="" cached_path=""
+        {
+            IFS= read -r cached_path || true
+            IFS= read -r cached_stamp || true
+        } < "$rules_cache"
+        if [[ "$cached_path" == "#PATH=$SAP_RULES_PATH" && "$cached_stamp" == "#STAMP=$stamp" ]]; then
+            # shellcheck source=/dev/null
+            source "$rules_cache"
+            return 0
+        fi
+    fi
+    command -v python3 >/dev/null 2>&1 || return 0
+    local generated=""
+    generated="$(run_host_cmd python3 - "$SAP_RULES_PATH" "$stamp" <<'PY' 2>/dev/null || true
+import json, shlex, sys
+path, stamp = sys.argv[1], sys.argv[2]
+data = json.load(open(path, encoding="utf-8"))
+if not isinstance(data, dict) or data.get("schema_version") != 1:
+    sys.exit(1)
+gpu = data.get("gpu_pci", {})
+r3 = [str(x) for x in gpu.get("rdna3_ids", []) if str(x)]
+r4 = [str(x) for x in gpu.get("rdna4_ids", []) if str(x)]
+sc = [str(x) for x in gpu.get("steam_controller_2026", {}).get("pids", []) if str(x)]
+par = data.get("per_appid_rules", {})
+finals_re = str(par.get("2073850", {}).get("affected_version_regex", r"11\.0-2026120[34]"))
+managed = [str(x) for x in data.get("managed_proton_vars", []) if str(x) not in ("PROTON_ADD_CONFIG", "PROTON_DISCORD_BRIDGE", "PROTON_NO_NTSYNC", "PROTON_USE_NTSYNC", "PROTON_FSR4_RDNA3_UPGRADE")]
+retired = [str(x) for x in data.get("retired_proton_vars", []) if str(x)]
+print(f"#PATH={path}")
+print(f"#STAMP={stamp}")
+if r3:
+    print(f"SAP_RULE_RDNA3_RE={shlex.quote('PCI_ID=1002:(' + '|'.join(r3) + ')')}")
+    print(f"SAP_RULE_RDNA3_LSPCI_RE={shlex.quote('1002:(' + '|'.join(x.lower() for x in r3) + ')')}")
+if r4:
+    print(f"SAP_RULE_RDNA4_RE={shlex.quote('PCI_ID=1002:(' + '|'.join(r4) + ')')}")
+    print(f"SAP_RULE_RDNA4_LSPCI_RE={shlex.quote('1002:(' + '|'.join(x.lower() for x in r4) + ')')}")
+if sc:
+    print(f"SAP_RULE_SC26_PIDS_RE={shlex.quote('^(' + '|'.join(sc) + ')$')}")
+print(f"SAP_RULE_FINALS_RE={shlex.quote(finals_re)}")
+if managed:
+    print(f"SAP_RULE_MANAGED_PROTON_VARS={shlex.quote(' '.join(managed))}")
+if retired:
+    print(f"SAP_RULE_RETIRED_PROTON_VARS={shlex.quote(' '.join(retired))}")
+PY
+)"
+    if [[ -n "$generated" ]]; then
+        if mkdir -p "$cache_dir" 2>/dev/null; then
+            local tmp_rc=""
+            tmp_rc="$(mktemp "$cache_dir/.rules-run-v1.XXXXXX" 2>/dev/null || true)"
+            if [[ -n "$tmp_rc" ]]; then
+                printf '%s\n' "$generated" > "$tmp_rc" 2>/dev/null || true
+                chmod 600 "$tmp_rc" 2>/dev/null || true
+                mv -f "$tmp_rc" "$rules_cache" 2>/dev/null || rm -f "$tmp_rc" 2>/dev/null || true
+            fi
+        fi
+        # shellcheck source=/dev/null
+        [[ -f "$rules_cache" && -r "$rules_cache" ]] && source "$rules_cache"
+    fi
+}
+load_rules_registry
 
 PROFILE_AUTO_HDR_SWITCH_SET=0
 PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0
@@ -82,7 +172,10 @@ load_profile_safe() {
             value="${value:1:${#value}-2}"
         fi
         # shellcheck disable=SC2016
-        [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
+        [[ "$value" != *'$('* && "$value" != *'`'* ]] || continue
+        if [[ "$key" != "DXVK_CONFIG" && "$key" != "PROTON_OPTISCALER_CONFIG" ]]; then
+            [[ "$value" != *';'* ]] || continue
+        fi
         if [[ "$key" == "AUTO_HDR_SWITCH" ]]; then
             PROFILE_AUTO_HDR_SWITCH_SET=1
         elif [[ "$key" == "WAYLANDDRV_SHORTCUT_INHIBIT" ]]; then
@@ -101,6 +194,9 @@ load_profile_safe() {
             apply_bool_override USE_CONSERVATIVE "$value"
         fi
         printf -v "$key" '%s' "$value"
+        if [[ "$key" == "DXVK_CONFIG" || "$key" == "PROTON_OPTISCALER_CONFIG" ]]; then
+            export "${key?}"
+        fi
     done < "$file"
 }
 
@@ -131,7 +227,10 @@ _parse_env_file_into_ambient() {
             value="${value:1:${#value}-2}"
         fi
         # shellcheck disable=SC2016
-        [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
+        [[ "$value" != *'$('* && "$value" != *'`'* ]] || continue
+        if [[ "$key" != "DXVK_CONFIG" && "$key" != "PROTON_OPTISCALER_CONFIG" ]]; then
+            [[ "$value" != *';'* ]] || continue
+        fi
         AMBIENT_ENVD["$key"]="$value"
         if [[ "$export_missing" -eq 1 ]]; then
             if [[ "$key" == "WAYLANDDRV_SHORTCUT_INHIBIT" ]]; then
@@ -215,12 +314,15 @@ Options:
   --help, -h        Show this help message
   --inspect         Run the heuristic scanner
   --configure APPID Force-open the optional configuration GUI
-  --dry-run [APPID] Resolve and print the launch environment without launching
+  --dry-run [--json] [APPID]
+                    Resolve and print the launch environment without launching
+  --export-diag [APPID] [--output PATH] [--vr]
+                    Export a sanitized diagnostic report for bug reports
   --reset APPID     Remove a saved profile
   --list-profiles   List saved profiles
   --last-log [APPID] Show the bounded last-launch log
-  --doctor, --check-system
-                    Run a read-only CachyOS system readiness audit
+  --doctor [--clean-stale], --check-system
+                    Run a read-only CachyOS system readiness audit (optional safe user-space cleanup)
   --reapply-input <APPID|0>
                     Re-apply Steam Input layout via steam://forceinputappid/<APPID> (0 resets to desktop)
   --ui              Launch the unified Qt6 GUI / curses TUI control center
@@ -376,15 +478,13 @@ detect_steam_controller_2026_path() {
     [[ -d "$USB_SYSFS_DIR" ]] || return 0
     for dev_dir in "$USB_SYSFS_DIR"/*; do
         [[ -r "$dev_dir/idVendor" && -r "$dev_dir/idProduct" ]] || continue
-        vid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idVendor" 2>/dev/null | tr -d '[:space:]')"
-        pid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idProduct" 2>/dev/null | tr -d '[:space:]')"
-        if [[ "$vid" == "28de" ]]; then
-            case "$pid" in
-                1304|1302|1303|1305|1005|1007)
-                    printf '%s\n' "$dev_dir"
-                    return 0
-                    ;;
-            esac
+        IFS= read -r vid < "$dev_dir/idVendor" 2>/dev/null || continue
+        IFS= read -r pid < "$dev_dir/idProduct" 2>/dev/null || continue
+        vid="${vid//[[:space:]]/}"; vid="${vid,,}"
+        pid="${pid//[[:space:]]/}"; pid="${pid,,}"
+        if [[ "$vid" == "28de" && "$pid" =~ $SAP_RULE_SC26_PIDS_RE ]]; then
+            printf '%s\n' "$dev_dir"
+            return 0
         fi
     done
     return 0
@@ -394,10 +494,14 @@ detect_steam_controller_2026() {
     local dev_dir vid pid
     dev_dir="$(detect_steam_controller_2026_path)"
     if [[ -n "$dev_dir" ]]; then
-        vid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idVendor" 2>/dev/null | tr -d '[:space:]')"
-        pid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idProduct" 2>/dev/null | tr -d '[:space:]')"
-        printf '%s:%s\n' "$vid" "$pid"
-        return 0
+        IFS= read -r vid < "$dev_dir/idVendor" 2>/dev/null || vid=""
+        IFS= read -r pid < "$dev_dir/idProduct" 2>/dev/null || pid=""
+        vid="${vid//[[:space:]]/}"; vid="${vid,,}"
+        pid="${pid//[[:space:]]/}"; pid="${pid,,}"
+        if [[ -n "$vid" && -n "$pid" ]]; then
+            printf '%s:%s\n' "$vid" "$pid"
+            return 0
+        fi
     fi
     if [[ -n "$HIDRAW_SYSFS_DIR" && -d "$HIDRAW_SYSFS_DIR" ]]; then
         local hdir hid_line hid_vid hid_pid
@@ -409,13 +513,9 @@ detect_steam_controller_2026() {
             IFS=':' read -r _ hid_vid hid_pid <<<"$hid_line"
             hid_vid="${hid_vid,,}"; hid_vid="${hid_vid#0000}"
             hid_pid="${hid_pid,,}"; hid_pid="${hid_pid#0000}"
-            if [[ "$hid_vid" == "28de" ]]; then
-                case "$hid_pid" in
-                    1304|1302|1303|1305|1005|1007)
-                        printf '%s:%s\n' "$hid_vid" "$hid_pid"
-                        return 0
-                        ;;
-                esac
+            if [[ "$hid_vid" == "28de" && "$hid_pid" =~ $SAP_RULE_SC26_PIDS_RE ]]; then
+                printf '%s:%s\n' "$hid_vid" "$hid_pid"
+                return 0
             fi
         done
     fi
@@ -1325,9 +1425,217 @@ PY
         echo "[OK] Non-VR OpenXR/OpenVR runtime isolation enabled (vr-run manages VR sessions)"
     fi
 
+    # Read-only Proton contract drift check (scans active proton-cachyos* script)
+    if command -v python3 >/dev/null 2>&1; then
+        local _drift_out=""
+        _drift_out="$(run_host_cmd python3 - "$SAP_RULE_MANAGED_PROTON_VARS" "$SAP_RULE_RETIRED_PROTON_VARS" <<'PYDRIFT' 2>/dev/null || true
+import os, re, sys
+from pathlib import Path
+
+managed = set(sys.argv[1].split())
+retired = set(sys.argv[2].split())
+env_dirs = os.environ.get("SAP_COMPAT_TOOLS_DIRS", "").strip()
+if env_dirs:
+    roots = [Path(p) for p in env_dirs.split(":") if p]
+else:
+    roots = [
+        Path.home() / ".local/share/Steam/compatibilitytools.d",
+        Path.home() / ".steam/steam/compatibilitytools.d",
+        Path("/usr/share/steam/compatibilitytools.d"),
+    ]
+target = None
+for root in roots:
+    if not root.is_dir():
+        continue
+    for name in ("proton-cachyos-auto-slr", "proton-cachyos-slr", "proton-cachyos"):
+        cand = root / name / "proton"
+        if cand.is_file():
+            try:
+                if cand.stat().st_size >= 200:
+                    target = cand
+                    break
+            except OSError:
+                continue
+    if target is not None:
+        break
+if target is None:
+    sys.exit(0)
+text = target.read_text(encoding="utf-8", errors="ignore")
+found = set(re.findall(r"\bPROTON_[A-Z0-9_]+\b", text))
+missing = sorted(managed - found)
+ret_present = sorted(retired & found)
+if missing or ret_present:
+    print(f"[INFO] Proton contract drift ({target.parent.name}): missing={','.join(missing) or 'none'} | retired_present={','.join(ret_present) or 'none'}")
+else:
+    print(f"[OK] Proton contract verified ({target.parent.name}): {len(managed)} managed PROTON_* vars present")
+PYDRIFT
+)"
+        [[ -n "$_drift_out" ]] && printf '%s\n' "$_drift_out"
+    fi
+
     if [[ -f "$HOME/.local/bin/steam-auto-run" && -f "/usr/local/bin/steam-auto-run" ]] &&
        ! cmp -s "$HOME/.local/bin/steam-auto-run" "/usr/local/bin/steam-auto-run"; then
         echo "[INFO] /usr/local/bin/steam-auto-run differs from ~/.local/bin/steam-auto-run (~/.local/bin has PATH priority; run './install.sh --with-net-boost' to sync)"
+    fi
+}
+
+clean_stale_user_state() {
+    local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler"
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+    local removed=0 f
+    for f in "$state_dir"/*.tmp.* "$cache_dir"/*.tmp.* "$cache_dir"/cache-v1/*.tmp.*; do
+        [[ -e "$f" ]] || continue
+        rm -f "$f" 2>/dev/null && removed=$((removed + 1)) || true
+    done
+    if [[ -d "$cache_dir/cache-v1" ]]; then
+        local cfile
+        for cfile in "$cache_dir/cache-v1"/*.env; do
+            [[ -f "$cfile" ]] || continue
+            rm -f "$cfile" 2>/dev/null && removed=$((removed + 1)) || true
+        done
+    fi
+    if [[ -d "$state_dir/recovery-archive" ]]; then
+        while IFS= read -r -d '' f; do
+            rm -f "$f" 2>/dev/null && removed=$((removed + 1)) || true
+        done < <(find "$state_dir/recovery-archive" -maxdepth 1 -type f -mtime +90 -print0 2>/dev/null || true)
+    fi
+    echo "[OK] Safe user-space cleanup complete (${removed} stale temp/cache/archive file(s) pruned)"
+    # Read-only report of orphaned compatdata directories (never deletes saves)
+    local lib cdir aid
+    while IFS= read -r lib; do
+        [[ -d "$lib/steamapps/compatdata" ]] || continue
+        for cdir in "$lib/steamapps/compatdata"/*; do
+            [[ -d "$cdir" ]] || continue
+            aid="${cdir##*/}"
+            [[ "$aid" =~ ^[0-9]+$ ]] || continue
+            if [[ ! -f "$lib/steamapps/appmanifest_${aid}.acf" && "$aid" != "0" ]]; then
+                echo "[INFO] Orphaned compatdata directory (preserved): $cdir"
+            fi
+        done
+    done < <(
+        for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam"; do
+            [[ -d "$r/steamapps" ]] && printf '%s\n' "$r"
+        done
+    )
+}
+
+export_diag_bundle() {
+    local appid="" out_path="" include_vr=0
+    while (($#)); do
+        case "$1" in
+            --output|-o)
+                [[ -n "${2:-}" ]] || { echo "Error: --output requires a path" >&2; exit 2; }
+                out_path="$2"
+                shift 2
+                ;;
+            --vr)
+                include_vr=1
+                shift
+                ;;
+            -*)
+                echo "Unknown --export-diag option: $1" >&2
+                exit 2
+                ;;
+            *)
+                appid="$1"
+                shift
+                ;;
+        esac
+    done
+    local self_bin="${BASH_SOURCE[0]}"
+    local raw_report=""
+    local sap_ver="unknown" distro="unknown" gpu_line="unknown"
+    if [[ -r /etc/os-release ]]; then
+        distro="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -n1 || true)"
+    fi
+    if command -v git >/dev/null 2>&1 && [[ -d "$SCRIPT_DIR/../.git" ]]; then
+        sap_ver="$(git -C "$SCRIPT_DIR/.." describe --tags --always --dirty 2>/dev/null || echo unknown)"
+    fi
+    if command -v lspci >/dev/null 2>&1; then
+        gpu_line="$(run_host_cmd lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n2 | tr '\n' ' ' || true)"
+    fi
+    local doctor_out="" dry_out="" log_out="" vr_out=""
+    doctor_out="$(SAP_NO_CACHE=1 "$self_bin" --doctor 2>&1 || true)"
+    if [[ -n "$appid" ]]; then
+        dry_out="$(SAP_NO_CACHE=1 "$self_bin" --dry-run "$appid" 2>&1 || true)"
+        local log_file="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/last-${appid}.log"
+        if [[ -f "$log_file" ]]; then
+            log_out="$(cat "$log_file" 2>/dev/null || true)"
+        fi
+    fi
+    if [[ "$include_vr" -eq 1 && -x "$SCRIPT_DIR/vr-run" ]]; then
+        vr_out="$("$SCRIPT_DIR/vr-run" --dry-run 2>&1 || true)"
+    fi
+    raw_report="$(cat <<EOF
+# Steam Auto-Profiler Diagnostic Report
+timestamp_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+version: ${sap_ver}
+appid: ${appid:-N/A}
+distro: ${distro:-unknown}
+desktop: ${XDG_CURRENT_DESKTOP:-unknown} (${XDG_SESSION_TYPE:-unknown})
+kernel: $(uname -r 2>/dev/null || echo unknown)
+gpu: ${gpu_line:-unknown}
+
+## steam-auto-run --doctor
+${doctor_out}
+
+## steam-auto-run --dry-run ${appid:-N/A}
+${dry_out:-N/A}
+
+## last-log
+${log_out:-N/A}
+$(if [[ "$include_vr" -eq 1 ]]; then printf '\n## vr-run --dry-run\n%s\n' "${vr_out:-N/A}"; fi)
+EOF
+)"
+    local scrubbed=""
+    if command -v python3 >/dev/null 2>&1; then
+        local _diag_raw_tmp=""
+        _diag_raw_tmp="$(mktemp 2>/dev/null || true)"
+        if [[ -n "$_diag_raw_tmp" ]]; then
+            printf '%s\n' "$raw_report" > "$_diag_raw_tmp"
+            scrubbed="$(run_host_cmd python3 - "$_diag_raw_tmp" "${HOME:-}" "${USER:-}" "${LOGNAME:-}" "${SUDO_USER:-}" "$(hostname 2>/dev/null || true)" <<'PYREDACT'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+home, user, logname, sudo_user, host = sys.argv[2:7]
+if home and home != "/":
+    text = text.replace(home, "~")
+text = re.sub(r"/home/[A-Za-z0-9._-]+", "~", text)
+text = re.sub(r"\buserdata/\d+\b", "userdata/<redacted>", text)
+text = re.sub(r"\b7656119\d{10}\b", "<steamid64>", text)
+text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>", text)
+text = re.sub(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[0-1]))\.\d{1,3}\.\d{1,3}\b", "<redacted-ip>", text)
+text = re.sub(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "<redacted-mac>", text)
+# Redact personal PipeWire sink & hardware parent names while preserving generic classification
+text = re.sub(r"(sink=)[^\s,)]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(parent=)[^\s,)]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(PipeWire default sink: )[^\s(]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(Virtual filter-chain sink ')[^']+'", r"\1<redacted-sink>'", text)
+for u in {user, logname, sudo_user}:
+    if u and len(u) >= 3 and u not in ("root", "user", "none", "auto", "off", "amd"):
+        text = re.sub(rf"\b{re.escape(u)}\b", "<user>", text)
+if host and len(host) >= 3 and host not in ("localhost", "arch", "linux"):
+    text = re.sub(rf"\b{re.escape(host)}\b", "<host>", text)
+sys.stdout.write(text)
+PYREDACT
+)"
+            rm -f "$_diag_raw_tmp" 2>/dev/null || true
+        else
+            scrubbed="$raw_report"
+        fi
+    else
+        scrubbed="$raw_report"
+    fi
+    if [[ -n "$out_path" ]]; then
+        local out_dir tmp_out
+        out_dir="$(dirname "$out_path")"
+        mkdir -p "$out_dir"
+        tmp_out="$(mktemp "$out_dir/.sap-diag.XXXXXX")"
+        printf '%s\n' "$scrubbed" > "$tmp_out"
+        chmod 600 "$tmp_out"
+        mv -f "$tmp_out" "$out_path"
+        echo "Sanitized diagnostic report written to: $out_path"
+    else
+        printf '%s\n' "$scrubbed"
     fi
 }
 
@@ -1340,6 +1648,7 @@ fi
 
 CONFIGURE_ONLY=0
 DRY_RUN=0
+DRY_RUN_JSON=0
 CONFIGURE_FALLBACK=0
 case "${1:-}" in
     -h|--help)
@@ -1347,14 +1656,23 @@ case "${1:-}" in
         exit 0
         ;;
     --inspect|-i)
+        shift
         if [[ -n "$DETECT_BIN" ]]; then
-            exec "$DETECT_BIN" --inspect "${2:-}"
+            exec "$DETECT_BIN" --inspect "$@"
         fi
         echo "Error: steam-auto-detect not found." >&2
         exit 1
         ;;
     --doctor|--check-system)
         run_doctor
+        if [[ "${2:-}" == "--clean-stale" ]]; then
+            clean_stale_user_state
+        fi
+        exit 0
+        ;;
+    --export-diag)
+        shift
+        export_diag_bundle "$@"
         exit 0
         ;;
     --reapply-input)
@@ -1484,11 +1802,21 @@ case "${1:-}" in
     --dry-run)
         DRY_RUN=1
         shift
-        if [[ -n "${1:-}" && "${1:-}" != "--" && "${1:-}" != -* && "${1:-}" != *=* ]]; then
-            export SteamAppId="$1"
-            shift
-        fi
-        [[ "${1:-}" == "--" ]] && shift
+        while (($#)); do
+            if [[ "$1" == "--json" ]]; then
+                DRY_RUN_JSON=1
+                shift
+            elif [[ "$1" == "--" ]]; then
+                shift
+                break
+            elif [[ "$1" != -* && "$1" != *=* && -z "${_DRY_RUN_APPID_SET:-}" ]]; then
+                export SteamAppId="$1"
+                _DRY_RUN_APPID_SET=1
+                shift
+            else
+                break
+            fi
+        done
         ;;
 esac
 
@@ -1567,16 +1895,21 @@ get_kscreen_output() {
     local can_cache=0 cache_file=""
     if [[ "${SAP_NO_CACHE:-0}" != "1" && "$ks_bin" == "/usr/bin/kscreen-doctor" ]]; then
         can_cache=1
-        local rt_base="${XDG_RUNTIME_DIR:-/tmp}"
-        local cache_dir="$rt_base/steam-auto-profiler-${UID}"
+        local rt_base="${XDG_RUNTIME_DIR:-}"
+        if [[ -z "$rt_base" || ! -d "$rt_base" ]]; then
+            rt_base="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+        fi
+        local disp_tag="${WAYLAND_DISPLAY:-${DISPLAY:-default}}"
+        disp_tag="${disp_tag//[^A-Za-z0-9_.-]/_}"
+        local cache_dir="$rt_base/steam-auto-profiler-kscreen"
         mkdir -p "$cache_dir" 2>/dev/null && chmod 700 "$cache_dir" 2>/dev/null || true
-        cache_file="$cache_dir/kscreen.cache"
+        cache_file="$cache_dir/kscreen-${disp_tag}.cache"
         if [[ -f "$cache_file" ]]; then
             local now mtime
-            now="$(date +%s)"
+            now="${EPOCHSECONDS:-$(date +%s)}"
             mtime="$(stat -c %Y "$cache_file" 2>/dev/null || echo 0)"
             if [[ "$mtime" =~ ^[0-9]+$ ]] && (( now - mtime < 15 )); then
-                KSCREEN_MEMO="$(cat "$cache_file" 2>/dev/null || true)"
+                KSCREEN_MEMO="$(<"$cache_file")" 2>/dev/null || KSCREEN_MEMO=""
                 if [[ -n "$KSCREEN_MEMO" ]]; then
                     KSCREEN_MEMO_SET=1
                     printf '%s' "$KSCREEN_MEMO"
@@ -1589,8 +1922,12 @@ get_kscreen_output() {
     KSCREEN_MEMO="$(LC_ALL=C.UTF-8 run_host_cmd "$ks_bin" -o 2>/dev/null || true)"
     KSCREEN_MEMO_SET=1
     if [[ "$can_cache" -eq 1 && -n "$cache_file" && -n "$KSCREEN_MEMO" ]]; then
-        printf '%s' "$KSCREEN_MEMO" > "${cache_file}.tmp.$$" 2>/dev/null && \
-            mv -f "${cache_file}.tmp.$$" "$cache_file" 2>/dev/null || rm -f "${cache_file}.tmp.$$" 2>/dev/null || true
+        local _ks_tmp=""
+        _ks_tmp="$(mktemp "${cache_file}.XXXXXX" 2>/dev/null || true)"
+        if [[ -n "$_ks_tmp" ]]; then
+            printf '%s' "$KSCREEN_MEMO" > "$_ks_tmp" 2>/dev/null && \
+                mv -f "$_ks_tmp" "$cache_file" 2>/dev/null || rm -f "$_ks_tmp" 2>/dev/null || true
+        fi
     fi
     printf '%s' "$KSCREEN_MEMO"
 }
@@ -1719,16 +2056,18 @@ detect_primary_hdr_output() {
 }
 
 detect_rdna3() {
-    local modalias
-    for modalias in "$DRM_SYSFS_DIR"/card*/device/uevent; do
-        [[ -r "$modalias" ]] || continue
-        if grep -qiE 'PCI_ID=1002:(744C|745E|747E|7480|740F)' "$modalias"; then
+    local uevent_file uevent_txt saw_uevent=0
+    for uevent_file in "$DRM_SYSFS_DIR"/card[0-9]*/device/uevent; do
+        [[ -r "$uevent_file" ]] || continue
+        saw_uevent=1
+        uevent_txt="$(<"$uevent_file")" 2>/dev/null || continue
+        if [[ "${uevent_txt^^}" =~ $SAP_RULE_RDNA3_RE ]]; then
             echo 1
             return
         fi
     done
-    if [[ -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
-        grep -qiE '1002:(744c|745e|747e|7480|740f)' < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
+    if [[ "$saw_uevent" -eq 0 && -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
+        grep -qiE "$SAP_RULE_RDNA3_LSPCI_RE" < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
         echo 1
         return
     fi
@@ -1736,16 +2075,18 @@ detect_rdna3() {
 }
 
 detect_rdna4() {
-    local uevent
-    for uevent in "$DRM_SYSFS_DIR"/card*/device/uevent; do
-        [[ -r "$uevent" ]] || continue
-        if grep -qiE 'PCI_ID=1002:(7550|7590)' "$uevent"; then
+    local uevent_file uevent_txt saw_uevent=0
+    for uevent_file in "$DRM_SYSFS_DIR"/card[0-9]*/device/uevent; do
+        [[ -r "$uevent_file" ]] || continue
+        saw_uevent=1
+        uevent_txt="$(<"$uevent_file")" 2>/dev/null || continue
+        if [[ "${uevent_txt^^}" =~ $SAP_RULE_RDNA4_RE ]]; then
             echo 1
             return
         fi
     done
-    if [[ -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
-        grep -qiE '1002:(7550|7590)' < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
+    if [[ "$saw_uevent" -eq 0 && -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
+        grep -qiE "$SAP_RULE_RDNA4_LSPCI_RE" < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
         echo 1
         return
     fi
@@ -2133,7 +2474,7 @@ fi
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     AUTO_NATIVE_ANTILAG=1
     AUTO_VK_VIDEO_DECODE=1
-    if [[ "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ]]; then
+    if [[ "$AUTO_RDNA3" -eq 1 && "$AUTO_RDNA4" -ne 1 ]]; then
         AUTO_TRANSFER_QUEUE=1
     fi
 fi
@@ -2148,19 +2489,82 @@ if [[ -n "$DETECT_BIN" ]]; then
 fi
 [[ "$ENVD_PROTON_ENABLE_WAYLAND" == "0" ]] && AUTO_XWAYLAND=1
 
+detect_mesa_version_short() {
+    if [[ -n "${SAP_MESA_VERSION:-}" ]]; then
+        printf '%s' "$SAP_MESA_VERSION"
+        return 0
+    fi
+    local ver=""
+    if command -v pacman >/dev/null 2>&1; then
+        ver="$(run_host_cmd pacman -Q mesa-git 2>/dev/null || run_host_cmd pacman -Q mesa 2>/dev/null || true)"
+        ver="${ver#* }"
+        ver="${ver%%$'\n'*}"
+    fi
+    if [[ -z "$ver" && -r /usr/lib/libvulkan_radeon.so ]]; then
+        ver="so-$(stat -c '%Y:%s' /usr/lib/libvulkan_radeon.so 2>/dev/null || true)"
+    fi
+    printf '%s' "$ver"
+}
+
+RECOVERY_EXPIRED_ARCHIVED=0
 EARLY_RECOVERY_STAGE=0
 EARLY_CRASH_COUNT=0
 if [[ -n "$RECOVERY_STATE_FILE" && -f "$RECOVERY_STATE_FILE" ]]; then
-    EARLY_RECOVERY_STAGE="$(read_recovery_stage "$RECOVERY_STATE_FILE")"
-    EARLY_CRASH_COUNT="$(read_consecutive_crashes "$RECOVERY_STATE_FILE")"
-    if (( EARLY_RECOVERY_STAGE > 0 )); then
-        AUTO_RECOVERY_STAGE="$EARLY_RECOVERY_STAGE"
-        AUTO_CRASH_COUNT="$EARLY_CRASH_COUNT"
-        case "$EARLY_RECOVERY_STAGE" in
-            1) AUTO_RECOVERY_MODE="SAFE_LAYERS" ;;
-            2) AUTO_RECOVERY_MODE="CONSERVATIVE_XWAYLAND" ;;
-            *) AUTO_RECOVERY_MODE="SAFE_BASELINE" ;;
-        esac
+    _rec_proton="$(sed -n 's/^RECORDED_PROTON_VERSION=//p' "$RECOVERY_STATE_FILE" 2>/dev/null | head -n1 || true)"
+    _rec_mesa="$(sed -n 's/^RECORDED_MESA_VERSION=//p' "$RECOVERY_STATE_FILE" 2>/dev/null | head -n1 || true)"
+    _rec_epoch="$(sed -n 's/^RECORDED_EPOCH=\([0-9][0-9]*\)$/\1/p' "$RECOVERY_STATE_FILE" 2>/dev/null | head -n1 || true)"
+    _rec_expired_reason=""
+    _rec_cur_proton="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
+    if [[ -n "$_rec_proton" && -n "$_rec_cur_proton" && "$_rec_proton" != "$_rec_cur_proton" ]]; then
+        _rec_expired_reason="Proton updated (${_rec_proton} -> ${_rec_cur_proton})"
+    elif [[ -n "$_rec_mesa" ]]; then
+        _cur_mesa="$(detect_mesa_version_short)"
+        if [[ -n "$_cur_mesa" && "$_rec_mesa" != "$_cur_mesa" ]]; then
+            _rec_expired_reason="Mesa updated (${_rec_mesa} -> ${_cur_mesa})"
+        fi
+    fi
+    _rec_max_age_days="${SAP_RECOVERY_MAX_AGE_DAYS:-30}"
+    [[ "$_rec_max_age_days" =~ ^[0-9]+$ ]] || _rec_max_age_days=30
+    _rec_now="${EPOCHSECONDS:-$(date +%s)}"
+    if [[ -z "$_rec_expired_reason" ]]; then
+        if [[ -n "$_rec_epoch" && "$_rec_epoch" =~ ^[0-9]+$ ]]; then
+            if (( _rec_now - _rec_epoch > _rec_max_age_days * 86400 )); then
+                _rec_expired_reason="older than ${_rec_max_age_days} days"
+            fi
+        elif [[ -z "$_rec_proton" && -z "$_rec_mesa" ]]; then
+            _rec_mtime="$(stat -c %Y "$RECOVERY_STATE_FILE" 2>/dev/null || echo "$_rec_now")"
+            if [[ "$_rec_mtime" =~ ^[0-9]+$ ]] && (( _rec_now - _rec_mtime > _rec_max_age_days * 86400 )); then
+                _rec_expired_reason="mtime older than ${_rec_max_age_days} days"
+            fi
+        fi
+    fi
+    if [[ -n "$_rec_expired_reason" ]]; then
+        _rec_arch_dir="$LAST_LOG_DIR/recovery-archive"
+        if mkdir -p "$_rec_arch_dir" 2>/dev/null; then
+            mv -f "$RECOVERY_STATE_FILE" "$_rec_arch_dir/recovery-${APPID}-${_rec_now}.state" 2>/dev/null || true
+        else
+            rm -f "$RECOVERY_STATE_FILE" 2>/dev/null || true
+        fi
+        RECOVERY_EXPIRED_ARCHIVED=1
+        AUTO_RECOVERY_STAGE=0
+        AUTO_RECOVERY_MODE="none"
+        AUTO_CRASH_COUNT=0
+        add_guard_note "Recovery state expired & archived (${_rec_expired_reason})"
+        if [[ "$DRY_RUN" -eq 0 && "${ORIG_NO_GUI:-1}" != "1" ]] && command -v notify-send >/dev/null 2>&1; then
+            run_host_cmd notify-send "Steam Auto-Profiler" "Cleared stale recovery state for AppID ${APPID}: ${_rec_expired_reason}" </dev/null >/dev/null 2>&1 &
+        fi
+    else
+        EARLY_RECOVERY_STAGE="$(read_recovery_stage "$RECOVERY_STATE_FILE")"
+        EARLY_CRASH_COUNT="$(read_consecutive_crashes "$RECOVERY_STATE_FILE")"
+        if (( EARLY_RECOVERY_STAGE > 0 )); then
+            AUTO_RECOVERY_STAGE="$EARLY_RECOVERY_STAGE"
+            AUTO_CRASH_COUNT="$EARLY_CRASH_COUNT"
+            case "$EARLY_RECOVERY_STAGE" in
+                1) AUTO_RECOVERY_MODE="SAFE_LAYERS" ;;
+                2) AUTO_RECOVERY_MODE="CONSERVATIVE_XWAYLAND" ;;
+                *) AUTO_RECOVERY_MODE="SAFE_BASELINE" ;;
+            esac
+        fi
     fi
 fi
 
@@ -2207,6 +2611,9 @@ if [[ $# -gt 0 ]]; then
             _proton_ver=""
             if [[ -r "$_proton_dir/version" ]]; then
                 IFS= read -r _proton_ver < "$_proton_dir/version" || true
+                if [[ -z "${SAP_PROTON_VERSION:-}" && -n "$_proton_ver" ]]; then
+                    AUTO_PROTON_VERSION="$_proton_ver"
+                fi
             fi
             _proton_probe="${_cmd_proton_arg,,} ${_proton_ver,,}"
             case "$_proton_probe" in
@@ -2265,9 +2672,7 @@ if [[ "${AUTO_ENGINE_GODOT:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; the
     fi
     add_guard_note "Godot Engine Windows Vulkan guard: XWayland default (no winewayland.drv/HDR/OPWR), native AGS/WoW64/FSR4/bleeding-edge/RADV experimental/Mesa Anti-Lag layer disabled (opt in via XWAYLAND=0)"
 fi
-USE_VIVID=0
-[[ "${AUTO_PRESET:-}" == "vivid" ]] && USE_VIVID=1
-export USE_OPTISCALER USE_SHARPEN USE_NET_OPT USE_CEF_FIX USE_VIVID
+export USE_OPTISCALER USE_SHARPEN USE_NET_OPT USE_CEF_FIX
 
 PROFILE_SOURCE="auto"
 GLOBAL_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/config.env"
@@ -2343,6 +2748,10 @@ fi
 if [[ "$ORIG_USE_STEAM_CONTROLLER_SET" -eq 1 ]]; then
     USE_STEAM_CONTROLLER="$ORIG_USE_STEAM_CONTROLLER"
 fi
+# Pre-warm kscreen output in parent shell so $(...) subshells share it
+if [[ "$KSCREEN_MEMO_SET" -eq 0 ]] && command -v kscreen-doctor >/dev/null 2>&1; then
+    get_kscreen_output >/dev/null || true
+fi
 AUTO_VRR_CAP="$(detect_vrr_cap)"
 
 flag_kd() { [[ "${1:-0}" -eq 1 ]] && echo on || echo off; }
@@ -2364,7 +2773,7 @@ else
     NO_GUI=1
 fi
 
-if [[ "$SKIP_GUI" -eq 0 &&
+if [[ "$DRY_RUN" -eq 0 && "$SKIP_GUI" -eq 0 &&
       ( "$GAMESCOPE_SESSION" -eq 0 || "${FORCE_GUI:-0}" -eq 1 ) &&
       "${NO_GUI:-1}" -ne 1 &&
       (-n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}") ]]; then
@@ -2875,7 +3284,7 @@ fi
 # Version-aware THE FINALS (AppID 2073850) Wayland crash guard (CachyOS/proton-cachyos#369)
 if [[ "$APPID" == "2073850" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$PROTON_FLAVOR" == proton-cachyos* ]]; then
     _finals_pver="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
-    if [[ "$_finals_pver" =~ 11\.0-2026120[34] ]]; then
+    if [[ "$_finals_pver" =~ $SAP_RULE_FINALS_RE ]]; then
         _finals_user_forced_wl=0
         if [[ "${IS_CALLER_EXPLICIT[XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[XWAYLAND]}" == "0" ]] ||
            [[ "${IS_CALLER_EXPLICIT[USE_XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[USE_XWAYLAND]}" == "0" ]] ||
@@ -3170,13 +3579,26 @@ if [[ "$_openal_want" -eq 1 ]]; then
     else
         _alsoft_cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
         _alsoft_hrtf_file="${_alsoft_cache_dir}/alsoft-hrtf.conf"
-        _alsoft_tmp="${_alsoft_hrtf_file}.tmp.$$"
-        if mkdir -p "$_alsoft_cache_dir" 2>/dev/null &&
-           printf '[general]\ndrivers = pipewire\nhrtf = true\nstereo-encoding = hrtf\n' > "$_alsoft_tmp" 2>/dev/null; then
-            mv -f "$_alsoft_tmp" "$_alsoft_hrtf_file" 2>/dev/null || rm -f "$_alsoft_tmp" 2>/dev/null || true
+        _alsoft_content=$'[general]\ndrivers = pipewire\nhrtf = true\nstereo-encoding = hrtf\n'
+        _alsoft_cur=""
+        if [[ -f "$_alsoft_hrtf_file" && -r "$_alsoft_hrtf_file" ]]; then
+            _alsoft_cur="$(cat "$_alsoft_hrtf_file" 2>/dev/null || true)"
+            _alsoft_cur+=$'\n'
+        fi
+        if [[ "$_alsoft_cur" == "$_alsoft_content" ]]; then
             export ALSOFT_CONF="$_alsoft_hrtf_file"
         else
-            rm -f "$_alsoft_tmp" 2>/dev/null || true
+            _alsoft_tmp=""
+            if mkdir -p "$_alsoft_cache_dir" 2>/dev/null; then
+                _alsoft_tmp="$(mktemp "${_alsoft_hrtf_file}.XXXXXX" 2>/dev/null || true)"
+            fi
+            if [[ -n "$_alsoft_tmp" ]] && printf '%s' "$_alsoft_content" > "$_alsoft_tmp" 2>/dev/null; then
+                chmod 644 "$_alsoft_tmp" 2>/dev/null || true
+                mv -f "$_alsoft_tmp" "$_alsoft_hrtf_file" 2>/dev/null || rm -f "$_alsoft_tmp" 2>/dev/null || true
+                export ALSOFT_CONF="$_alsoft_hrtf_file"
+            elif [[ -n "$_alsoft_tmp" ]]; then
+                rm -f "$_alsoft_tmp" 2>/dev/null || true
+            fi
         fi
     fi
 fi
@@ -3766,12 +4188,141 @@ else
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+    if [[ "$DRY_RUN_JSON" -eq 1 ]]; then
+        _guards_joined=""
+        for _note in "${GUARD_NOTES[@]}"; do
+            _guards_joined+="${_note}"$'\n'
+        done
+        _env_dump="$(env | LC_ALL=C sort | awk -F= '
+            $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_|DXIL_SPIRV_CONFIG|VR_PATHREG_OVERRIDE|__GL_SHADER_DISK_CACHE_SKIP_CLEANUP)/ ||
+            $1 == "STEAM_COMPAT_CONFIG" ||
+            $1 == "ALSOFT_DRIVERS" ||
+            $1 == "ALSOFT_CONF" ||
+            $1 == "LIBVA_DRIVER_NAME" ||
+            $1 == "VDPAU_DRIVER" ||
+            $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
+            $1 == "radv_enable_transfer_queue" ||
+            $1 == "LD_PRELOAD" ||
+            $1 == "VK_ADD_IMPLICIT_LAYER_PATH" {
+                print
+            }')"
+        run_host_cmd python3 - \
+            "${APPID:-unknown}" \
+            "${GAME_NAME:-}" \
+            "${RUNTIME_TARGET:-proton}" \
+            "${PROTON_FLAVOR:-unknown}" \
+            "${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}" \
+            "${AUTO_PROTON_TOOLCHAIN:-}" \
+            "$(is_wayland_session && echo wayland || echo x11)" \
+            "${DXVK_HDR:-0}" \
+            "${HDR_AUTO_STATE:-unknown}" \
+            "${NTSYNC_AVAILABLE:-0}" \
+            "${AUTO_SCHED_EXT:-inactive}" \
+            "${USE_GAME_PERFORMANCE:-1}" \
+            "${ANTICHEAT_DETECTED:-0}" \
+            "${PROFILE_SOURCE:-auto}" \
+            "${LAUNCHER_CLIENT}" \
+            "${OVERLAY_MODE}" \
+            "${AUTO_CLASS}" \
+            "${GPU_VENDOR}" \
+            "${AUTO_RDNA3:-0}" \
+            "${AUTO_RDNA4:-0}" \
+            "${AUTO_VRR_CAP:-0}" \
+            "${AFMF_VRR_CAP:-0}" \
+            "${PROTON_ADD_CONFIG:-}" \
+            "${AUTO_CACHE_STATUS:-bypass}" \
+            "${AUTO_ENGINE_UE:-0}" \
+            "${AUTO_ENGINE_GODOT:-0}" \
+            "${AUTO_RECOVERY_STAGE:-0}" \
+            "${AUTO_RECOVERY_MODE:-none}" \
+            "${AUTO_CRASH_COUNT:-0}" \
+            "${RECOVERY_EXPIRED_ARCHIVED:-0}" \
+            "${PROTON_SPATIAL_SOUND:-}" \
+            "${SPATIAL_RESOLVED_REASON:-none}" \
+            "${AUTO_DEFAULT_AUDIO_SINK:-}" \
+            "${AUTO_AUDIO_SINK_PARENT:-}" \
+            "${AUTO_BUILTIN_BINAURAL:-0}" \
+            "${USE_BLEEDING_EDGE:-0}" \
+            "${USE_AFMF:-0}" \
+            "${USE_MLFG:-0}" \
+            "${USE_OPTISCALER:-0}" \
+            "${USE_SAFE_BASELINE:-0}" \
+            "${USE_CONSERVATIVE:-0}" \
+            "${STEAM_CONTROLLER_MODE:-off}" \
+            "$_guards_joined" \
+            "$_env_dump" <<'PYJSON'
+import json, sys
+a = sys.argv[1:]
+def bi(s):
+    try: return int(s)
+    except ValueError: return 0
+env_map = {}
+for ln in a[43].splitlines():
+    if "=" in ln:
+        k, v = ln.split("=", 1)
+        env_map[k] = v
+payload = {
+    "schema_version": 1,
+    "appid": a[0],
+    "game_name": a[1],
+    "runtime_target": a[2],
+    "proton_flavor": a[3],
+    "proton_version": a[4],
+    "proton_toolchain": a[5],
+    "session": a[6],
+    "hdr": bi(a[7]),
+    "hdr_state": a[8],
+    "ntsync": bi(a[9]),
+    "sched_ext": a[10],
+    "game_performance": bi(a[11]),
+    "anticheat": bi(a[12]),
+    "profile_source": a[13],
+    "launcher_client": a[14],
+    "overlay_mode": a[15],
+    "class": a[16],
+    "gpu": a[17],
+    "rdna3": bool(bi(a[18])),
+    "rdna4": bool(bi(a[19])),
+    "vrr_cap": bi(a[20]),
+    "afmf_vrr_cap": bi(a[21]),
+    "compat_tokens": [t for t in a[22].split(",") if t],
+    "cache_status": a[23],
+    "engines": {"unreal": bool(bi(a[24])), "godot": bool(bi(a[25]))},
+    "recovery": {
+        "stage": bi(a[26]),
+        "mode": a[27],
+        "crashes": bi(a[28]),
+        "expired_archived": bool(bi(a[29])),
+    },
+    "spatial_audio": {
+        "enabled": bi(a[30]) if a[30] in ("0", "1") else 0,
+        "reason": a[31],
+        "sink": a[32],
+        "parent": a[33],
+        "builtin_binaural": bool(bi(a[34])),
+    },
+    "features": {
+        "bleeding_edge": bool(bi(a[35])),
+        "afmf": bool(bi(a[36])),
+        "mlfg": bool(bi(a[37])),
+        "optiscaler": bool(bi(a[38])),
+        "safe_baseline": bool(bi(a[39])),
+        "conservative": bool(bi(a[40])),
+        "steam_controller_mode": a[41],
+    },
+    "guards": [ln for ln in a[42].splitlines() if ln],
+    "env": env_map,
+}
+print(json.dumps(payload, indent=2))
+PYJSON
+        exit 0
+    fi
     echo "Steam Auto-Profiler dry run"
     echo "AppID: ${APPID:-unknown}"
     echo "Runtime target: ${RUNTIME_TARGET:-proton}"
     echo "Proton flavor: ${PROTON_FLAVOR:-unknown}"
     echo "Session: $(is_wayland_session && echo wayland || echo x11)"
-    echo "HDR: ${AUTO_HDR_STATE:-${DXVK_HDR:-0}}"
+    echo "HDR: ${DXVK_HDR:-0}"
     echo "NTSync: ${NTSYNC_AVAILABLE:-0}"
     echo "sched-ext: ${AUTO_SCHED_EXT:-inactive}"
     echo "game-performance: ${USE_GAME_PERFORMANCE:-1}"
@@ -3848,7 +4399,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "Spatial audio: ${PROTON_SPATIAL_SOUND:-unset} (reason=${SPATIAL_RESOLVED_REASON:-none}, sink=${AUTO_DEFAULT_AUDIO_SINK:-none}${AUTO_AUDIO_SINK_PARENT:+, parent=$AUTO_AUDIO_SINK_PARENT})${_sa_note}"
     echo "Exported launch variables:"
     env | LC_ALL=C sort | awk -F= '
-        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
+        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_|DXIL_SPIRV_CONFIG|VR_PATHREG_OVERRIDE|__GL_SHADER_DISK_CACHE_SKIP_CLEANUP)/ ||
         $1 == "STEAM_COMPAT_CONFIG" ||
         $1 == "ALSOFT_DRIVERS" ||
         $1 == "ALSOFT_CONF" ||
@@ -3868,20 +4419,35 @@ CRASH_HINT=""
 CRASH_RECOVERY=""
 
 write_recovery_state() {
-    local state_file="$1" stage="$2" mode="$3" crashes="$4" reason="${5:-}" tmp_file
+    local state_file="$1" stage="$2" mode="$3" crashes="$4" reason="${5:-}" tmp_file state_dir rec_pver rec_mesa rec_epoch
     [[ -n "$state_file" ]] || return 0
-    mkdir -p "$(dirname "$state_file")" 2>/dev/null || return 0
-    tmp_file="${state_file}.tmp.$$"
+    state_dir="$(dirname "$state_file")"
+    mkdir -p "$state_dir" 2>/dev/null || return 0
+    rec_pver="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
+    rec_mesa="$(detect_mesa_version_short)"
+    rec_epoch="${EPOCHSECONDS:-$(date +%s)}"
+    tmp_file="$(mktemp "${state_file}.XXXXXX" 2>/dev/null || true)"
+    [[ -n "$tmp_file" ]] || return 0
     if {
         printf 'RECOVERY_STAGE=%s\n' "$stage"
         printf 'RECOVERY_MODE=%s\n' "$mode"
         printf 'CONSECUTIVE_CRASHES=%s\n' "$crashes"
+        printf 'RECORDED_EPOCH=%s\n' "$rec_epoch"
+        [[ -n "$rec_pver" ]] && printf 'RECORDED_PROTON_VERSION=%s\n' "$rec_pver"
+        [[ -n "$rec_mesa" ]] && printf 'RECORDED_MESA_VERSION=%s\n' "$rec_mesa"
         if [[ -n "$reason" ]]; then
             printf 'LAST_CRASH_REASON=%s\n' "$reason"
         fi
     } > "$tmp_file" 2>/dev/null; then
         chmod 0644 "$tmp_file" 2>/dev/null || true
-        mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            (
+                flock -x 9
+                mv -f "$tmp_file" "$state_file"
+            ) 9>"$state_dir/.recovery.lock" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+        else
+            mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+        fi
     else
         rm -f "$tmp_file" 2>/dev/null || true
     fi
@@ -4391,17 +4957,19 @@ notify_recovery() {
 
 write_last_log() {
     local app_log="$LAST_LOG_DIR/last-${APPID:-launch}.log"
-    local tmp_log="${app_log}.tmp.$$"
+    local tmp_log="" tmp_final="" tmp_latest=""
     local exit_code="${1:-0}"
     shift || true
     mkdir -p "$LAST_LOG_DIR" 2>/dev/null || return 0
+    tmp_log="$(mktemp "${app_log}.XXXXXX" 2>/dev/null || true)"
+    [[ -n "$tmp_log" ]] || return 0
     if {
         printf 'timestamp=%s\n' "$(date -Is)"
         printf 'appid=%s\n' "${APPID:-unknown}"
         printf 'runtime_target=%s\n' "${RUNTIME_TARGET:-proton}"
         printf 'proton_flavor=%s\n' "${PROTON_FLAVOR:-unknown}"
         printf 'session_type=%s\n' "$(is_wayland_session && echo wayland || echo x11)"
-        printf 'hdr_state=%s\n' "${AUTO_HDR_STATE:-${DXVK_HDR:-0}}"
+        printf 'hdr_state=%s\n' "${HDR_AUTO_STATE:-${DXVK_HDR:-0}}"
         printf 'ntsync_available=%s\n' "${NTSYNC_AVAILABLE:-0}"
         printf 'sched_ext=%s\n' "${AUTO_SCHED_EXT:-inactive}"
         printf 'game_performance=%s\n' "${USE_GAME_PERFORMANCE:-1}"
@@ -4419,14 +4987,16 @@ write_last_log() {
         printf '\n'
         printf 'exported_variables:\n'
         env | LC_ALL=C sort | awk -F= '
-            $1 ~ /^(PROTON_|DXVK_|VKD3D_|WINE_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
+            $1 ~ /^(PROTON_|DXVK_|VKD3D_|WINE_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_|DXIL_SPIRV_CONFIG|VR_PATHREG_OVERRIDE|__GL_SHADER_DISK_CACHE_SKIP_CLEANUP)/ ||
             $1 == "STEAM_COMPAT_CONFIG" ||
             $1 == "LIBVA_DRIVER_NAME" ||
             $1 == "VDPAU_DRIVER" ||
             $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
             $1 == "radv_enable_transfer_queue" ||
             $1 == "ALSOFT_DRIVERS" ||
-            $1 == "ALSOFT_CONF" {
+            $1 == "ALSOFT_CONF" ||
+            $1 == "LD_PRELOAD" ||
+            $1 == "VK_ADD_IMPLICIT_LAYER_PATH" {
                 print
             }
         '
@@ -4438,9 +5008,17 @@ write_last_log() {
             printf 'crash_recovery=%s\n' "$CRASH_RECOVERY"
         fi
     } > "$tmp_log" 2>/dev/null; then
-        tail -n 200 "$tmp_log" > "$app_log" 2>/dev/null || true
+        tmp_final="$(mktemp "${app_log}.XXXXXX" 2>/dev/null || true)"
+        if [[ -n "$tmp_final" ]]; then
+            tail -n 200 "$tmp_log" > "$tmp_final" 2>/dev/null || true
+            chmod 0644 "$tmp_final" 2>/dev/null || true
+            tmp_latest="$(mktemp "$LAST_LOG_DIR/.last-launch.XXXXXX" 2>/dev/null || true)"
+            if [[ -n "$tmp_latest" ]]; then
+                cp -f "$tmp_final" "$tmp_latest" 2>/dev/null && mv -f "$tmp_latest" "$LAST_LOG_DIR/last-launch.log" 2>/dev/null || rm -f "$tmp_latest" 2>/dev/null || true
+            fi
+            mv -f "$tmp_final" "$app_log" 2>/dev/null || rm -f "$tmp_final" 2>/dev/null || true
+        fi
         rm -f "$tmp_log" 2>/dev/null || true
-        cp "$app_log" "$LAST_LOG_DIR/last-launch.log" 2>/dev/null || true
     else
         rm -f "$tmp_log" 2>/dev/null || true
     fi
@@ -4498,7 +5076,7 @@ run_with_scheduler() {
             fi
             return $?
         elif [[ "$_sched_ext_active" -eq 0 ]] &&
-             ! (command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ananicy-cpp.service 2>/dev/null) &&
+             ! (command -v systemctl >/dev/null 2>&1 && run_host_cmd systemctl is-active --quiet ananicy-cpp.service 2>/dev/null) &&
              command -v gamemoderun >/dev/null 2>&1; then
             if [[ "${PRIME:-0}" -eq 1 ]] && command -v prime-run >/dev/null 2>&1; then
                 prime-run gamemoderun "$@"
@@ -4620,7 +5198,7 @@ cleanup_launch_hooks() {
         send_steam_force_input_appid 0 || true
     fi
     if [[ "$NET_BOOST_ACTIVE" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
-        sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
+        run_host_cmd sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
     fi
     if [[ -n "$HDR_RESTORE_OUTPUT" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
         LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor "output.${HDR_RESTORE_OUTPUT}.hdr.disable" >/dev/null 2>&1 || true
@@ -4628,7 +5206,7 @@ cleanup_launch_hooks() {
 }
 
 if [[ "$USE_NET_OPT" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
-    if sudo -n "$NET_BOOST_BIN" on --pid "$$" >/dev/null 2>&1; then
+    if run_host_cmd sudo -n "$NET_BOOST_BIN" on --pid "$$" >/dev/null 2>&1; then
         NET_BOOST_ACTIVE=1
         trap cleanup_launch_hooks EXIT INT TERM
     fi
@@ -4756,15 +5334,28 @@ if out_file.is_file():
             existing = loaded
     except (OSError, json.JSONDecodeError):
         existing = []
+import os, tempfile
 existing.append(record)
-out_file.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+_fd, _tmp = tempfile.mkstemp(prefix=".bench-", dir=str(bench_dir))
+try:
+    with os.fdopen(_fd, "w", encoding="utf-8") as _fh:
+        _fh.write(json.dumps(existing, indent=2) + "\n")
+        _fh.flush()
+        os.fsync(_fh.fileno())
+    os.chmod(_tmp, 0o644)
+    os.replace(_tmp, out_file)
+except Exception:
+    try: os.unlink(_tmp)
+    except OSError: pass
+    raise
 PY
     rm -rf "$BENCH_CSV_DIR" 2>/dev/null || true
 }
 
 LAUNCH_HAD_STAGE1_EXPERIMENTAL=0
 if [[ "${USE_AFMF:-0}" -eq 1 || "${USE_OPTISCALER:-0}" -eq 1 || "${USE_BLEEDING_EDGE:-0}" -eq 1 ||
-      "${USE_REFLEX_LAYER:-0}" -eq 1 || "${USE_TRANSFER_QUEUE:-0}" -eq 1 || "${USE_VK_VIDEO_DECODE:-0}" -eq 1 ]]; then
+      "${USE_REFLEX_LAYER:-0}" -eq 1 || "${USE_TRANSFER_QUEUE:-0}" -eq 1 || "${USE_VK_VIDEO_DECODE:-0}" -eq 1 ||
+      "${USE_RADV_EXPERIMENTAL_COMPUTE:-0}" -eq 1 ]]; then
     LAUNCH_HAD_STAGE1_EXPERIMENTAL=1
 fi
 

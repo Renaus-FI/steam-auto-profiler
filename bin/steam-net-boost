@@ -21,10 +21,10 @@ PID=""
 
 usage() { echo "Usage: steam-net-boost {on|off|status} [--iface IFACE] [--pid PID]" >&2; }
 valid_iface() {
-    [[ "$1" =~ ^[a-zA-Z0-9_.:-]+$ && "$1" != *..* && -d "/sys/class/net/$1" ]]
+    [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$ && "$1" != *..* && -d "/sys/class/net/$1" ]]
 }
 default_iface() {
-    ip -o -4 route show to default 2>/dev/null | awk 'NR==1 {print $5; exit}'
+    ip -o -4 route show to default 2>/dev/null | awk 'NR==1 {print $5; exit}' || true
 }
 ensure_state() {
     [[ ! -L "$STATE_DIR" ]] || { echo "Refusing symlink state directory" >&2; exit 1; }
@@ -50,9 +50,15 @@ prune_stale() {
     done
 }
 eee_state() {
-    ethtool --show-eee "$1" 2>/dev/null | awk -F: '
+    local out=""
+    out="$(ethtool --show-eee "$1" 2>/dev/null || true)"
+    if [[ -z "$out" ]]; then
+        echo "unknown"
+        return 0
+    fi
+    awk -F: '
         /EEE status/ {v=$2} /enabled:/ {v=$2}
-        END {gsub(/[[:space:]]/, "", v); if (tolower(v) ~ /disabled|no/) print "off"; else if (tolower(v) ~ /enabled|yes/) print "on"; else print "unknown"}'
+        END {gsub(/[[:space:]]/, "", v); if (tolower(v) ~ /disabled|no/) print "off"; else if (tolower(v) ~ /enabled|yes/) print "on"; else print "unknown"}' <<<"$out"
 }
 is_cake() {
     if command -v systemctl >/dev/null 2>&1 && (
@@ -73,7 +79,14 @@ is_cake() {
     return 1
 }
 root_qdisc() {
-    tc qdisc show dev "$1" 2>/dev/null | awk 'NR==1 {print $2}'
+    tc qdisc show dev "$1" 2>/dev/null | awk 'NR==1 {print $2}' || true
+}
+write_state_atomic() {
+    local target="$1" content="$2" tmp
+    tmp="$(mktemp "${STATE_DIR}/.state.XXXXXX")"
+    printf '%s' "$content" > "$tmp"
+    chmod 644 "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$target"
 }
 parse() {
     [[ $# -gt 0 ]] || { usage; exit 2; }
@@ -95,17 +108,20 @@ parse() {
     [[ -n "$PID" ]] || PID="${PPID:-$$}"
 }
 on() {
-    local state="$STATE_DIR/$IFACE.state" pidfile="$STATE_DIR/$IFACE.$PID.pid" count=0 old_eee static_cake=no orig_qdisc f
+    local state="$STATE_DIR/$IFACE.state" pidfile="$STATE_DIR/$IFACE.$PID.pid" count=0 old_eee static_cake=no orig_qdisc orig_tx f
     prune_stale "$IFACE"
     [[ -f "$pidfile" ]] && return 0
-    [[ -f "$state" ]] && count="$(awk -F= '$1=="count"{print $2}' "$state")"
+    for f in "$STATE_DIR/$IFACE."*.pid; do
+        [[ -f "$f" ]] && count=$((count + 1))
+    done
     if (( count == 0 )); then
         old_eee="$(eee_state "$IFACE")"
         static_cake="$(is_cake "$IFACE" && echo yes || echo no)"
         orig_qdisc="$(root_qdisc "$IFACE")"
-        printf 'count=0\neee=%s\ncake=%s\nqdisc=%s\ntx=%s\n' \
-            "$old_eee" "$static_cake" "${orig_qdisc:-fq_codel}" \
-            "$(cat "/sys/class/net/$IFACE/tx_queue_len" 2>/dev/null || echo 1000)" > "$state"
+        orig_tx="$(cat "/sys/class/net/$IFACE/tx_queue_len" 2>/dev/null || echo 1000)"
+        [[ "$orig_tx" =~ ^[0-9]+$ ]] || orig_tx=1000
+        write_state_atomic "$state" "$(printf 'count=0\neee=%s\ncake=%s\nqdisc=%s\ntx=%s\n' \
+            "$old_eee" "$static_cake" "${orig_qdisc:-fq_codel}" "$orig_tx")"
         if [[ "$static_cake" != yes ]] && command -v tc >/dev/null 2>&1; then
             tc qdisc replace dev "$IFACE" root cake diffserv4 triple-isolate 2>/dev/null ||
                 tc qdisc replace dev "$IFACE" root fq_codel 2>/dev/null || true
@@ -120,17 +136,19 @@ on() {
     for f in "$STATE_DIR/$IFACE."*.pid; do
         [[ -f "$f" ]] && count=$((count + 1))
     done
-    sed -i "s/^count=.*/count=$count/" "$state"
+    if [[ -f "$state" ]]; then
+        write_state_atomic "$state" "$(awk -F= -v c="$count" 'BEGIN{OFS="="} $1=="count"{$2=c} {print}' "$state")"$'\n'
+    fi
 }
 off() {
-    local state="$STATE_DIR/$IFACE.state" pidfile="$STATE_DIR/$IFACE.$PID.pid" count=0 old orig_qdisc f
+    local state="$STATE_DIR/$IFACE.state" pidfile="$STATE_DIR/$IFACE.$PID.pid" count=0 old orig_qdisc orig_tx f
     prune_stale "$IFACE"
     rm -f "$pidfile"
     [[ -f "$state" ]] || return 0
     for f in "$STATE_DIR/$IFACE."*.pid; do
         [[ -f "$f" ]] && count=$((count + 1))
     done
-    sed -i "s/^count=.*/count=$count/" "$state"
+    write_state_atomic "$state" "$(awk -F= -v c="$count" 'BEGIN{OFS="="} $1=="count"{$2=c} {print}' "$state")"$'\n'
     (( count > 0 )) && return 0
     old="$(awk -F= '$1=="eee"{print $2}' "$state")"
     if [[ "$(awk -F= '$1=="cake"{print $2}' "$state")" != yes ]]; then
@@ -140,7 +158,10 @@ off() {
         elif [[ "$orig_qdisc" != "htb" ]]; then
             tc qdisc replace dev "$IFACE" root fq_codel 2>/dev/null || true
         fi
-        ip link set dev "$IFACE" txqueuelen "$(awk -F= '$1=="tx"{print $2}' "$state")" 2>/dev/null || true
+        orig_tx="$(awk -F= '$1=="tx"{print $2}' "$state")"
+        if [[ "$orig_tx" =~ ^[0-9]+$ ]]; then
+            ip link set dev "$IFACE" txqueuelen "$orig_tx" 2>/dev/null || true
+        fi
         if [[ "$old" == on ]]; then
             ethtool --set-eee "$IFACE" eee on 2>/dev/null || true
         elif [[ "$old" == off ]]; then

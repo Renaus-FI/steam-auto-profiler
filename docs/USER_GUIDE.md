@@ -191,8 +191,8 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 | --- | --- | --- |
 | `USE_XWAYLAND=1` | `XWAYLAND=1` | Force XWayland instead of native Wine Wayland |
 | `USE_FSR4=0` | `FSR4=0` | Disable driver-level FSR 4 upgrade (default `1`) |
-| `USE_MLFG=1` | `MLFG=1` | Enable frame generation (disables Anti-Lag, AFMF, low-latency, and VRR frame caps) |
-| `USE_AFMF=0\|1` | `AFMF=0\|1` | User-space `afmf-linux` (`VK_LAYER_AFMF`) frame generation (auto `1` on eligible 3D non-AC/non-VR titles without native FG; halves VRR cap to `floor(VRR_CAP / 2)`; mutually exclusive with `MLFG=1`; hard-locked off on anti-cheat / `594650` / VR) |
+| `USE_MLFG=0\|1` | `MLFG=0\|1` / `PROTON_MLFG_UPGRADE=1` | Opt-in frame generation (default `0` for minimum latency); automatically disables `PROTON_VKD3D_LOWLATENCY`, Anti-Lag, AFMF, and VRR caps |
+| `USE_AFMF=0\|1` | `AFMF=0\|1` | Opt-in `VK_LAYER_AFMF` frame generation (default `0` for minimum latency); disables `PROTON_VKD3D_LOWLATENCY`, applies VRR half-cap; mutually exclusive with `MLFG=1`; hard-locked off on anti-cheat / `594650` / VR |
 | `USE_OPTISCALER=0\|1` | `OPTISCALER=0\|1` | OptiScaler bridge (auto `1` on AMD RDNA 3/4 `legacy-upscaler` titles; guarded off for `competitive-anticheat`) |
 | `USE_SHARPEN=1` | `SHARPEN=1` (`RCAS=1`) | Enable vkBasalt sharpening (disabled when FSR 4 or OptiScaler is active) |
 | `USE_SAFEDX12=1` | `SAFEDX12=1` | Omit experimental `VKD3D_CONFIG` flags and `vkd3dbindlesstb` token |
@@ -206,22 +206,23 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 | `VRR_MINUS_MARGIN=1` | `VRR_MINUS_MARGIN=1` | Apply `-6%` monitor-refresh headroom (e.g. `225 FPS` on 240 Hz) |
 | `WAYLANDDRV_SHORTCUT_INHIBIT=1` | `WAYLANDDRV_SHORTCUT_INHIBIT=1` | Allow shortcut inhibition under Wine Wayland (default `0`) |
 | `AUTO_HDR_SWITCH=0\|1` | `AUTO_HDR_SWITCH=1` (`=0` opts out) | Auto-enable KDE Plasma 6 HDR on launch and restore SDR on exit (default `1` on Wayland when `kscreen-doctor` & `DXVK_HDR=1`) |
-| `USE_TRANSFER_QUEUE=0\|1` | `TRANSFER_QUEUE=0\|1` | RDNA 3/4 SDMA queue `RADV_EXPERIMENTAL=transfer_queue` + `radv_enable_transfer_queue=true` (default `1` on AMD RDNA 3/4; `0` opts out) |
+| `USE_TRANSFER_QUEUE=0\|1` | `TRANSFER_QUEUE=0\|1` | SDMA queue `RADV_EXPERIMENTAL=transfer_queue` + `radv_enable_transfer_queue=true` (default `0` on RDNA 4 / Mesa 27, `1` on RDNA 3 non-UE non-Godot non-guarded titles) |
 | `USE_SPATIAL_SOUND=auto\|0\|1` | `SPATIAL_SOUND=0\|1` / `WINE_SPATIAL_SOUND=0\|1` | Headphones-only 3D spatial audio (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1`, `spatialsound` token) via generic PipeWire `device.form-factor`/`icon`/`port` detection + virtual filter-chain parent tracing; `0` on speakers & built-in binaural titles (e.g., `594650` CrySpatial); stripped on native Linux / Valve Proton / GE-Proton |
 | `USE_OPENAL_HRTF=0\|1\|auto` | `OPENAL_HRTF=0\|1\|auto` | Optional non-clobbering OpenAL Soft HRTF via cached `ALSOFT_CONF` (default `0`; keeps `ALSOFT_DRIVERS=pipewire`, never overwrites caller `ALSOFT_CONF` or `~/.alsoftrc`) |
-| `USE_MLFG=0\|1` | `MLFG=0\|1` / `PROTON_MLFG_UPGRADE=1` | Opt-in frame generation (default `0` for minimum latency); automatically disables `PROTON_VKD3D_LOWLATENCY`, Anti-Lag, and VRR caps |
-| `USE_AFMF=0\|1` | `AFMF=0\|1` | Opt-in `VK_LAYER_AFMF` frame generation (default `0` for minimum latency); disables `PROTON_VKD3D_LOWLATENCY` and applies VRR half-cap |
 | — | `VKD3D_LOW_LATENCY_OFFSET=` | DX12 pacing offset in µs (default `150` general, `200` on `competitive` / `competitive-anticheat`) |
 | — | `DXVK_LOW_LATENCY_OFFSET=` | Optional signed µs offset merged into `DXVK_CONFIG` (`dxvk.lowLatencyOffset`) without clobbering existing entries |
 | — | `DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP=0\|1` | Optional opt-in merged into `DXVK_CONFIG` (`dxvk.lowLatencyAllowCpuFramesOverlap = False\|True`) |
 | — | `PROTON_FSR4_MODEL=` / `FSR4_MODEL=` | Explicit FSR 4 model selector (`fp8`, `int8`, `int8_lite`, `int8_rdna2`); suppresses conflicting `wmma_rdna3_workaround` on RDNA 3 (`#364`) |
 | — | `steam-auto-proton-update --toolchain gcc\|llvm` | Select default GCC or experimental LLVM Proton-CachyOS SLR builds (`--set-toolchain` persists in `proton-updater.conf`) |
 | `USE_NATIVE_ANTILAG=0\|1` | `NATIVE_ANTILAG=0\|1` | Mesa 26.3+/27.0 native RADV `VK_AMD_anti_lag` (`ENABLE_LAYER_MESA_ANTI_LAG=0`; default `1` on AMD) |
-| `USE_REFLEX_LAYER=0\|1` | `REFLEX_LAYER=0\|1` | Proton-CachyOS `LOW_LATENCY_LAYER=1` + `LOW_LATENCY_LAYER_REFLEX=1` (auto `1` on AMD non-anticheat titles with Reflex/Streamline/DLSS DLLs; blocked in anti-cheat / MLFG) |
+| `USE_REFLEX_LAYER=0\|1` | `REFLEX_LAYER=0\|1` | Proton-CachyOS `LOW_LATENCY_LAYER=1` + `LOW_LATENCY_LAYER_REFLEX=1` (default `0` on RDNA 4 / `#39` and when `PROTON_VKD3D_LOWLATENCY=1`; blocked in anti-cheat / MLFG) |
 | `USE_VK_VIDEO_DECODE=0\|1` | `VK_VIDEO_DECODE=0\|1` | Mesa 27.0 Vulkan video decode via `RADV_EXPERIMENTAL=video_decode` (default `1` on AMD; `0` opts out) |
-| `USE_BLEEDING_EDGE=0\|1` | `BLEEDING_EDGE=0\|1` | Ultra Bleeding-Edge Mesa 27 / VKD3D `12_2` / SM `6_8` / WoW64 / GStreamer / RawInput stack (default `1` on non-anticheat Proton titles; hard-blocked on anti-cheat / `594650` / native Linux) |
+| `USE_BLEEDING_EDGE=0\|1` | `BLEEDING_EDGE=0\|1` | Ultra Bleeding-Edge Mesa 27 / VKD3D `12_2` / SM `6_8` / WoW64 / RawInput stack (default `1` on non-anticheat Proton titles; hard-blocked on anti-cheat / guarded titles / native Linux) |
+| `RADV_EXP_COMPUTE=0\|1` | `RADV_EXP_COMPUTE=1` | Opt in to experimental RDNA 4 `RADV_EXPERIMENTAL=hic,bfloat16,msrtss` (default `0` for GPU-hang safety) |
+| `SHARPEN_PRESET=<name>` | `SHARPEN_PRESET=<name>` | Select vkBasalt preset (`sharp-taa`, `competitive`, `standard`, `vivid`, `shooter`, `oled-clean`) |
+| — | `SAP_NO_CACHE=1` | Bypass the self-invalidating hardware/audio/app cache in `steam-auto-detect` / `steam-auto-run` |
 | `USE_CONSERVATIVE=1` | `CONSERVATIVE=1` | Master opt-out disabling all experimental defaults (`USE_AFMF`, `USE_OPTISCALER`, `USE_BLEEDING_EDGE`, `USE_TRANSFER_QUEUE`, `USE_NATIVE_ANTILAG`, `USE_REFLEX_LAYER`, `USE_VK_VIDEO_DECODE`) |
-| `USE_STEAM_CONTROLLER=auto\|wayland-hdr\|xwayland\|off` | `STEAM_CONTROLLER=...` | Route Steam Controller 2026 / Puck (`28de:{1302,1304,1005,1007}`): `wayland-hdr` keeps native Wayland+HDR + `forceinputappid` & reconnect watcher; `xwayland` fallback; `off` disables (legacy `1`/`0` supported) |
+| `USE_STEAM_CONTROLLER=auto\|wayland-hdr\|xwayland\|off` | `STEAM_CONTROLLER=...` | Route Steam Controller 2026 / Puck (`28de:{1302,1303,1304,1305,1005,1007}`): `wayland-hdr` keeps native Wayland+HDR + `forceinputappid` & reconnect watcher; `xwayland` fallback; `off` disables (legacy `1`/`0` supported) |
 | — | `BENCH=1`, `BENCH_DURATION=60` | Run silent MangoHud CSV benchmark and save JSON summary |
 | — | `NO_GUI=0\|1` / `FORCE_GUI=1` | Silent launch is default (`NO_GUI=1`); set `FORCE_GUI=1` or `NO_GUI=0` to open the pre-launch `kdialog`/`zenity` checklist |
 | — | `FSR_HUD=1` | Export FSR/DLSS/MLFG HUD indicator variables |

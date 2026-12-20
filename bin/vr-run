@@ -79,15 +79,32 @@ export DISABLE_AFMF=1
 DRM_SYSFS_DIR="${VR_RUN_DRM_DIR:-/sys/class/drm}"
 
 detect_gpu_vendor() {
-    local vendor_file found_intel=0
-    for vendor_file in "$DRM_SYSFS_DIR"/card*/device/vendor; do
+    local vendor_file found_intel=0 found_amd=0 found_nvidia=0
+    for vendor_file in "$DRM_SYSFS_DIR"/card[0-9]*/device/vendor; do
         [[ -r "$vendor_file" ]] || continue
-        case "$(cat "$vendor_file" 2>/dev/null)" in
-            0x1002) echo amd; return ;;
-            0x10de) echo nvidia; return ;;
+        case "$(cat "$vendor_file" 2>/dev/null || true)" in
+            0x1002) found_amd=1 ;;
+            0x10de) found_nvidia=1 ;;
             0x8086) found_intel=1 ;;
         esac
     done
+    # Prefer discrete GPU vendor on hybrid AMD iGPU + NVIDIA dGPU systems
+    if [[ "$found_nvidia" -eq 1 && "$found_amd" -eq 1 ]]; then
+        local dgpu=""
+        dgpu="$(detect_discrete_gpu || true)"
+        if [[ "$dgpu" == 10de:* ]]; then
+            echo nvidia
+            return
+        fi
+    fi
+    if [[ "$found_amd" -eq 1 ]]; then
+        echo amd
+        return
+    fi
+    if [[ "$found_nvidia" -eq 1 ]]; then
+        echo nvidia
+        return
+    fi
     if [[ "$found_intel" -eq 1 ]]; then
         echo intel
         return
@@ -98,18 +115,20 @@ detect_gpu_vendor() {
 detect_discrete_gpu() {
     local card_dir vendor device vram boot_vga best_card=""
     local best_vram=0
-    for card_dir in "$DRM_SYSFS_DIR"/card*/device; do
+    for card_dir in "$DRM_SYSFS_DIR"/card[0-9]*/device; do
         [[ -d "$card_dir" ]] || continue
         [[ -r "$card_dir/vendor" && -r "$card_dir/device" ]] || continue
-        vendor="$(cat "$card_dir/vendor" 2>/dev/null)"
-        device="$(cat "$card_dir/device" 2>/dev/null)"
+        vendor="$(cat "$card_dir/vendor" 2>/dev/null || true)"
+        device="$(cat "$card_dir/device" 2>/dev/null || true)"
         [[ "$vendor" == "0x1002" || "$vendor" == "0x10de" ]] || continue
         vram=0
         if [[ -r "$card_dir/mem_info_vram_total" ]]; then
             vram="$(cat "$card_dir/mem_info_vram_total" 2>/dev/null || echo 0)"
         fi
+        [[ "$vram" =~ ^[0-9]+$ ]] || vram=0
         boot_vga=0
         [[ -r "$card_dir/boot_vga" ]] && boot_vga="$(cat "$card_dir/boot_vga" 2>/dev/null || echo 0)"
+        [[ "$boot_vga" =~ ^[0-9]+$ ]] || boot_vga=0
         if (( vram > 2147483648 && vram >= best_vram )) || { [[ "$boot_vga" == "0" ]] && (( vram >= best_vram )); }; then
             best_vram="$vram"
             best_card="${vendor#0x}:${device#0x}!"
@@ -142,17 +161,19 @@ prepend_colon_entry() {
 detect_amd_dgpu_sysfs() {
     local card_dir vendor vram boot_vga best_dir=""
     local best_vram=0
-    for card_dir in "$DRM_SYSFS_DIR"/card*/device; do
+    for card_dir in "$DRM_SYSFS_DIR"/card[0-9]*/device; do
         [[ -d "$card_dir" ]] || continue
         [[ -r "$card_dir/vendor" ]] || continue
-        vendor="$(cat "$card_dir/vendor" 2>/dev/null)"
+        vendor="$(cat "$card_dir/vendor" 2>/dev/null || true)"
         [[ "$vendor" == "0x1002" ]] || continue
         vram=0
         if [[ -r "$card_dir/mem_info_vram_total" ]]; then
             vram="$(cat "$card_dir/mem_info_vram_total" 2>/dev/null || echo 0)"
         fi
+        [[ "$vram" =~ ^[0-9]+$ ]] || vram=0
         boot_vga=0
         [[ -r "$card_dir/boot_vga" ]] && boot_vga="$(cat "$card_dir/boot_vga" 2>/dev/null || echo 0)"
+        [[ "$boot_vga" =~ ^[0-9]+$ ]] || boot_vga=0
         if (( vram > 2147483648 && vram >= best_vram )) || { [[ "$boot_vga" == "0" ]] && (( vram >= best_vram )); }; then
             best_vram="$vram"
             best_dir="$card_dir"
@@ -618,9 +639,17 @@ VR_AUTO_MODE="${VR_AUTO_MODE:-1}"
 VR_AMD_POWER_PROFILE="${VR_AMD_POWER_PROFILE:-1}"
 VR_MODE_BIN="$(command -v vr-mode 2>/dev/null || true)"
 LACT_BIN="$(command -v lact 2>/dev/null || true)"
-VR_SESSIONS_FILE="${XDG_RUNTIME_DIR:-/tmp}/vr-run.sessions"
+_VR_STATE_DIR="${XDG_RUNTIME_DIR:-}"
+if [[ -n "$_VR_STATE_DIR" ]]; then
+    mkdir -p "$_VR_STATE_DIR" 2>/dev/null || _VR_STATE_DIR=""
+fi
+if [[ -z "$_VR_STATE_DIR" || ! -d "$_VR_STATE_DIR" ]]; then
+    _VR_STATE_DIR="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/steam-auto-profiler"
+    mkdir -p "$_VR_STATE_DIR" 2>/dev/null || true
+fi
+VR_SESSIONS_FILE="${_VR_STATE_DIR}/vr-run.sessions"
 VR_SESSIONS_LOCK="${VR_SESSIONS_FILE}.lock"
-VR_GPU_PROFILE_STATE="${XDG_RUNTIME_DIR:-/tmp}/vr-run.gpu-profile"
+VR_GPU_PROFILE_STATE="${_VR_STATE_DIR}/vr-run.gpu-profile"
 
 AMD_DGPU_SYSFS=""
 AMD_VR_PROFILE_INDEX=""
@@ -673,20 +702,28 @@ amd_vr_profile_status_label() {
 }
 
 apply_amd_vr_power_profile() {
-    local prev_profile prev_level prev_mode
+    local prev_profile prev_level prev_mode tmp_state
     case "$AMD_VR_PROFILE_METHOD" in
         lact)
             prev_profile="$("$LACT_BIN" cli profile get 2>/dev/null | head -n 1 || true)"
-            mkdir -p "$(dirname "$VR_GPU_PROFILE_STATE")"
-            printf 'METHOD=lact\nPREV_PROFILE=%s\n' "${prev_profile:-Default}" > "$VR_GPU_PROFILE_STATE"
+            if [[ ! -f "$VR_GPU_PROFILE_STATE" && "$prev_profile" != "VR" ]]; then
+                mkdir -p "$(dirname "$VR_GPU_PROFILE_STATE")"
+                tmp_state="$(mktemp "${VR_GPU_PROFILE_STATE}.XXXXXX")"
+                printf 'METHOD=lact\nPREV_PROFILE=%s\n' "${prev_profile:-Default}" > "$tmp_state"
+                mv -f "$tmp_state" "$VR_GPU_PROFILE_STATE"
+            fi
             "$LACT_BIN" cli profile set VR >/dev/null 2>&1 || true
             ;;
         sysfs)
             prev_level="$(cat "$AMD_DGPU_SYSFS/power_dpm_force_performance_level" 2>/dev/null || echo auto)"
             prev_mode="$(awk '/\*/{print $1; exit}' "$AMD_DGPU_SYSFS/pp_power_profile_mode" 2>/dev/null || echo 0)"
-            mkdir -p "$(dirname "$VR_GPU_PROFILE_STATE")"
-            printf 'METHOD=sysfs\nSYSFS_DIR=%s\nPREV_LEVEL=%s\nPREV_MODE=%s\n' \
-                "$AMD_DGPU_SYSFS" "$prev_level" "$prev_mode" > "$VR_GPU_PROFILE_STATE"
+            if [[ ! -f "$VR_GPU_PROFILE_STATE" && ! ( "$prev_level" == "manual" && "$prev_mode" == "$AMD_VR_PROFILE_INDEX" ) ]]; then
+                mkdir -p "$(dirname "$VR_GPU_PROFILE_STATE")"
+                tmp_state="$(mktemp "${VR_GPU_PROFILE_STATE}.XXXXXX")"
+                printf 'METHOD=sysfs\nSYSFS_DIR=%s\nPREV_LEVEL=%s\nPREV_MODE=%s\n' \
+                    "$AMD_DGPU_SYSFS" "$prev_level" "$prev_mode" > "$tmp_state"
+                mv -f "$tmp_state" "$VR_GPU_PROFILE_STATE"
+            fi
             printf '%s\n' "manual" > "$AMD_DGPU_SYSFS/power_dpm_force_performance_level" 2>/dev/null || true
             printf '%s\n' "$AMD_VR_PROFILE_INDEX" > "$AMD_DGPU_SYSFS/pp_power_profile_mode" 2>/dev/null || true
             ;;
@@ -843,10 +880,26 @@ cleanup_vr_mode() {
     with_vr_lock vr_sessions_release
 }
 
+# shellcheck disable=SC2317
+# shellcheck disable=SC2329
+on_vr_int() {
+    cleanup_vr_mode
+    exit 130
+}
+
+# shellcheck disable=SC2317
+# shellcheck disable=SC2329
+on_vr_term() {
+    cleanup_vr_mode
+    exit 143
+}
+
 if { [[ "$VR_AUTO_MODE" == "1" && -n "$VR_MODE_BIN" ]]; } ||
    [[ "$AMD_VR_PROFILE_METHOD" == "lact" || "$AMD_VR_PROFILE_METHOD" == "sysfs" ]]; then
     VR_MODE_ACTIVE=1
-    trap cleanup_vr_mode EXIT INT TERM
+    trap cleanup_vr_mode EXIT
+    trap on_vr_int INT
+    trap on_vr_term TERM
     with_vr_lock vr_sessions_acquire
 fi
 

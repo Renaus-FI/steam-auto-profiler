@@ -19,6 +19,7 @@ fi
 
 DRY_RUN=0
 HOOK_MODE=0
+USER_ONLY_MODE=0
 TARGET_USER=""
 
 usage() {
@@ -51,6 +52,10 @@ while (($#)); do
             ;;
         --hook)
             HOOK_MODE=1
+            shift
+            ;;
+        --user-only)
+            USER_ONLY_MODE=1
             shift
             ;;
         --user|-u)
@@ -101,8 +106,12 @@ clean_target() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "[DRY-RUN] Would remove ($label): $target"
     else
-        rm -rf -- "$target"
-        echo "[CLEAN] Removed ($label): $target"
+        if rm -rf -- "$target" 2>/dev/null; then
+            echo "[CLEAN] Removed ($label): $target"
+        else
+            echo "[WARN] Failed to remove ($label): $target" >&2
+            return 0
+        fi
     fi
     CLEANED_COUNT=$((CLEANED_COUNT + 1))
 }
@@ -142,8 +151,13 @@ discover_steam_libraries() {
 }
 
 is_steam_running() {
+    local target_user="${1:-}"
     command -v pgrep >/dev/null 2>&1 || return 1
-    pgrep -x steam >/dev/null 2>&1
+    if [[ "$(id -u)" -eq 0 && -n "$target_user" ]]; then
+        pgrep -u "$target_user" -x steam >/dev/null 2>&1
+    else
+        pgrep -x steam >/dev/null 2>&1
+    fi
 }
 
 clean_user_shaders() {
@@ -195,7 +209,7 @@ clean_user_shaders() {
 
     # Phase 2: Steam shadercache/* and game DXVK/VKD3D/DirectX/Unreal caches
     local pending_flag="$user_state/pending-shader-cleanup"
-    if is_steam_running; then
+    if is_steam_running "$username"; then
         echo "[INFO] Steam is currently running; cleaned driver/Mesa caches only and deferred Steam shadercache cleanup."
         if [[ "$DRY_RUN" -eq 1 ]]; then
             echo "[DRY-RUN] Would write pending cleanup flag: $pending_flag"
@@ -229,24 +243,24 @@ clean_user_shaders() {
                 clean_target "$pfx_local/AMD/VkCache" "amd-vkcache"
                 clean_target "$pfx_local/NVIDIA/DXCache" "nvidia-dxcache"
                 clean_target "$pfx_local/NVIDIA/GLCache" "nvidia-glcache"
-                while IFS= read -r match; do
+                while IFS= read -r -d '' match; do
                     [[ -n "$match" ]] || continue
                     clean_target "$match" "prefix-shader-cache"
                 done < <(
                     find "$pfx_local" -maxdepth 5 \
                         -type d \( -iname '*prismlauncher*' -o -iname 'shaderpacks' \) -prune -o \
-                        -type f \( -iname '*.ushaderprecache' -o -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*PipelineCache*.upipelinecache' \) -print 2>/dev/null || true
+                        -type f \( -iname '*.ushaderprecache' -o -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*PipelineCache*.upipelinecache' \) -print0 2>/dev/null || true
                 )
             done
         fi
         if [[ -d "$lib/steamapps/common" ]]; then
-            while IFS= read -r match; do
+            while IFS= read -r -d '' match; do
                 [[ -n "$match" ]] || continue
                 clean_target "$match" "game-shader-cache"
             done < <(
                 find "$lib/steamapps/common" -maxdepth 4 \
                     -type d \( -iname '*prismlauncher*' -o -iname 'shaderpacks' \) -prune -o \
-                    -type f \( -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*.ushaderprecache' -o -iname '*PipelineCache*.upipelinecache' \) -print 2>/dev/null || true
+                    -type f \( -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*.ushaderprecache' -o -iname '*PipelineCache*.upipelinecache' \) -print0 2>/dev/null || true
             )
         fi
     done < <(discover_steam_libraries "$user_home")
@@ -263,6 +277,35 @@ clean_user_shaders() {
     (( prev_nullglob == 1 )) || shopt -u nullglob
 }
 
+run_as_target_user() {
+    local target_user="$1" target_home="$2"
+    local -a extra_args=(--user-only)
+    [[ "$DRY_RUN" -eq 1 ]] && extra_args+=(--dry-run)
+    [[ "$HOOK_MODE" -eq 1 ]] && extra_args+=(--hook)
+    if [[ "$(id -u)" -eq 0 && "$target_user" != "root" && "$USER_ONLY_MODE" -eq 0 ]]; then
+        local self_path
+        self_path="$(realpath "$0" 2>/dev/null || printf '%s' "$0")"
+        if command -v runuser >/dev/null 2>&1; then
+            HOME="$target_home" runuser -u "$target_user" -- env HOME="$target_home" "$self_path" "${extra_args[@]}"
+            return $?
+        elif command -v su >/dev/null 2>&1; then
+            # shellcheck disable=SC2016
+            su -s /bin/bash "$target_user" -c 'HOME="$1" exec "$2" "${@:3}"' -- _ "$target_home" "$self_path" "${extra_args[@]}"
+            return $?
+        fi
+        echo "[WARN] Neither runuser nor su available; skipping root-privileged cleanup for user '${target_user}' to prevent symlink traversal." >&2
+        return 0
+    fi
+    clean_user_shaders "$target_user" "$target_home"
+}
+
+if [[ "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+    _sap_clean_lock_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/steam-auto-profiler"
+    mkdir -p "$_sap_clean_lock_dir" 2>/dev/null || true
+    exec 8>"$_sap_clean_lock_dir/clean-shaders.lock" 2>/dev/null || true
+    flock -n 8 2>/dev/null || true
+fi
+
 CURRENT_USER="$(id -un)"
 if [[ -n "$TARGET_USER" ]]; then
     if [[ "$TARGET_USER" == "$CURRENT_USER" && -n "${HOME:-}" && -d "$HOME" ]]; then
@@ -274,23 +317,23 @@ if [[ -n "$TARGET_USER" ]]; then
         echo "Error: could not resolve home directory for user '$TARGET_USER'." >&2
         exit 1
     fi
-    clean_user_shaders "$TARGET_USER" "$TARGET_HOME"
+    run_as_target_user "$TARGET_USER" "$TARGET_HOME"
 elif [[ "$(id -u)" -eq 0 ]]; then
     if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         SUDO_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
-        [[ -n "$SUDO_HOME" ]] && clean_user_shaders "$SUDO_USER" "$SUDO_HOME"
+        [[ -n "$SUDO_HOME" ]] && run_as_target_user "$SUDO_USER" "$SUDO_HOME"
     else
         while IFS=: read -r pw_user _ pw_uid _ _ pw_home _; do
             [[ "$pw_uid" =~ ^[0-9]+$ ]] || continue
             (( pw_uid >= 1000 && pw_uid < 65534 )) || continue
             [[ -d "$pw_home" ]] || continue
             if [[ "$pw_home" == /home/* || -d "$pw_home/.cache" || -d "$pw_home/.local/share/Steam" ]]; then
-                clean_user_shaders "$pw_user" "$pw_home"
+                run_as_target_user "$pw_user" "$pw_home"
             fi
         done < <(getent passwd 2>/dev/null || cat /etc/passwd)
     fi
 else
-    clean_user_shaders "$CURRENT_USER" "$HOME"
+    clean_user_shaders "$CURRENT_USER" "${HOME:-}"
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then

@@ -12,6 +12,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Opt-in, non-clobbering OpenAL Soft HRTF control (`USE_OPENAL_HRTF=0|1|auto`, default `0`) that preserves existing caller `ALSOFT_CONF`, `~/.alsoftrc`, and `~/.config/alsoft.conf` while keeping `ALSOFT_DRIVERS=pipewire`.
 - Actionable `--doctor` hints for untagged virtual filter-chain sinks and concise double-HRTF reminders across `--doctor`, `--inspect`, `--dry-run`, and `steam-auto-ui`.
 - Tri-state `USE_SPATIAL_SOUND` (`auto|1|0`) and `USE_OPENAL_HRTF` (`0|auto|1`) selectors in `steam-auto-ui` (GUI combo boxes, TUI hotkeys `S`/`H`, `preview_env()`, and all 27 `_I18N_PACKS` locales).
+- Shared declarative rules registry (`share/rules.json`, installed to `$XDG_DATA_HOME/steam-auto-profiler/` and `/usr/local/share/steam-auto-profiler/` under `--with-net-boost`) with fail-open fallbacks across all Bash and Python tools.
+- 3-layer self-invalidating hardware/audio/app cache (`hw.env`, `audio.env`, `app-<APPID>.env`; bypass with `SAP_NO_CACHE=1`), cutting warm `steam-auto-run --dry-run` startup latency from ~212–244 ms down to ~50 ms.
+- Structured `steam-auto-run --dry-run --json <APPID>` wired into `steam-auto-ui` `preview_env_structured()` (with safe plain-text fallback and GUI extra-key preservation).
+- Self-healing `recovery-*.state` expiry & archiving on Proton/Mesa version upgrades or >30 days age (preserving legacy timestamp-less states).
+- Read-only `PROTON_*` contract drift check in `steam-auto-proton-update` (`--audit-contract` + `.sap-managed.json`) and `steam-auto-run --doctor`.
+- Sanitized diagnostic bundle `steam-auto-run --export-diag [APPID] [--output PATH] [--vr]` and safe user-space cleanup `steam-auto-run --doctor --clean-stale`.
+- Unified verification entrypoint (`scripts/check.sh`), upgraded CI workflow (`.github/workflows/ci.yml`), and `.github/dependabot.yml`.
+
+### Security & Fixed
+- `bin/steam-auto-clean-shaders`: drop root privileges via `runuser`/`su` for per-user cleanup, eliminating symlink traversal & arbitrary `chown` escalation in pacman hook mode.
+- `install.sh`: validate `USER_NAME` and stage `sudoers` via `mktemp` + `chmod 440` + `visudo -cf` before installing; clean up partial GUI venv on `pip` failure.
+- `bin/steam-auto-sync`: atomic `fsync` + `os.replace()` writes for `localconfig.vdf`, safe `acquire_sync_lock()` on empty `XDG_RUNTIME_DIR`, Steam re-check under lock, `TimeoutExpired` handling, and shared `profiles.lock`.
+- `bin/steam-auto-proton-update`: `flock` serialization, pre-replace running-game deferral, backup outside `stage_dir` with rollback on failure, temp symlink cleanup, `pgrep` timeout, `fsync` + `0644` config writes, and SUID/SGID tar stripping.
+- `bin/steam-net-boost`: reject `.`/leading-`-` interfaces, survive non-EEE NICs under `set -euo pipefail`, atomic state updates, and live pidfile recounting.
+- `bin/vr-run`: UID-safe runtime/state dir (no `/tmp` fallback), hybrid AMD iGPU + NVIDIA dGPU detection, proper `INT`/`TERM` exit traps, and non-clobbering AMD VR power profile backup.
+- `bin/steam-auto-run` / `bin/steam-auto-detect`: allow `;` strictly in `DXVK_CONFIG` / `PROTON_OPTISCALER_CONFIG`, fix `pw-dump` link ID coercion, fix `AUTO_HDR_STATE` typo, fix RDNA 4 `AUTO_TRANSFER_QUEUE` fallback, and guard GUI popups during `--dry-run`.
 
 ## [2.6.1] - 2026-12-19
 
@@ -147,6 +163,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial release: `steam-auto-run`, `steam-auto-detect`, and `steam-auto-sync` with a CachyOS system doctor, self-healing launch profiles, FSR 4 detection, Steam library sync, and CI.
 
+[Unreleased]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.6.1...HEAD
+[2.6.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.6.0...v2.6.1
+[2.6.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.5...v2.5.0
 [2.4.5]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.4...v2.4.5
 [2.4.4]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.3...v2.4.4

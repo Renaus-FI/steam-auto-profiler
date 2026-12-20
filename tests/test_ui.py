@@ -1066,13 +1066,18 @@ class UiTests(unittest.TestCase):
         supported_codes = {code for code, _ in ui.SUPPORTED_LANGUAGES}
         self.assertEqual(supported_codes, expected_langs)
 
+        import re
+
         en_keys = set(ui.TRANSLATIONS["en"].keys())
         self.assertEqual(en_keys, set(ui._I18N_KEYS))
+        placeholder_re = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+        en_placeholders = {k: set(placeholder_re.findall(v)) for k, v in ui.TRANSLATIONS["en"].items()}
         for code in expected_langs:
             self.assertIn(code, ui.TRANSLATIONS)
             self.assertEqual(set(ui.TRANSLATIONS[code].keys()), en_keys, f"Key mismatch in {code}")
             for k, val in ui.TRANSLATIONS[code].items():
                 self.assertTrue(isinstance(val, str) and val.strip(), f"Empty translation {code}.{k}")
+                self.assertEqual(set(placeholder_re.findall(val)), en_placeholders[k], f"Placeholder mismatch in {code}.{k}")
             # Verify fallback for unknown key gracefully returns key itself
             self.assertEqual(ui.tr(code, "__nonexistent_key__"), "__nonexistent_key__")
             # v2.4.0: Verify AFMF toggle, locked tooltip, presets and preview keys exist in all 27 languages
@@ -1166,7 +1171,13 @@ class UiTests(unittest.TestCase):
 
         # Ensure zero hardcoded personal home paths in repo source/docs/tests
         home_re = re.compile(r"/home/(?!user\b)[a-z_][a-z0-9_-]{2,}\b")
-        for scan_root in (ROOT / "bin", ROOT / "docs", ROOT / "tests", ROOT / "install.sh", ROOT / "README.md"):
+        for scan_root in (
+            ROOT / "bin", ROOT / "docs", ROOT / "tests", ROOT / "share", ROOT / "scripts",
+            ROOT / "install.sh", ROOT / "README.md", ROOT / "CHANGELOG.md",
+            ROOT / "CONTRIBUTING.md", ROOT / "SECURITY.md",
+        ):
+            if not scan_root.exists():
+                continue
             paths = [scan_root] if scan_root.is_file() else [p for p in scan_root.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
             for p in paths:
                 self.assertIsNone(
@@ -1282,14 +1293,29 @@ class UiTests(unittest.TestCase):
         ui = _load_ui_module()
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
-            mock_run = home / "mock-steam-auto-run"
-            mock_run.write_text(
+            mock_run_plain = home / "mock-steam-auto-run-plain"
+            mock_run_plain.write_text(
                 "#!/bin/sh\n"
                 'printf "ARGS:%s\\n" "$*"\n'
                 "env | grep -E '^(USE_[A-Z0-9_]+|VRR_CAP|NO_GUI|LD_PRELOAD)=' | sort\n",
                 encoding="utf-8",
             )
-            mock_run.chmod(0o755)
+            mock_run_plain.chmod(0o755)
+            mock_run_json = home / "mock-steam-auto-run-json"
+            mock_run_json.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "if '--json' not in sys.argv:\n"
+                "    print('ARGS:' + ' '.join(sys.argv[1:]))\n"
+                "    sys.exit(0)\n"
+                "print(json.dumps({\n"
+                "    'schema_version': 1, 'appid': '361420', 'class': 'standard',\n"
+                "    'compat_tokens': ['wayland'], 'guards': ['test-guard'],\n"
+                "    'env': {'USE_BLEEDING_EDGE': os.environ.get('USE_BLEEDING_EDGE', ''), 'USE_XWAYLAND': os.environ.get('USE_XWAYLAND', ''), 'NO_GUI': os.environ.get('NO_GUI', ''), 'SHARPEN_PRESET': os.environ.get('SHARPEN_PRESET', '')}\n"
+                "}))\n",
+                encoding="utf-8",
+            )
+            mock_run_json.chmod(0o755)
 
             orig_xdg = os.environ.get("XDG_CONFIG_HOME")
             orig_ld = os.environ.get("LD_PRELOAD")
@@ -1297,13 +1323,26 @@ class UiTests(unittest.TestCase):
             os.environ.pop("LD_PRELOAD", None)
             try:
                 backend = ui.ProfilerBackend(home=home)
-                backend.find_tool = lambda name: str(mock_run) if name == "steam-auto-run" else None
-                out = backend.preview_env(
+                # 1) Plain-text fallback compatibility
+                backend.find_tool = lambda name: str(mock_run_plain) if name == "steam-auto-run" else None
+                res_plain = backend.preview_env_structured(
                     "361420",
                     {
                         "USE_BLEEDING_EDGE": "0",
                         "USE_XWAYLAND": "1",
                         "VRR_CAP": "",
+                        "LD_PRELOAD": "/tmp/evil.so",
+                    },
+                )
+                out = res_plain["raw"]
+                # 2) Structured --dry-run --json path
+                backend.find_tool = lambda name: str(mock_run_json) if name == "steam-auto-run" else None
+                res_json = backend.preview_env_structured(
+                    "361420",
+                    {
+                        "USE_BLEEDING_EDGE": "0",
+                        "USE_XWAYLAND": "1",
+                        "SHARPEN_PRESET": "sharp-taa",
                         "LD_PRELOAD": "/tmp/evil.so",
                     },
                 )
@@ -1315,12 +1354,16 @@ class UiTests(unittest.TestCase):
                 if orig_ld is not None:
                     os.environ["LD_PRELOAD"] = orig_ld
 
+            self.assertEqual(res_plain["format"], "text")
             self.assertIn("ARGS:--dry-run 361420", out)
             self.assertIn("USE_BLEEDING_EDGE=0", out)
             self.assertIn("USE_XWAYLAND=1", out)
             self.assertIn("NO_GUI=1", out)
             self.assertNotIn("VRR_CAP=", out)
             self.assertNotIn("LD_PRELOAD=/tmp/evil.so", out)
+            self.assertEqual(res_json["format"], "json")
+            self.assertEqual(res_json["data"]["env"]["SHARPEN_PRESET"], "sharp-taa")
+            self.assertIn("Guard: test-guard", res_json["raw"])
             self.assertFalse((home / ".config" / "steam-auto-profiler" / "profiles").exists())
 
     def test_godot_and_defilade_smart_defaults(self):

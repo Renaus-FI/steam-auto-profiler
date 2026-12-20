@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import curses
+import fcntl
 import importlib
 import json
 import os
@@ -29,11 +31,86 @@ SKIP_TITLE_RE = re.compile(
     r"Wallpaper Engine|Lossless Scaling|SteamVR\b)",
     re.I,
 )
-IGNORED_APPIDS = {
-    "228980", "250820", "4690330",
-    "1070560", "1391110", "1628350", "4183110",
-    "1161040", "1826330", "3086180",
-}
+def _load_rules_registry() -> dict[str, Any]:
+    script_dir = Path(__file__).resolve().parent
+    env_rules = os.environ.get("SAP_RULES_FILE", "").strip()
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_base = Path(xdg_data) if xdg_data else Path.home() / ".local/share"
+    candidates: list[Path] = []
+    if env_rules:
+        candidates.append(Path(env_rules))
+    candidates.extend([
+        script_dir.parent / "share" / "rules.json",
+        data_base / "steam-auto-profiler" / "rules.json",
+        Path("/usr/local/share/steam-auto-profiler/rules.json"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("schema_version") == 1:
+                    return data
+        except (OSError, json.JSONDecodeError):
+            continue
+    return {}
+
+
+RULES_REGISTRY = _load_rules_registry()
+_GPU_PCI = RULES_REGISTRY.get("gpu_pci") if isinstance(RULES_REGISTRY.get("gpu_pci"), dict) else {}
+_PER_APPID_RULES = RULES_REGISTRY.get("per_appid_rules") if isinstance(RULES_REGISTRY.get("per_appid_rules"), dict) else {}
+
+_RDNA3_IDS = [str(x) for x in (_GPU_PCI.get("rdna3_ids") or ["744C", "745E", "747E", "7480", "740F"])]
+_RDNA4_IDS = [str(x) for x in (_GPU_PCI.get("rdna4_ids") or ["7550", "7590"])]
+RDNA3_PCI_RE = re.compile(r"PCI_ID=1002:(" + "|".join(re.escape(x) for x in _RDNA3_IDS) + r")", re.I)
+RDNA4_PCI_RE = re.compile(r"PCI_ID=1002:(" + "|".join(re.escape(x) for x in _RDNA4_IDS) + r")", re.I)
+
+IGNORED_APPIDS = set(
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("ignored_appids")
+        or (
+            "228980", "250820", "4690330",
+            "1070560", "1391110", "1628350", "4183110",
+            "1161040", "1826330", "3086180",
+        )
+    )
+)
+ANTICHEAT_APPIDS = set(
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("anticheat_appids")
+        or (
+            "594650", "730", "570", "252490", "304390", "393380", "553850",
+            "581320", "1085660", "1172470", "1172620", "1874880", "1938090",
+            "2051620", "2073850", "2100280", "2357570", "2479810", "2767030", "2887580",
+        )
+    )
+)
+LOCK_AFMF_APPIDS = {
+    str(aid)
+    for aid, cfg in _PER_APPID_RULES.items()
+    if isinstance(cfg, dict) and cfg.get("lock_afmf")
+} or {"594650", "2483190", "548430", "2668510", "1174180"}
+RETIRED_PROTON_VARS = set(
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("retired_proton_vars")
+        or (
+            "PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST",
+            "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV",
+            "PROTON_FSR3_UPGRADE", "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING",
+        )
+    )
+)
+_PREVIEW_ENV_ALLOW_RE = re.compile(
+    r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|AUTO_PRESET|SHARPEN_PRESET|VRR_CAP|PROTON_[A-Z0-9_]+|"
+    r"WINE_SPATIAL_SOUND|WINE_AUDIO_DRIVER|FSR4_MODEL|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|"
+    r"DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|"
+    r"DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_CONFIG|VKD3D_LOW_LATENCY_OFFSET|RADV_PERFTEST|"
+    r"MLFG_UPGRADE|CONSERVATIVE|SAFE_BASELINE|KEEP_OVERLAY|NO_OVERLAY|GAME_PERFORMANCE|"
+    r"WAYLANDDRV_SHORTCUT_INHIBIT)"
+)
+_FORMAT_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 VENDOR_NAMES = {
     "0x1002": "AMD",
@@ -1530,7 +1607,7 @@ def validate_profile(
         norm[key] = "1" if val in ("1", "true", "TRUE", "yes") else "0"
 
     vrr_raw = str(norm.get("VRR_CAP", "")).strip()
-    if vrr_raw and not vrr_raw.isdigit():
+    if vrr_raw and not (vrr_raw.isascii() and vrr_raw.isdigit()):
         warnings.append(f"Invalid VRR_CAP '{vrr_raw}'; cleared to Auto.")
         vrr_raw = ""
     norm["VRR_CAP"] = vrr_raw
@@ -2082,9 +2159,9 @@ class ProfilerBackend:
                     found_amd = True
                     uevent = dev / "uevent"
                     utext = uevent.read_text(encoding="utf-8", errors="ignore") if uevent.is_file() else ""
-                    if re.search(r"PCI_ID=1002:(744C|745E|747E|7480|740F)", utext, re.I):
+                    if RDNA3_PCI_RE.search(utext):
                         is_rdna3 = True
-                    if re.search(r"PCI_ID=1002:(7550|7590)", utext, re.I):
+                    if RDNA4_PCI_RE.search(utext):
                         is_rdna4 = True
                 elif v == "0x10de":
                     found_nvidia = True
@@ -2177,7 +2254,7 @@ class ProfilerBackend:
                 continue
             try:
                 entries = list(root.iterdir())
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 continue
             for entry in entries:
                 if self._is_proton_cachyos_slr_dir(entry):
@@ -2305,11 +2382,7 @@ class ProfilerBackend:
                     except json.JSONDecodeError:
                         pass
 
-        known_anticheat = {
-            "594650", "730", "570", "252490", "304390", "393380", "553850",
-            "581320", "1085660", "1172470", "1172620", "1874880", "1938090",
-            "2051620", "2073850", "2100280", "2357570", "2479810", "2767030", "2887580",
-        }
+        known_anticheat = ANTICHEAT_APPIDS
         is_hunt = aid == "594650"
         is_fh6 = aid == "2483190"
         is_drg = aid == "548430"
@@ -2429,22 +2502,46 @@ class ProfilerBackend:
         parsed, _ = self._parse_env_file(self.global_config_path)
         return parsed
 
+    @contextlib.contextmanager
+    def _profiles_lock(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self.state_dir / "profiles.lock"
+        with lock_path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    @staticmethod
+    def _sanitize_env_value(key: str, value: str) -> str:
+        clean = str(value).replace("\r", "").replace("\n", "").strip()
+        if "$(" in clean or "`" in clean:
+            return ""
+        if ";" in clean and key not in ("DXVK_CONFIG", "PROTON_OPTISCALER_CONFIG"):
+            clean = clean.replace(";", "")
+        return clean
+
     def save_global_config(self, profile: dict[str, str]) -> tuple[Path, list[str]]:
         norm, warnings = validate_profile(profile, "standard")
         self.config_dir.mkdir(parents=True, exist_ok=True)
-        lines = [f"{key}={norm[key]}" for key, _ in PROFILE_TOGGLES]
-        lines.append(f"VRR_CAP={norm.get('VRR_CAP', '')}")
+        lines = [f"{key}={self._sanitize_env_value(key, norm[key])}" for key, _ in PROFILE_TOGGLES]
+        lines.append(f"VRR_CAP={self._sanitize_env_value('VRR_CAP', norm.get('VRR_CAP', ''))}")
         managed = {key for key, _ in PROFILE_TOGGLES} | {"VRR_CAP", "PARTIAL_PROFILE"}
         for key, value in sorted(norm.items()):
-            if key not in managed and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-                lines.append(f"{key}={value}")
-        self._atomic_write_text(self.global_config_path, "\n".join(lines) + "\n", mode=0o644)
+            if key not in managed and key not in RETIRED_PROTON_VARS and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                sval = self._sanitize_env_value(key, value)
+                if sval != "" or value == "":
+                    lines.append(f"{key}={sval}")
+        with self._profiles_lock():
+            self._atomic_write_text(self.global_config_path, "\n".join(lines) + "\n", mode=0o644)
         return self.global_config_path, warnings
 
     def reset_global_config(self) -> str:
-        if self.global_config_path.exists():
-            self.global_config_path.unlink()
-            return f"Removed global config {self.global_config_path}"
+        with self._profiles_lock():
+            if self.global_config_path.exists():
+                self.global_config_path.unlink()
+                return f"Removed global config {self.global_config_path}"
         return "No saved global config"
 
     def load_profile(self, appid: str, game: dict[str, Any] | None = None) -> dict[str, str]:
@@ -2506,13 +2603,16 @@ class ProfilerBackend:
         norm, warnings = validate_profile(profile, game_class, appid=appid)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         path = self.profile_dir / f"{appid}.env"
-        lines = [f"{key}={norm[key]}" for key, _ in PROFILE_TOGGLES]
-        lines.append(f"VRR_CAP={norm.get('VRR_CAP', '')}")
+        lines = [f"{key}={self._sanitize_env_value(key, norm[key])}" for key, _ in PROFILE_TOGGLES]
+        lines.append(f"VRR_CAP={self._sanitize_env_value('VRR_CAP', norm.get('VRR_CAP', ''))}")
         managed = {key for key, _ in PROFILE_TOGGLES} | {"VRR_CAP", "PARTIAL_PROFILE"}
         for key, value in sorted(norm.items()):
-            if key not in managed and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-                lines.append(f"{key}={value}")
-        self._atomic_write_text(path, "\n".join(lines) + "\n", mode=0o644)
+            if key not in managed and key not in RETIRED_PROTON_VARS and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                sval = self._sanitize_env_value(key, value)
+                if sval != "" or value == "":
+                    lines.append(f"{key}={sval}")
+        with self._profiles_lock():
+            self._atomic_write_text(path, "\n".join(lines) + "\n", mode=0o644)
         return path, warnings
 
     def _read_compat_tool_mapping(self, config_vdf: Path | str | None = None) -> tuple[bool, dict[str, str]]:
@@ -2621,7 +2721,7 @@ class ProfilerBackend:
                 continue
             try:
                 entries = sorted(root.iterdir())
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 continue
             for entry in entries:
                 if not entry.is_dir():
@@ -2765,13 +2865,59 @@ class ProfilerBackend:
         _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env)
         return out
 
-    def preview_env(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> str:
+    @staticmethod
+    def _format_preview_json(data: dict[str, Any]) -> str:
+        guards = data.get("guards") or []
+        tokens = data.get("compat_tokens") or []
+        sa = data.get("spatial_audio") or {}
+        rec = data.get("recovery") or {}
+        lines = [
+            "Steam Auto-Profiler dry run",
+            f"AppID: {data.get('appid', 'unknown')}",
+            f"Runtime target: {data.get('runtime_target', 'proton')}",
+            f"Proton flavor: {data.get('proton_flavor', 'unknown')}",
+            f"Session: {data.get('session', 'wayland')}",
+            f"HDR: {data.get('hdr', 0)}",
+            f"NTSync: {data.get('ntsync', 0)}",
+            f"sched-ext: {data.get('sched_ext', 'inactive')}",
+            f"game-performance: {data.get('game_performance', 1)}",
+            f"Anti-cheat: {data.get('anticheat', 0)}",
+            f"Profile source: {data.get('profile_source', 'auto')}",
+            f"Launcher client: {data.get('launcher_client', 'steam')}",
+            f"Overlay mode: {data.get('overlay_mode', 'disabled')}",
+            f"Class: {data.get('class', 'standard')}",
+            f"GPU: {data.get('gpu', 'unknown')}",
+            f"VRR cap: {data.get('vrr_cap', 0)}",
+            f"Compat tokens: {','.join(tokens) if tokens else 'none'}",
+        ]
+        if data.get("cache_status"):
+            lines.append(f"Cache: {data['cache_status']}")
+        if rec.get("stage", 0):
+            lines.append(f"Recovery state: Stage {rec.get('stage')} ({rec.get('mode', 'none')}; crashes={rec.get('crashes', 0)})")
+        if rec.get("expired_archived"):
+            lines.append("Recovery notice: stale recovery state expired & archived")
+        for g in guards:
+            lines.append(f"Guard: {g}")
+        if sa:
+            lines.append(
+                f"Spatial audio: {sa.get('enabled', 0)} "
+                f"(reason={sa.get('reason', 'none')}, sink={sa.get('sink') or 'none'})"
+            )
+        lines.append("Exported launch variables:")
+        env_map = data.get("env") if isinstance(data.get("env"), dict) else {}
+        for k in sorted(env_map):
+            lines.append(f"{k}={env_map[k]}")
+        return "\n".join(lines) + "\n"
+
+    def preview_env_structured(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> dict[str, Any]:
         if is_vr:
-            return self.dry_run(appid, is_vr=True)
+            raw = self.dry_run(appid, is_vr=True)
+            return {"format": "text", "ok": True, "data": None, "stderr": "", "raw": raw}
         run_bin = self.find_tool("steam-auto-run")
         if not run_bin:
-            return "steam-auto-run not found."
+            return {"format": "text", "ok": False, "data": None, "stderr": "", "raw": "steam-auto-run not found."}
         env = os.environ.copy()
+        env["HOME"] = str(self.home)
         env["NO_GUI"] = "1"
         for key, value in profile.items():
             if not isinstance(key, str):
@@ -2779,10 +2925,28 @@ class ProfilerBackend:
             val = "" if value is None else str(value).strip()
             if not val:
                 continue
-            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+|WINE_SPATIAL_SOUND|FSR4_MODEL|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|MLFG_UPGRADE)", key):
+            if _PREVIEW_ENV_ALLOW_RE.fullmatch(key):
                 env[key] = val
-        _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
-        return out
+        rc, stdout, stderr, err = self._run_proc([run_bin, "--dry-run", "--json", appid], env=env, timeout=10)
+        if err is None and rc == 0 and stdout.strip():
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict) and isinstance(parsed.get("env"), dict) and "appid" in parsed:
+                    return {
+                        "format": "json",
+                        "ok": True,
+                        "data": parsed,
+                        "stderr": stderr.strip(),
+                        "raw": self._format_preview_json(parsed),
+                    }
+            except json.JSONDecodeError:
+                pass
+        # Safe fallback for older steam-auto-run or plain-text test mocks
+        fb_rc, fb_out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
+        return {"format": "text", "ok": fb_rc == 0, "data": None, "stderr": "", "raw": fb_out}
+
+    def preview_env(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> str:
+        return str(self.preview_env_structured(appid, profile, is_vr=is_vr).get("raw", ""))
 
     def list_benchmarks(self, appid: str | None = None) -> list[dict[str, Any]]:
         if not self.benchmark_dir.is_dir():
@@ -3094,7 +3258,14 @@ class ProfilerBackend:
     def list_logs(self) -> list[Path]:
         if not self.state_dir.is_dir():
             return []
-        return sorted(self.state_dir.glob("last-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+        entries: list[tuple[float, Path]] = []
+        for p in self.state_dir.glob("last-*.log"):
+            try:
+                entries.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        entries.sort(key=lambda item: item[0], reverse=True)
+        return [p for _, p in entries]
 
     def read_log(self, path: Path) -> dict[str, Any]:
         text = path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
@@ -3231,7 +3402,7 @@ def _notify_gui_launch_error(message: str) -> None:
             try:
                 subprocess.run([exe, *cmd[1:]], env=clean_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
                 return
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 continue
 
 
@@ -3322,9 +3493,15 @@ def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
     assert validate_profile({}, "standard")[0]["USE_OPENAL_HRTF"] == "0"
 
     active_lang = normalize_lang(lang)
+    en_pack = TRANSLATIONS["en"]
+    en_placeholders = {k: set(_FORMAT_PLACEHOLDER_RE.findall(v)) for k, v in en_pack.items()}
     for code, _ in SUPPORTED_LANGUAGES:
         assert code in TRANSLATIONS
         assert len(TRANSLATIONS[code]) == len(_I18N_KEYS)
+        for k, val in TRANSLATIONS[code].items():
+            assert set(_FORMAT_PLACEHOLDER_RE.findall(val)) == en_placeholders[k], (
+                f"i18n placeholder mismatch in {code}.{k}"
+            )
 
     qt_name, _ = detect_qt_binding()
     tools = {
@@ -3603,6 +3780,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     games_cache: list[dict[str, Any]] = []
     filtered_games: list[dict[str, Any]] = []
     current_game: dict[str, Any] = {}
+    loaded_profile_base: dict[str, str] = {}
     updating_ui = False
     library_worker: Any = None
     library_in_flight = False
@@ -3657,7 +3835,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     preview_timer.timeout.connect(start_preview)
 
     def collect_editor_profile() -> dict[str, str]:
-        prof = {key: ("1" if cb.isChecked() else "0") for key, cb in checkboxes.items()}
+        prof = dict(loaded_profile_base)
+        for key, cb in checkboxes.items():
+            prof[key] = "1" if cb.isChecked() else "0"
         if sc_combo is not None:
             prof["USE_STEAM_CONTROLLER"] = str(sc_combo.currentData() or "auto")
         if sp_combo is not None:
@@ -3671,7 +3851,8 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         if not game:
             return False
         g_cls = str(game.get("class", "standard"))
-        return g_cls in ("competitive-anticheat", "vr") or bool(game.get("is_vr")) or str(game.get("appid", "")) == "594650"
+        aid = str(game.get("appid", ""))
+        return g_cls in ("competitive-anticheat", "vr") or bool(game.get("is_vr")) or aid in LOCK_AFMF_APPIDS
 
     def update_afmf_lock_state() -> None:
         afmf_cb = checkboxes.get("USE_AFMF")
@@ -3826,6 +4007,8 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         else:
             upscaler_badge.setStyleSheet("color: #64748b;")
         prof = backend.load_profile(current_game["appid"], game=current_game)
+        loaded_profile_base.clear()
+        loaded_profile_base.update(prof)
         norm, warns = validate_profile(
             prof,
             current_game.get("class", "standard"),
@@ -3869,6 +4052,8 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         current_game["has_profile"] = False
         populate_table()
         prof = backend.load_profile(current_game["appid"], game=current_game)
+        loaded_profile_base.clear()
+        loaded_profile_base.update(prof)
         norm, warns = validate_profile(
             prof,
             current_game.get("class", "standard"),
@@ -4644,8 +4829,8 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         cur["has_profile"] = True
                         status_msg = f"Saved {path}" + (f" ({warns[0]})" if warns else "")
                     elif ch == ord("p"):
-                        output_lines = backend.dry_run(cur["appid"], is_vr=cur["is_vr"]).splitlines()
-                        status_msg = f"Dry-run refreshed for {cur['appid']}"
+                        output_lines = backend.preview_env(cur["appid"], profile_cache, is_vr=cur["is_vr"]).splitlines()
+                        status_msg = f"Preview refreshed for {cur['appid']}"
                     elif ch == ord("R"):
                         status_msg = backend.reset_profile(cur["appid"])
                         cur["has_profile"] = False

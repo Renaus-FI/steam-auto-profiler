@@ -12,9 +12,37 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 import zlib
 from pathlib import Path
+
+
+def _load_rules_registry():
+    script_dir = Path(__file__).resolve().parent
+    env_rules = os.environ.get("SAP_RULES_FILE", "").strip()
+    data_xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_base = Path(data_xdg) if data_xdg else Path.home() / ".local/share"
+    candidates = []
+    if env_rules:
+        candidates.append(Path(env_rules))
+    candidates.extend([
+        script_dir.parent / "share" / "rules.json",
+        data_base / "steam-auto-profiler" / "rules.json",
+        Path("/usr/local/share/steam-auto-profiler/rules.json"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("schema_version") == 1:
+                    return data
+        except (OSError, json.JSONDecodeError):
+            continue
+    return {}
+
+
+RULES_REGISTRY = _load_rules_registry()
 
 
 def parse_vdf(text):
@@ -109,16 +137,34 @@ MANAGED_ENV_PREFIXES = (
     "AFMF_GAMESCOPE=", "AFMF_PACING=", "AFMF_PRESENT_MODE=",
     "SPATIAL_SOUND=", "USE_SPATIAL_SOUND=", "OPENAL_HRTF=", "USE_OPENAL_HRTF=", "FSR4_MODEL=",
 )
-RETIRED_PROTON_VARS = {
-    "PROTON_ENABLE_HDR",
-    "PROTON_VKREFLEX",
-    "PROTON_MEDIA_USE_GST",
-    "PROTON_MEDIA_FORCE_GST",
-    "PROTON_ENABLE_MEDIACONV",
-    "PROTON_FSR3_UPGRADE",
-    "PROTON_VKD3D_HEAP",
-    "WINEPULSE_FAST_POLLING",
-}
+RETIRED_PROTON_VARS = set(
+    RULES_REGISTRY.get("retired_proton_vars")
+    or (
+        "PROTON_ENABLE_HDR",
+        "PROTON_VKREFLEX",
+        "PROTON_MEDIA_USE_GST",
+        "PROTON_MEDIA_FORCE_GST",
+        "PROTON_ENABLE_MEDIACONV",
+        "PROTON_FSR3_UPGRADE",
+        "PROTON_VKD3D_HEAP",
+        "WINEPULSE_FAST_POLLING",
+    )
+)
+IGNORED_APPIDS = set(
+    RULES_REGISTRY.get("ignored_appids")
+    or (
+        "228980", "250820", "4690330",
+        "1070560", "1391110", "1628350", "4183110",
+        "1161040", "1826330", "3086180",
+    )
+)
+_PER_APPID_RULES = RULES_REGISTRY.get("per_appid_rules") if isinstance(RULES_REGISTRY.get("per_appid_rules"), dict) else {}
+NO_BLEEDING_EDGE_APPIDS = set(
+    aid for aid, cfg in _PER_APPID_RULES.items() if isinstance(cfg, dict) and cfg.get("no_bleeding_edge")
+) or {"594650", "2483190", "548430", "1172620", "2668510", "1174180"}
+LOCK_AFMF_APPIDS = set(
+    aid for aid, cfg in _PER_APPID_RULES.items() if isinstance(cfg, dict) and cfg.get("lock_afmf")
+) or {"594650", "2483190", "548430", "2668510", "1174180"}
 
 
 def config_home(home):
@@ -361,7 +407,7 @@ def detect_report_entry(
         }
 
     game_cls = report.get("class", "standard")
-    if game_cls in ("competitive-anticheat", "vr") or appid in ("594650", "2483190", "548430", "1172620", "2668510", "1174180"):
+    if game_cls in ("competitive-anticheat", "vr") or appid in NO_BLEEDING_EDGE_APPIDS:
         afmf_label = "Locked" if game_cls in ("competitive-anticheat", "vr") or appid == "594650" else "Off"
     elif report.get("afmf"):
         afmf_label = "On" if profile_file.is_file() else "Auto"
@@ -458,12 +504,13 @@ def install_systemd_units(home, library_paths=None):
         encoding="utf-8",
     )
     try:
-        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True, timeout=15)
         subprocess.run(
             ["systemctl", "--user", "enable", "--now", path.name],
             check=True,
+            timeout=15,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         print(
             "Installed systemd user auto-sync units; "
             "user systemd session is unavailable, so enable them manually."
@@ -592,6 +639,26 @@ def sanitize_launch_option(
                 profile["USE_STEAM_CONTROLLER"] = "xwayland"
             elif low_val in ("0", "false", "off", "no"):
                 profile["USE_STEAM_CONTROLLER"] = "off"
+        elif key in ("SPATIAL_SOUND", "USE_SPATIAL_SOUND", "PROTON_SPATIAL_SOUND"):
+            low_val = value.strip().lower()
+            if low_val in ("auto", "1", "0"):
+                profile["USE_SPATIAL_SOUND"] = low_val
+            elif low_val in ("true", "on", "yes"):
+                profile["USE_SPATIAL_SOUND"] = "1"
+            elif low_val in ("false", "off", "no"):
+                profile["USE_SPATIAL_SOUND"] = "0"
+        elif key in ("OPENAL_HRTF", "USE_OPENAL_HRTF"):
+            low_val = value.strip().lower()
+            if low_val in ("auto", "1", "0"):
+                profile["USE_OPENAL_HRTF"] = low_val
+            elif low_val in ("true", "on", "yes"):
+                profile["USE_OPENAL_HRTF"] = "1"
+            elif low_val in ("false", "off", "no"):
+                profile["USE_OPENAL_HRTF"] = "0"
+        elif key in ("FSR4_MODEL", "PROTON_FSR4_MODEL"):
+            low_val = value.strip().lower()
+            if low_val in ("fp8", "int8", "int8_lite", "int8_rdna2"):
+                profile["FSR4_MODEL"] = low_val
 
     if wayland_enabled:
         profile.pop("USE_XWAYLAND", None)
@@ -752,21 +819,62 @@ def discover_libraries(home):
     return roots
 
 
+def _profiles_lock_path(home=None):
+    target_home = home if home is not None else Path.home()
+    state_xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    state_base = Path(state_xdg) if state_xdg else target_home / ".local/state"
+    lock_dir = state_base / "steam-auto-profiler"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    return lock_dir / "profiles.lock"
+
+
 def locked_write(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+", encoding="utf-8") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
-        handle.seek(0)
-        handle.truncate()
-        handle.write(text)
-        handle.flush()
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    lock_path = _profiles_lock_path() if path.suffix == ".env" else path.with_name(f".{path.name}.lock")
+    mode = 0o644
+    try:
+        if path.exists():
+            mode = path.stat().st_mode & 0o777
+    except OSError:
+        pass
+    with lock_path.open("a+", encoding="utf-8") as lock_handle:
+        fcntl.flock(lock_handle.fileno(), fcntl.LOCK_EX)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = tmp.name
+                tmp.write(text)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.chmod(tmp_path, mode)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            fcntl.flock(lock_handle.fileno(), fcntl.LOCK_UN)
 
 
 def acquire_sync_lock():
-    runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
-    runtime_dir.mkdir(parents=True, exist_ok=True)
-    handle = (runtime_dir / "steam-auto-sync.lock").open("a+", encoding="utf-8")
+    xdg_rt = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg_rt and Path(xdg_rt).is_dir():
+        lock_dir = Path(xdg_rt)
+    else:
+        state_xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+        state_base = Path(state_xdg) if state_xdg else Path.home() / ".local/state"
+        lock_dir = state_base / "steam-auto-profiler" / "locks"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    handle = (lock_dir / "steam-auto-sync.lock").open("a+", encoding="utf-8")
     fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
     return handle
 
@@ -774,9 +882,14 @@ def acquire_sync_lock():
 def prune_backups(config, keep, pattern="localconfig.vdf.bak.*"):
     if keep == 0:
         return
-    backups = sorted(config.parent.glob(pattern),
-                     key=lambda p: p.stat().st_mtime, reverse=True)
-    for old in backups[keep:]:
+    entries = []
+    for p in config.parent.glob(pattern):
+        try:
+            entries.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    entries.sort(key=lambda item: item[0], reverse=True)
+    for _, old in entries[keep:]:
         old.unlink(missing_ok=True)
 
 
@@ -790,7 +903,7 @@ def client_process_running(name):
             capture_output=True,
             timeout=5,
         ).returncode == 0
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return False
 
 
@@ -834,7 +947,6 @@ def main():
         install_systemd_units(home, discover_libraries(home))
         return 0
     if args.migrate_cachy_run:
-        profile_dir = home / ".config/steam-auto-profiler/profiles"
         migrated = migrate_cachy_profiles(home, dry_run=args.dry_run)
         prefix = "[DRY-RUN] " if args.dry_run else ""
         print(f"{prefix}Migrated {len(migrated)} cachy-run profile(s):")
@@ -869,20 +981,16 @@ def main():
 
     skip_re = re.compile(
         r"^(Proton\b|Steam Linux Runtime|Legacy Steam Runtime|Steamworks Common Redistributables|"
-        r"Wallpaper Engine|Lossless Scaling|SteamVR\b|\bVR\b)",
+        r"Wallpaper Engine|Lossless Scaling|SteamVR\b)",
         re.I,
     )
-    ignored_ids = {
-        "228980", "250820", "4690330",
-        "1070560", "1391110", "1628350", "4183110",
-        "1161040", "1826330", "3086180",
-    }
+    ignored_ids = set(IGNORED_APPIDS)
     cfg_home = config_home(home)
     ignore_file = cfg_home / "steam-auto-profiler/ignore_appids.txt"
     if ignore_file.exists():
         for line in ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines():
             token = line.split("#", 1)[0].strip()
-            if token.isdigit():
+            if token.isascii() and token.isdigit():
                 ignored_ids.add(token)
 
     all_libraries = []
@@ -991,17 +1099,6 @@ def main():
         vr_cache = {}
         seen_vdfs = set()
         for steam_root in roots:
-            libraries = [steam_root]
-            library_vdf = steam_root / "steamapps/libraryfolders.vdf"
-            if library_vdf.exists():
-                for match in re.finditer(
-                    r'"path"\s+"([^"]+)"',
-                    library_vdf.read_text(encoding="utf-8", errors="ignore"),
-                ):
-                    path = Path(match.group(1))
-                    if path not in libraries and (path / "steamapps").is_dir():
-                        libraries.append(path)
-
             games = dict(all_games)
             for config in (steam_root / "userdata").glob("*/config/localconfig.vdf"):
                 cfg_res = config.resolve()
@@ -1160,6 +1257,9 @@ def main():
                         changed.append((appid, f"Orphan AppID {appid}"))
 
                 if edits and not args.dry_run:
+                    if client_process_running("steam"):
+                        print("Error: Steam started while syncing; aborting localconfig.vdf write.", file=sys.stderr)
+                        return 1
                     backup = config.with_name(f"localconfig.vdf.bak.{time.time_ns()}")
                     shutil.copy2(config, backup)
                     prune_backups(config, args.keep_backups)

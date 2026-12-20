@@ -1167,32 +1167,72 @@ PY
     fi
 
     if command -v vulkaninfo >/dev/null 2>&1; then
-        local vk_out="" vk_ext=""
+        local vk_out="" vk_ext="" vk_rc=0 vk_missing_libs=""
         local -a vk_present=() vk_missing=()
-        vk_out="$(run_host_cmd vulkaninfo 2>/dev/null || true)"
-        for vk_ext in VK_AMD_anti_lag VK_EXT_descriptor_heap VK_KHR_maintenance12; do
-            if grep -Fq "$vk_ext" <<<"$vk_out"; then
-                vk_present+=("$vk_ext")
+        vk_out="$(run_host_cmd vulkaninfo 2>&1)" || vk_rc=$?
+        if (( vk_rc != 0 )) || grep -qE 'ERROR_INCOMPATIBLE_DRIVER|Found no drivers!|Cannot create Vulkan instance|Failed loading library associated with ICD' <<<"$vk_out"; then
+            vk_missing_libs="$(
+                grep -oE '[^[:space:]:]+\.so(\.[0-9]+)*: cannot open shared object file' <<<"$vk_out" \
+                    | cut -d: -f1 | sort -u | paste -sd, - || true
+            )"
+            if [[ -n "$vk_missing_libs" ]]; then
+                echo "[WARN] Vulkan ICD load failed (vulkaninfo rc=${vk_rc}): missing shared library (${vk_missing_libs}); rebuild/reinstall Mesa / vulkan-radeon (and lib32) for current system libraries"
             else
-                vk_missing+=("$vk_ext")
+                echo "[WARN] Vulkan ICD load failed (vulkaninfo rc=${vk_rc}): no working Vulkan driver reported (check Mesa/RADV ICDs and shared-library dependencies)"
             fi
-        done
-        if (( ${#vk_present[@]} == 3 )); then
-            echo "[OK] Vulkan RADV readiness: ${vk_present[*]}"
-        elif (( ${#vk_present[@]} > 0 )); then
-            echo "[INFO] Vulkan RADV extensions present: ${vk_present[*]} (missing: ${vk_missing[*]})"
         else
-            echo "[INFO] Vulkan RADV extensions (VK_AMD_anti_lag, VK_EXT_descriptor_heap, VK_KHR_maintenance12) not reported by vulkaninfo"
-        fi
-        local -a vk_vid=()
-        for vk_ext in VK_KHR_video_decode_queue VK_KHR_video_encode_queue; do
-            grep -Fq "$vk_ext" <<<"$vk_out" && vk_vid+=("$vk_ext")
-        done
-        if (( ${#vk_vid[@]} > 0 )); then
-            echo "[OK] Vulkan RADV VCN video: ${vk_vid[*]}"
+            for vk_ext in VK_AMD_anti_lag VK_EXT_descriptor_heap VK_KHR_maintenance12; do
+                if grep -Fq "$vk_ext" <<<"$vk_out"; then
+                    vk_present+=("$vk_ext")
+                else
+                    vk_missing+=("$vk_ext")
+                fi
+            done
+            if (( ${#vk_present[@]} == 3 )); then
+                echo "[OK] Vulkan RADV readiness: ${vk_present[*]}"
+            elif (( ${#vk_present[@]} > 0 )); then
+                echo "[INFO] Vulkan RADV extensions present: ${vk_present[*]} (missing: ${vk_missing[*]})"
+            else
+                echo "[INFO] Vulkan RADV extensions (VK_AMD_anti_lag, VK_EXT_descriptor_heap, VK_KHR_maintenance12) not reported by vulkaninfo"
+            fi
+            local -a vk_vid=()
+            for vk_ext in VK_KHR_video_decode_queue VK_KHR_video_encode_queue; do
+                grep -Fq "$vk_ext" <<<"$vk_out" && vk_vid+=("$vk_ext")
+            done
+            if (( ${#vk_vid[@]} > 0 )); then
+                echo "[OK] Vulkan RADV VCN video: ${vk_vid[*]}"
+            fi
         fi
     else
         echo "[INFO] vulkaninfo not found; skipping Vulkan RADV extension check"
+    fi
+
+    if command -v ldd >/dev/null 2>&1; then
+        local vk_lib_dirs="${SAP_VULKAN_LIB_DIRS-/usr/lib:/usr/lib32}"
+        local vk_dir="" vk_so="" vk_ldd_miss="" vk_broken_joined=""
+        local -a vk_broken_icds=() vk_dir_arr=()
+        if [[ -n "$vk_lib_dirs" ]]; then
+            IFS=':' read -r -a vk_dir_arr <<<"$vk_lib_dirs"
+            for vk_dir in "${vk_dir_arr[@]}"; do
+                [[ -d "$vk_dir" ]] || continue
+                for vk_so in "$vk_dir"/libvulkan_*.so; do
+                    [[ -f "$vk_so" ]] || continue
+                    vk_ldd_miss="$(
+                        run_host_cmd ldd "$vk_so" 2>/dev/null \
+                            | awk '/=> not found/{print $1}' \
+                            | sort -u | paste -sd, - || true
+                    )"
+                    if [[ -n "$vk_ldd_miss" ]]; then
+                        vk_broken_icds+=("${vk_so} (${vk_ldd_miss})")
+                    fi
+                done
+            done
+        fi
+        if (( ${#vk_broken_icds[@]} > 0 )); then
+            vk_broken_joined="$(printf '%s, ' "${vk_broken_icds[@]}")"
+            vk_broken_joined="${vk_broken_joined%, }"
+            echo "[WARN] Broken Vulkan ICD dynamic dependencies: ${vk_broken_joined}"
+        fi
     fi
 
     local scx_ops=""

@@ -468,6 +468,86 @@ class Audit2026Tests(unittest.TestCase):
                 )
             self.assertIn("already running", res.stderr)
 
+    def test_doctor_warns_on_broken_vulkan_icd_and_missing_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            mock_bin = t / "mock-bin"
+            mock_bin.mkdir()
+            vk_fail = mock_bin / "vulkaninfo"
+            vk_fail.write_text(
+                "#!/bin/sh\n"
+                "echo 'ERROR: [Loader Message] Code 0 : libdisplay-info.so.3: cannot open shared object file: No such file or directory' >&2\n"
+                "echo 'ERROR: [Loader Message] Code 0 : loader_icd_scan: Failed loading library associated with ICD JSON /usr/lib/libvulkan_radeon.so. Ignoring this JSON' >&2\n"
+                "echo 'ERROR: [Loader Message] Code 0 : vkCreateInstance: Found no drivers!' >&2\n"
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            vk_fail.chmod(0o755)
+            env_a = _isolated_env(t, {
+                "PATH": f"{mock_bin}:/usr/bin:/bin",
+                "SAP_VULKAN_LIB_DIRS": "",
+            })
+            res_a = subprocess.run([RUN_BIN, "--doctor"], env=env_a, capture_output=True, text=True, check=False)
+            self.assertEqual(res_a.returncode, 0, res_a.stderr)
+            self.assertIn("[WARN] Vulkan ICD load failed (vulkaninfo rc=1): missing shared library (libdisplay-info.so.3)", res_a.stdout)
+            self.assertNotIn("[INFO] Vulkan RADV extensions", res_a.stdout)
+
+            vk_ok = mock_bin / "vulkaninfo"
+            vk_ok.write_text(
+                "#!/bin/sh\n"
+                "echo VK_AMD_anti_lag\n"
+                "echo VK_EXT_descriptor_heap\n"
+                "echo VK_KHR_maintenance12\n",
+                encoding="utf-8",
+            )
+            vk_ok.chmod(0o755)
+            fake_lib = t / "fake-lib"
+            fake_lib.mkdir()
+            fake_so = fake_lib / "libvulkan_radeon.so"
+            fake_so.write_bytes(b"")
+            ldd_mock = mock_bin / "ldd"
+            ldd_mock.write_text(
+                "#!/bin/sh\n"
+                "echo '\tlibdisplay-info.so.3 => not found'\n",
+                encoding="utf-8",
+            )
+            ldd_mock.chmod(0o755)
+            env_b = _isolated_env(t, {
+                "PATH": f"{mock_bin}:/usr/bin:/bin",
+                "SAP_VULKAN_LIB_DIRS": str(fake_lib),
+            })
+            res_b = subprocess.run([RUN_BIN, "--doctor"], env=env_b, capture_output=True, text=True, check=False)
+            self.assertEqual(res_b.returncode, 0, res_b.stderr)
+            self.assertIn("[OK] Vulkan RADV readiness:", res_b.stdout)
+            self.assertIn("[WARN] Broken Vulkan ICD dynamic dependencies:", res_b.stdout)
+            self.assertIn("libvulkan_radeon.so (libdisplay-info.so.3)", res_b.stdout)
+
+    def test_helldivers2_553850_rules_explain_and_cache_parity(self):
+        data = json.loads(RULES_JSON.read_text(encoding="utf-8"))
+        self.assertIn("553850", data["anticheat_appids"])
+        rule = data["per_appid_rules"].get("553850")
+        self.assertIsInstance(rule, dict)
+        self.assertIn("Easy Anti-Cheat", rule.get("anticheat", ""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            env_nocache = _isolated_env(t, {"SAP_NO_CACHE": "1"})
+            res_explain = subprocess.run([RUN_BIN, "--explain", "553850"], env=env_nocache, capture_output=True, text=True, check=True)
+            self.assertIn("HELLDIVERS 2", res_explain.stdout)
+            self.assertIn("competitive-anticheat", res_explain.stdout)
+            self.assertIn("anticheat_appids registry", res_explain.stdout)
+
+            r_nc = subprocess.run([RUN_BIN, "--dry-run", "--json", "553850"], env=env_nocache, capture_output=True, text=True, check=True)
+            d_nc = json.loads(r_nc.stdout)
+
+            env_cache = _isolated_env(t, {"SAP_NO_CACHE": "0", "SAP_FORCE_CACHE": "1"})
+            subprocess.run([RUN_BIN, "--dry-run", "--json", "553850"], env=env_cache, capture_output=True, text=True, check=True)
+            r_hit = subprocess.run([RUN_BIN, "--dry-run", "--json", "553850"], env=env_cache, capture_output=True, text=True, check=True)
+            d_hit = json.loads(r_hit.stdout)
+
+            for key in ("env", "class", "anticheat", "features"):
+                self.assertEqual(d_nc[key], d_hit[key], f"Mismatch for key {key}")
+
 
 if __name__ == "__main__":
     unittest.main()

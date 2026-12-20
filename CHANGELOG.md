@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Headphones-only 3D spatial audio pipeline (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1` with `spatialsound` compat token on Proton-CachyOS; strictly `0` on speakers and built-in binaural titles such as `594650` CrySpatial; cleanly stripped on native Linux, Valve Proton, and GE-Proton).
+- Generic PipeWire sink classification in `steam-auto-detect` (`--audio-info`) matching `device.form-factor`/`device.form_factor`, `device.icon-name`/`device.icon_name`, `Active Port`, and virtual filter-chain downstream parent tracing (`target.object`, `node.link-group`, `PipeWire:Interface:Link`, and `pw-link -l` fallback) with explicit reason metadata (`form-factor`, `icon`, `port`, `parent-target`, `name`, `speaker`, `override`, `builtin-binaural`, `none`).
+- Opt-in, non-clobbering OpenAL Soft HRTF control (`USE_OPENAL_HRTF=0|1|auto`, default `0`) that preserves existing caller `ALSOFT_CONF`, `~/.alsoftrc`, and `~/.config/alsoft.conf` while keeping `ALSOFT_DRIVERS=pipewire`.
+- Actionable `--doctor` hints for untagged virtual filter-chain sinks and concise double-HRTF reminders across `--doctor`, `--inspect`, `--dry-run`, and `steam-auto-ui`.
+- Tri-state `USE_SPATIAL_SOUND` (`auto|1|0`) and `USE_OPENAL_HRTF` (`0|auto|1`) selectors in `steam-auto-ui` (GUI combo boxes, TUI hotkeys `S`/`H`, `preview_env()`, and all 27 `_I18N_PACKS` locales).
+
 ## [2.6.1] - 2026-12-19
 
 ### Fixed

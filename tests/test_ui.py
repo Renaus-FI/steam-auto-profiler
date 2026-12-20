@@ -110,6 +110,8 @@ class UiTests(unittest.TestCase):
             "USE_VK_VIDEO_DECODE",
             "USE_BLEEDING_EDGE",
             "USE_STEAM_CONTROLLER",
+            "USE_SPATIAL_SOUND",
+            "USE_OPENAL_HRTF",
         ):
             self.assertIn(new_key, toggle_keys)
             for lang_code, _ in ui.SUPPORTED_LANGUAGES:

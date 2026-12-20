@@ -207,7 +207,8 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 | `WAYLANDDRV_SHORTCUT_INHIBIT=1` | `WAYLANDDRV_SHORTCUT_INHIBIT=1` | Allow shortcut inhibition under Wine Wayland (default `0`) |
 | `AUTO_HDR_SWITCH=0\|1` | `AUTO_HDR_SWITCH=1` (`=0` opts out) | Auto-enable KDE Plasma 6 HDR on launch and restore SDR on exit (default `1` on Wayland when `kscreen-doctor` & `DXVK_HDR=1`) |
 | `USE_TRANSFER_QUEUE=0\|1` | `TRANSFER_QUEUE=0\|1` | RDNA 3/4 SDMA queue `RADV_EXPERIMENTAL=transfer_queue` + `radv_enable_transfer_queue=true` (default `1` on AMD RDNA 3/4; `0` opts out) |
-| `USE_SPATIAL_SOUND=auto\|0\|1` | `SPATIAL_SOUND=0\|1` | PipeWire spatial sound (`PROTON_SPATIAL_SOUND=1`, `spatialsound` token); auto-enables on generic headphone/headset sinks for Proton-CachyOS |
+| `USE_SPATIAL_SOUND=auto\|0\|1` | `SPATIAL_SOUND=0\|1` / `WINE_SPATIAL_SOUND=0\|1` | Headphones-only 3D spatial audio (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1`, `spatialsound` token) via generic PipeWire `device.form-factor`/`icon`/`port` detection + virtual filter-chain parent tracing; `0` on speakers & built-in binaural titles (e.g., `594650` CrySpatial); stripped on native Linux / Valve Proton / GE-Proton |
+| `USE_OPENAL_HRTF=0\|1\|auto` | `OPENAL_HRTF=0\|1\|auto` | Optional non-clobbering OpenAL Soft HRTF via cached `ALSOFT_CONF` (default `0`; keeps `ALSOFT_DRIVERS=pipewire`, never overwrites caller `ALSOFT_CONF` or `~/.alsoftrc`) |
 | `USE_MLFG=0\|1` | `MLFG=0\|1` / `PROTON_MLFG_UPGRADE=1` | Opt-in frame generation (default `0` for minimum latency); automatically disables `PROTON_VKD3D_LOWLATENCY`, Anti-Lag, and VRR caps |
 | `USE_AFMF=0\|1` | `AFMF=0\|1` | Opt-in `VK_LAYER_AFMF` frame generation (default `0` for minimum latency); disables `PROTON_VKD3D_LOWLATENCY` and applies VRR half-cap |
 | — | `VKD3D_LOW_LATENCY_OFFSET=` | DX12 pacing offset in µs (default `150` general, `200` on `competitive` / `competitive-anticheat`) |
@@ -226,6 +227,16 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 | — | `FSR_HUD=1` | Export FSR/DLSS/MLFG HUD indicator variables |
 | — | `VULKAN=1` / `PRIME=1` | Append `-vulkan` / wrap with `prime-run` |
 | — | `GAMEID=umu-<appid>` | Resolve UMU / Lutris / Heroic AppIDs |
+
+### Headphones-Only 3D Spatial Audio & PipeWire Virtual Sinks
+- **Policy:** `steam-auto-profiler` enables Proton-CachyOS Steam Audio (`PROTON_SPATIAL_SOUND=1`, `WINE_SPATIAL_SOUND=1`, `spatialsound` compat token) **only** on headphone/headset sinks. Speaker sinks stay `0`.
+- **Virtual PEQ / Filter-Chain Tagging:** `winepipewire.drv` reads `PW_KEY_DEVICE_FORM_FACTOR` (`device.form-factor`) directly from the PipeWire node. Add standard metadata to your virtual headphone sink's `capture.props` (and run `systemctl --user restart pipewire pipewire-pulse wireplumber`):
+  ```ini
+  device.form-factor = "headphone"
+  device.icon-name   = "audio-headphones"
+  ```
+  If omitted, `steam-auto-detect` traces downstream filter-chain targets (`target.object`, `node.link-group`, `pw-dump` links, `pw-link -l`) and `steam-auto-run --doctor` prints an `[INFO]` tagging hint.
+- **No Double-HRTF Stacking:** Do not layer external PipeWire SOFA spatializers on top of Steam Audio / Windows Sonic, and keep `USE_SPATIAL_SOUND=0` for titles with built-in binaural audio (e.g., `594650` CrySpatial). Parametric EQ (PEQ) does **not** conflict with HRTF and stays active.
 
 ---
 

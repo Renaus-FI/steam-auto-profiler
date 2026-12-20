@@ -394,6 +394,210 @@ class TestModernization2026Rules(unittest.TestCase):
             self.assertIn('"LaunchOptions"\t\t""', updated)
             self.assertNotIn("steam-auto-run", updated)
 
+    def _write_mock_audio_tools(self, mock_bin: Path, default_sink: str, pactl_sinks: str, pw_dump_json: str, pw_link_out: str = "") -> None:
+        mock_bin.mkdir(parents=True, exist_ok=True)
+        pactl = mock_bin / "pactl"
+        pactl.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"get-default-sink\" ]; then\n"
+            f"  printf '%s\\n' '{default_sink}'\n"
+            "  exit 0\n"
+            "fi\n"
+            "if [ \"$1\" = \"list\" ] && [ \"$2\" = \"sinks\" ]; then\n"
+            f"  cat <<'EOF'\n{pactl_sinks}\nEOF\n"
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        pactl.chmod(0o755)
+        pwdump = mock_bin / "pw-dump"
+        pwdump.write_text(f"#!/bin/sh\ncat <<'EOF'\n{pw_dump_json}\nEOF\n", encoding="utf-8")
+        pwdump.chmod(0o755)
+        pwlink = mock_bin / "pw-link"
+        pwlink.write_text(f"#!/bin/sh\ncat <<'EOF'\n{pw_link_out}\nEOF\n", encoding="utf-8")
+        pwlink.chmod(0o755)
+
+    def test_spatial_audio_metadata_reasons_and_virtual_parent_tracing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
+            mock_bin = t / "mock-bin"
+
+            # 1. Direct device.form-factor = "headphone"
+            self._write_mock_audio_tools(
+                mock_bin,
+                "generic_eq_sink",
+                "Sink #10\n\tName: generic_eq_sink\n\tDescription: Generic EQ\n\tProperties:\n\t\tdevice.form_factor = \"headphone\"\n\t\tnode.virtual = \"true\"\n",
+                json.dumps([{
+                    "id": 10,
+                    "type": "PipeWire:Interface:Node",
+                    "info": {"props": {"media.class": "Audio/Sink", "node.name": "generic_eq_sink", "device.form-factor": "headphone", "node.virtual": True}},
+                }]),
+            )
+            env = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr"})
+            env.pop("SAP_DEFAULT_AUDIO_SINK", None)
+            env["PATH"] = f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}"
+            r_ff = subprocess.run([RUN_BIN, "--dry-run", "999010"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=1", r_ff.stdout)
+            self.assertIn("WINE_SPATIAL_SOUND=1", r_ff.stdout)
+            self.assertIn("spatialsound", r_ff.stdout)
+            self.assertIn("reason=form-factor", r_ff.stdout)
+
+            # 2. Direct device.icon-name = "audio-headphones"
+            self._write_mock_audio_tools(
+                mock_bin,
+                "generic_out_sink",
+                "Sink #11\n\tName: generic_out_sink\n\tDescription: Generic Output\n\tProperties:\n\t\tdevice.icon_name = \"audio-headphones\"\n",
+                "[]",
+            )
+            r_icon = subprocess.run([DETECT_BIN, "--json", "999010"], env=env, capture_output=True, text=True, check=True)
+            d_icon = json.loads(r_icon.stdout)
+            self.assertTrue(d_icon["headphone_sink"])
+            self.assertEqual(d_icon["spatial_reason"], "icon")
+
+            # 3. Active Port: analog-output-headphones
+            self._write_mock_audio_tools(
+                mock_bin,
+                "generic_port_sink",
+                "Sink #12\n\tName: generic_port_sink\n\tDescription: Analog Out\n\tActive Port: analog-output-headphones\n",
+                "[]",
+            )
+            r_port = subprocess.run([DETECT_BIN, "--json", "999010"], env=env, capture_output=True, text=True, check=True)
+            d_port = json.loads(r_port.stdout)
+            self.assertTrue(d_port["headphone_sink"])
+            self.assertEqual(d_port["spatial_reason"], "port")
+
+            # 4. Speaker sink / missing metadata -> strictly 0
+            self._write_mock_audio_tools(
+                mock_bin,
+                "generic_dac_sink",
+                "Sink #13\n\tName: generic_dac_sink\n\tDescription: USB DAC\n\tProperties:\n\t\tdevice.form_factor = \"speaker\"\n",
+                "[]",
+            )
+            r_spk = subprocess.run([RUN_BIN, "--dry-run", "999010"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=0", r_spk.stdout)
+            self.assertIn("WINE_SPATIAL_SOUND=0", r_spk.stdout)
+            self.assertNotIn("spatialsound", r_spk.stdout)
+
+            # 5. Virtual filter-chain sink inheriting headphone vs speaker from downstream parent
+            pw_hp_parent = json.dumps([
+                {"id": 20, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "virt_peq_sink", "node.virtual": True, "node.link-group": "filter-chain-1"}}},
+                {"id": 21, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "output.virt_peq", "node.link-group": "filter-chain-1", "target.object": "phys_hp_sink"}}},
+                {"id": 22, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "phys_hp_sink", "device.form-factor": "headphone"}}},
+            ])
+            self._write_mock_audio_tools(
+                mock_bin,
+                "virt_peq_sink",
+                "Sink #20\n\tName: virt_peq_sink\n\tDescription: Virtual PEQ\n\tProperties:\n\t\tnode.virtual = \"true\"\n\n"
+                "Sink #22\n\tName: phys_hp_sink\n\tDescription: USB Headset\n\tProperties:\n\t\tdevice.form_factor = \"headphone\"\n",
+                pw_hp_parent,
+            )
+            r_parent_hp = subprocess.run([RUN_BIN, "--dry-run", "999010"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=1", r_parent_hp.stdout)
+            self.assertIn("reason=parent-target", r_parent_hp.stdout)
+            self.assertIn("parent=phys_hp_sink", r_parent_hp.stdout)
+
+            # --doctor emits actionable capture.props hint for untagged virtual sink
+            r_doc = subprocess.run([RUN_BIN, "--doctor"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("device.form-factor = \"headphone\"", r_doc.stdout)
+            self.assertIn("capture.props", r_doc.stdout)
+
+            # Virtual sink inheriting speaker via pw-link -l fallback
+            pw_spk_parent = json.dumps([
+                {"id": 30, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "virt_spk_sink", "node.virtual": True, "node.link-group": "filter-chain-2"}}},
+                {"id": 31, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Stream/Output/Audio", "node.name": "output.virt_spk", "node.link-group": "filter-chain-2"}}},
+                {"id": 32, "type": "PipeWire:Interface:Node", "info": {"props": {"media.class": "Audio/Sink", "node.name": "phys_spk_sink", "device.form-factor": "speaker"}}},
+            ])
+            self._write_mock_audio_tools(
+                mock_bin,
+                "virt_spk_sink",
+                "Sink #30\n\tName: virt_spk_sink\n\tDescription: Virtual EQ\n\nSink #32\n\tName: phys_spk_sink\n\tDescription: Studio Monitors\n",
+                pw_spk_parent,
+                "output.virt_spk:output_FL\n  |-> phys_spk_sink:playback_FL\n",
+            )
+            r_parent_spk = subprocess.run([RUN_BIN, "--dry-run", "999010"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=0", r_parent_spk.stdout)
+            self.assertIn("reason=speaker", r_parent_spk.stdout)
+            self.assertIn("parent=phys_spk_sink", r_parent_spk.stdout)
+
+    def test_spatial_precedence_binaural_594650_and_proton_stripping(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
+            cfg_dir = t / ".config/steam-auto-profiler"
+            prof_dir = cfg_dir / "profiles"
+            prof_dir.mkdir(parents=True)
+            (cfg_dir / "config.env").write_text("USE_SPATIAL_SOUND=0\n", encoding="utf-8")
+            (prof_dir / "999020.env").write_text("USE_SPATIAL_SOUND=1\n", encoding="utf-8")
+
+            env_base = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"})
+            # Profile overrides global config.env
+            r_prof = subprocess.run([RUN_BIN, "--dry-run", "999020"], env=env_base, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=1", r_prof.stdout)
+            self.assertIn("WINE_SPATIAL_SOUND=1", r_prof.stdout)
+
+            # Explicit launch env overrides profile
+            env_off = dict(env_base)
+            env_off["USE_SPATIAL_SOUND"] = "0"
+            r_off = subprocess.run([RUN_BIN, "--dry-run", "999020"], env=env_off, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=0", r_off.stdout)
+            self.assertIn("WINE_SPATIAL_SOUND=0", r_off.stdout)
+
+            # Built-in binaural title (594650 CrySpatial) stays 0 in auto mode on Proton-CachyOS
+            env_hunt = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"})
+            env_hunt["USE_SPATIAL_SOUND"] = "auto"
+            r_hunt = subprocess.run([RUN_BIN, "--dry-run", "594650"], env=env_hunt, capture_output=True, text=True, check=True)
+            self.assertIn("PROTON_SPATIAL_SOUND=0", r_hunt.stdout)
+            self.assertIn("builtin-binaural", r_hunt.stdout)
+
+            # Valve Proton strips both PROTON_SPATIAL_SOUND and WINE_SPATIAL_SOUND
+            env_valve = _base_env(t, {"SAP_PROTON_FLAVOR": "valve-proton", "SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"})
+            r_valve = subprocess.run([RUN_BIN, "--dry-run", "999020"], env=env_valve, capture_output=True, text=True, check=True)
+            self.assertNotIn("PROTON_SPATIAL_SOUND=", r_valve.stdout)
+            self.assertNotIn("WINE_SPATIAL_SOUND=", r_valve.stdout)
+
+    def test_openal_hrtf_opt_in_and_non_clobbering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
+            env_hp = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"})
+            env_hp.pop("ALSOFT_CONF", None)
+            env_hp.pop("USE_OPENAL_HRTF", None)
+
+            # Default 0 -> no ALSOFT_CONF exported, ALSOFT_DRIVERS=pipewire preserved
+            r_def = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_hp, capture_output=True, text=True, check=True)
+            self.assertIn("ALSOFT_DRIVERS=pipewire", r_def.stdout)
+            self.assertNotIn("ALSOFT_CONF=", r_def.stdout)
+
+            # auto on headphones with no existing user config -> writes cache alsoft-hrtf.conf
+            env_auto_hp = dict(env_hp)
+            env_auto_hp["USE_OPENAL_HRTF"] = "auto"
+            r_auto_hp = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_auto_hp, capture_output=True, text=True, check=True)
+            self.assertIn("ALSOFT_CONF=", r_auto_hp.stdout)
+            cache_conf = t / ".cache/steam-auto-profiler/alsoft-hrtf.conf"
+            self.assertTrue(cache_conf.is_file())
+            self.assertIn("hrtf = true", cache_conf.read_text(encoding="utf-8"))
+
+            # auto on speakers -> does not set ALSOFT_CONF
+            env_auto_spk = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_speakers_sink", "USE_OPENAL_HRTF": "auto"})
+            env_auto_spk.pop("ALSOFT_CONF", None)
+            r_auto_spk = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_auto_spk, capture_output=True, text=True, check=True)
+            self.assertNotIn("ALSOFT_CONF=", r_auto_spk.stdout)
+
+            # Existing caller ALSOFT_CONF is never clobbered
+            env_caller = dict(env_auto_hp)
+            env_caller["ALSOFT_CONF"] = "/tmp/custom-user-alsoft.conf"
+            r_caller = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_caller, capture_output=True, text=True, check=True)
+            self.assertIn("ALSOFT_CONF=/tmp/custom-user-alsoft.conf", r_caller.stdout)
+
+            # Existing ~/.alsoftrc is never clobbered
+            user_rc = t / ".alsoftrc"
+            user_rc.write_text("[general]\nhrtf = false\n", encoding="utf-8")
+            r_rc = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_auto_hp, capture_output=True, text=True, check=True)
+            self.assertNotIn("ALSOFT_CONF=", r_rc.stdout)
+            self.assertIn("hrtf = false", user_rc.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

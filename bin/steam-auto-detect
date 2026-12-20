@@ -31,7 +31,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|SHARPEN_PRESET|RADV_EXP_COMPUTE|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|SPATIAL_SOUND|WINE_AUDIO_DRIVER|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|SHARPEN_PRESET|RADV_EXP_COMPUTE|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|WINE_SPATIAL_SOUND|SPATIAL_SOUND|OPENAL_HRTF|WINE_AUDIO_DRIVER|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -53,15 +53,17 @@ load_profile_safe() {
 
 INSPECT_MODE=0
 JSON_MODE=0
+AUDIO_INFO_MODE=0
 APPID=""
 
 usage() {
     cat <<'EOF'
-Usage: steam-auto-detect [--inspect] [APPID]
+Usage: steam-auto-detect [--inspect] [--json] [--audio-info] [APPID]
 
 Options:
   --inspect, -i  Print a human-readable diagnostic report
   --json         Print the classification report as JSON (with --inspect)
+  --audio-info   Inspect the default PipeWire sink and spatial audio routing
   --help, -h     Show this help message
 EOF
 }
@@ -74,6 +76,10 @@ while (($#)); do
             ;;
         --json)
             JSON_MODE=1
+            shift
+            ;;
+        --audio-info)
+            AUDIO_INFO_MODE=1
             shift
             ;;
         --help|-h)
@@ -122,8 +128,14 @@ AUTO_STEAM_CONTROLLER_MODE="off"
 AUTO_LAUNCHER_CLIENT="steam"
 AUTO_OVERLAY_MODE="disabled"
 AUTO_PIPEWIRE=1
+AUTO_DEFAULT_AUDIO_SINK=""
 AUTO_HEADPHONE_SINK=0
 AUTO_SPATIAL_SOUND=0
+AUTO_SPATIAL_REASON="none"
+AUTO_AUDIO_SINK_PARENT=""
+AUTO_AUDIO_SINK_VIRTUAL=0
+AUTO_AUDIO_SINK_FORM_FACTOR=""
+AUTO_BUILTIN_BINAURAL=0
 AUTO_DXVK_SAREK=0
 AUTO_VULKAN_API_MINOR=3
 AUTO_NATIVE_LINUX=0
@@ -261,31 +273,368 @@ detect_rdna4() {
     echo 0
 }
 
-detect_pipewire_headphone_sink() {
-    local sink="" info=""
-    local generic_re='(headphone|headset|earphone|earbud|iem|phones|buds|bluez|a2dp|handsfree|hfp|hsp)'
-    if [[ -n "${SAP_DEFAULT_AUDIO_SINK:-}" ]]; then
-        sink="$SAP_DEFAULT_AUDIO_SINK"
-    elif command -v pactl >/dev/null 2>&1; then
-        sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
+detect_pipewire_audio_sink_info() {
+    local out=""
+    if command -v python3 >/dev/null 2>&1; then
+        out="$(run_host_cmd python3 - <<'PY' 2>/dev/null || true
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+
+HP_FORMS = {"headphone", "headphones", "headset", "hands-free", "headset-head-unit"}
+SPK_FORMS = {"speaker", "speakers", "internal", "tv", "car", "hifi", "computer", "portable", "line"}
+HP_NAME_RE = re.compile(r"(headphone|headphones|headset|earphone|earbud|iem|phones|buds|bluez|a2dp|handsfree|hfp|hsp)", re.I)
+SPK_NAME_RE = re.compile(r"(speaker|speakers|monitor|monitors|soundbar|hdmi|displayport|spdif|iec958|subwoofer|surround)", re.I)
+HP_PORT_RE = re.compile(r"(headphone|headset|earphone)", re.I)
+SPK_PORT_RE = re.compile(r"(speaker|lineout|line-out|hdmi|spdif|iec958)", re.I)
+VIRTUAL_RE = re.compile(r"(filter[-_ ]chain|easyeffects|effect_input|virtual|peq|dsp)", re.I)
+
+
+def run_cmd(cmd):
+    if not shutil.which(cmd[0]):
+        return ""
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=2, check=False)
+        return res.stdout if res.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def parse_pactl_sinks(text):
+    sinks = {}
+    cur_name = None
+    cur = None
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if line.startswith("Sink #"):
+            cur_name = None
+            cur = None
+            continue
+        m_name = re.match(r"^\s*Name:\s*(\S+)", line)
+        if m_name:
+            cur_name = m_name.group(1)
+            cur = sinks.setdefault(cur_name, {"props": {}, "description": "", "active_port": ""})
+            continue
+        if cur is None:
+            continue
+        m_desc = re.match(r"^\s*Description:\s*(.+)$", line)
+        if m_desc:
+            cur["description"] = m_desc.group(1).strip()
+            continue
+        m_port = re.match(r"^\s*Active Port:\s*(\S+)", line)
+        if m_port:
+            cur["active_port"] = m_port.group(1).strip()
+            continue
+        m_prop = re.match(r'^\s*([A-Za-z0-9_.\-]+)\s*=\s*"?(.*?)"?\s*$', line)
+        if m_prop:
+            cur["props"][m_prop.group(1)] = m_prop.group(2)
+    return sinks
+
+
+def get_prop(props, *keys):
+    for k in keys:
+        v = props.get(k)
+        if v is not None and str(v).strip() != "":
+            return str(v).strip()
+    return ""
+
+
+def parse_pw_dump(text):
+    nodes = {}
+    sinks_by_name = {}
+    streams_by_group = {}
+    links = []
+    if not text.strip():
+        return nodes, sinks_by_name, streams_by_group, links
+    try:
+        objs = json.loads(text)
+    except json.JSONDecodeError:
+        return nodes, sinks_by_name, streams_by_group, links
+    if not isinstance(objs, list):
+        return nodes, sinks_by_name, streams_by_group, links
+    for o in objs:
+        if not isinstance(o, dict):
+            continue
+        info = o.get("info")
+        if not isinstance(info, dict):
+            continue
+        props = info.get("props")
+        if not isinstance(props, dict):
+            continue
+        oid = o.get("id")
+        otype = o.get("type", "")
+        if otype == "PipeWire:Interface:Link":
+            out_id = props.get("link.output.node") or info.get("output-node-id")
+            in_id = props.get("link.input.node") or info.get("input-node-id")
+            if out_id is not None and in_id is not None:
+                links.append((out_id, in_id))
+            continue
+        mc = str(props.get("media.class", ""))
+        name = str(props.get("node.name", "")).strip()
+        if oid is not None and name:
+            nodes[oid] = {"id": oid, "name": name, "media_class": mc, "props": props}
+        if mc == "Audio/Sink" and name:
+            sinks_by_name[name] = nodes[oid]
+        elif mc == "Stream/Output/Audio" and name:
+            grp = str(props.get("node.link-group") or props.get("node.group") or "").strip()
+            if grp:
+                streams_by_group.setdefault(grp, []).append(nodes[oid])
+    return nodes, sinks_by_name, streams_by_group, links
+
+
+def parse_pw_link(text):
+    edges = {}
+    cur_src = None
+    for raw in text.splitlines():
+        if not raw.strip():
+            continue
+        if not raw.startswith((" ", "\t")):
+            cur_src = raw.strip().split(":", 1)[0]
+            continue
+        m_out = re.match(r"^\s*\|\->\s*(\S+)", raw)
+        if m_out and cur_src:
+            dst = m_out.group(1).split(":", 1)[0]
+            if dst and dst != cur_src:
+                edges.setdefault(cur_src, []).append(dst)
+    return edges
+
+
+def merge_sink_meta(name, pactl_sinks, pw_sinks):
+    p = pactl_sinks.get(name, {})
+    w = pw_sinks.get(name, {})
+    props = {}
+    if isinstance(p.get("props"), dict):
+        props.update(p["props"])
+    if isinstance(w.get("props"), dict):
+        for k, v in w["props"].items():
+            props[k] = str(v) if not isinstance(v, bool) else ("true" if v else "false")
+    desc = p.get("description") or get_prop(props, "node.description", "device.description", "media.name")
+    active_port = p.get("active_port", "")
+    return {
+        "name": name,
+        "id": w.get("id"),
+        "props": props,
+        "description": desc,
+        "active_port": active_port,
+    }
+
+
+def classify_direct(meta, allow_name=False):
+    props = meta["props"]
+    ff = get_prop(props, "device.form-factor", "device.form_factor").lower()
+    if ff in HP_FORMS:
+        return 1, "form-factor"
+    if ff in SPK_FORMS:
+        return 0, "speaker"
+
+    icon = get_prop(props, "device.icon-name", "device.icon_name").lower()
+    if "headphone" in icon or "headset" in icon:
+        return 1, "icon"
+    if "speaker" in icon:
+        return 0, "speaker"
+
+    port = meta["active_port"].lower()
+    if port:
+        if HP_PORT_RE.search(port):
+            return 1, "port"
+        if SPK_PORT_RE.search(port):
+            return 0, "speaker"
+
+    if allow_name:
+        probe = f"{meta['name']} {meta['description']}".lower()
+        if SPK_NAME_RE.search(probe):
+            return 0, "speaker"
+        if HP_NAME_RE.search(probe):
+            return 1, "name"
+
+    return None, ""
+
+
+def is_virtual_sink(meta, streams_by_group):
+    props = meta["props"]
+    if get_prop(props, "node.virtual").lower() == "true":
+        return True
+    grp = get_prop(props, "node.link-group", "node.group")
+    if grp and (grp in streams_by_group or "filter-chain" in grp.lower()):
+        return True
+    probe = f"{meta['name']} {meta['description']} {get_prop(props, 'factory.name')}"
+    return bool(VIRTUAL_RE.search(probe))
+
+
+def find_downstream_parent(name, meta, pw_nodes, pw_sinks, streams_by_group, pw_links, pw_link_edges, pactl_sinks):
+    props = meta["props"]
+    visited = {name}
+    current = name
+    for _ in range(2):
+        cur_meta = merge_sink_meta(current, pactl_sinks, pw_sinks)
+        cur_props = cur_meta["props"]
+        target = get_prop(cur_props, "target.object", "node.target")
+        if not target:
+            grp = get_prop(cur_props, "node.link-group", "node.group")
+            candidates = []
+            if grp and grp in streams_by_group:
+                for st in streams_by_group[grp]:
+                    st_props = st.get("props", {})
+                    st_target = get_prop(st_props, "target.object", "node.target")
+                    if st_target:
+                        target = st_target
+                        break
+                    candidates.append(st["id"])
+            if not target and cur_meta.get("id") is not None:
+                candidates.append(cur_meta["id"])
+            if not target and candidates:
+                cand_set = set(candidates)
+                for out_id, in_id in pw_links:
+                    if out_id in cand_set and in_id in pw_nodes:
+                        target_node = pw_nodes[in_id]
+                        if target_node.get("media_class") == "Audio/Sink":
+                            target = target_node["name"]
+                            break
+            if not target and pw_link_edges:
+                src_names = [current]
+                if grp and grp in streams_by_group:
+                    src_names.extend(st["name"] for st in streams_by_group[grp])
+                if current.endswith("_sink"):
+                    stem = current[:-5]
+                    src_names.append(f"output.{stem}")
+                for sn in src_names:
+                    for dst in pw_link_edges.get(sn, []):
+                        if dst in pactl_sinks or dst in pw_sinks:
+                            target = dst
+                            break
+                    if target:
+                        break
+        if not target or target in visited:
+            break
+        visited.add(target)
+        current = target
+    return current if current != name else ""
+
+
+def main():
+    env_sink = os.environ.get("SAP_DEFAULT_AUDIO_SINK", "").strip()
+    sink = env_sink or run_cmd(["pactl", "get-default-sink"]).strip()
+    if not sink:
+        vals = {
+            "AUTO_DEFAULT_AUDIO_SINK": "",
+            "AUTO_HEADPHONE_SINK": "0",
+            "AUTO_SPATIAL_REASON": "none",
+            "AUTO_AUDIO_SINK_PARENT": "",
+            "AUTO_AUDIO_SINK_VIRTUAL": "0",
+            "AUTO_AUDIO_SINK_FORM_FACTOR": "",
+        }
+        for k, v in vals.items():
+            print(f"{k}={shlex.quote(v)}")
+        return
+
+    pactl_sinks = parse_pactl_sinks(run_cmd(["pactl", "list", "sinks"]))
+    pw_nodes, pw_sinks, streams_by_group, pw_links = parse_pw_dump(run_cmd(["pw-dump"]))
+    meta = merge_sink_meta(sink, pactl_sinks, pw_sinks)
+    ff_raw = get_prop(meta["props"], "device.form-factor", "device.form_factor")
+    virtual = is_virtual_sink(meta, streams_by_group)
+    parent = ""
+    hp = 0
+    reason = "none"
+
+    direct_hp, direct_reason = classify_direct(meta, allow_name=False)
+    hp_regex = os.environ.get("SAP_HEADPHONE_SINK_REGEX", "").strip()
+    if direct_hp is not None:
+        hp, reason = direct_hp, direct_reason
+    elif hp_regex and re.search(hp_regex, f"{sink} {meta['description']}", re.I):
+        hp, reason = 1, "override"
+    else:
+        pw_link_edges = {}
+        if virtual:
+            parent = find_downstream_parent(
+                sink, meta, pw_nodes, pw_sinks, streams_by_group, pw_links, {}, pactl_sinks
+            )
+            if not parent:
+                pw_link_edges = parse_pw_link(run_cmd(["pw-link", "-l"]))
+                parent = find_downstream_parent(
+                    sink, meta, pw_nodes, pw_sinks, streams_by_group, pw_links, pw_link_edges, pactl_sinks
+                )
+        if parent:
+            parent_meta = merge_sink_meta(parent, pactl_sinks, pw_sinks)
+            p_hp, p_reason = classify_direct(parent_meta, allow_name=True)
+            if p_hp == 1:
+                hp, reason = 1, "parent-target"
+            elif p_hp == 0:
+                hp, reason = 0, "speaker"
+
+        if reason == "none":
+            name_hp, name_reason = classify_direct(meta, allow_name=True)
+            if name_hp is not None:
+                hp, reason = name_hp, name_reason
+            elif not virtual:
+                hp, reason = 0, "speaker"
+            else:
+                hp, reason = 0, "none"
+
+    vals = {
+        "AUTO_DEFAULT_AUDIO_SINK": sink,
+        "AUTO_HEADPHONE_SINK": "1" if hp else "0",
+        "AUTO_SPATIAL_REASON": reason,
+        "AUTO_AUDIO_SINK_PARENT": parent,
+        "AUTO_AUDIO_SINK_VIRTUAL": "1" if virtual else "0",
+        "AUTO_AUDIO_SINK_FORM_FACTOR": ff_raw,
+    }
+    for k, v in vals.items():
+        print(f"{k}={shlex.quote(v)}")
+
+
+main()
+PY
+)"
     fi
-    local low="${sink,,}"
-    if [[ "$low" =~ $generic_re ]] || { [[ -n "${SAP_HEADPHONE_SINK_REGEX:-}" ]] && [[ "$low" =~ ${SAP_HEADPHONE_SINK_REGEX,,} ]]; }; then
-        echo 1
+    if [[ -n "$out" ]]; then
+        eval "$out" || true
         return 0
     fi
-    if [[ -z "${SAP_DEFAULT_AUDIO_SINK:-}" && -n "$sink" ]] && command -v pactl >/dev/null 2>&1; then
-        info="$(run_host_cmd pactl list sinks </dev/null 2>/dev/null | awk -v target="$sink" '
-            /^[[:space:]]*Name:[[:space:]]*/ { in_sink = ($2 == target); next }
-            in_sink && /device\.form-factor|device\.icon_name|Active Port:/ { print tolower($0) }
-        ' || true)"
-        if [[ "$info" =~ (headphone|headset) ]]; then
-            echo 1
-            return 0
+    # Pure bash fallback when python3 is unavailable
+    local sink="${SAP_DEFAULT_AUDIO_SINK:-}"
+    local generic_spk_re='(speaker|speakers|monitor|monitors|soundbar|hdmi|displayport|spdif|iec958|subwoofer|surround)'
+    local generic_hp_re='(headphone|headphones|headset|earphone|earbud|iem|phones|buds|bluez|a2dp|handsfree|hfp|hsp)'
+    if [[ -z "$sink" ]] && command -v pactl >/dev/null 2>&1; then
+        sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
+    fi
+    AUTO_DEFAULT_AUDIO_SINK="$sink"
+    AUTO_HEADPHONE_SINK=0
+    AUTO_SPATIAL_REASON="none"
+    AUTO_AUDIO_SINK_PARENT=""
+    AUTO_AUDIO_SINK_VIRTUAL=0
+    AUTO_AUDIO_SINK_FORM_FACTOR=""
+    local low="${sink,,}"
+    if [[ -n "$sink" ]]; then
+        if [[ "$low" =~ $generic_spk_re ]]; then
+            AUTO_SPATIAL_REASON="speaker"
+        elif [[ "$low" =~ $generic_hp_re ]]; then
+            AUTO_HEADPHONE_SINK=1
+            AUTO_SPATIAL_REASON="name"
+        elif [[ -n "${SAP_HEADPHONE_SINK_REGEX:-}" && "$low" =~ ${SAP_HEADPHONE_SINK_REGEX,,} ]]; then
+            AUTO_HEADPHONE_SINK=1
+            AUTO_SPATIAL_REASON="override"
         fi
     fi
-    echo 0
 }
+
+detect_pipewire_headphone_sink() {
+    detect_pipewire_audio_sink_info
+    echo "$AUTO_HEADPHONE_SINK"
+}
+
+if [[ "$AUDIO_INFO_MODE" -eq 1 ]]; then
+    detect_pipewire_audio_sink_info
+    printf 'AUTO_DEFAULT_AUDIO_SINK=%q\n' "$AUTO_DEFAULT_AUDIO_SINK"
+    printf 'AUTO_HEADPHONE_SINK=%q\n' "$AUTO_HEADPHONE_SINK"
+    printf 'AUTO_SPATIAL_REASON=%q\n' "$AUTO_SPATIAL_REASON"
+    printf 'AUTO_AUDIO_SINK_PARENT=%q\n' "$AUTO_AUDIO_SINK_PARENT"
+    printf 'AUTO_AUDIO_SINK_VIRTUAL=%q\n' "$AUTO_AUDIO_SINK_VIRTUAL"
+    printf 'AUTO_AUDIO_SINK_FORM_FACTOR=%q\n' "$AUTO_AUDIO_SINK_FORM_FACTOR"
+    exit 0
+fi
 
 detect_vulkan_api_minor() {
     if [[ -n "${SAP_VULKAN_API_VERSION:-}" ]]; then
@@ -1345,8 +1694,11 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     AUTO_RDNA4="$(detect_rdna4)"
 fi
 AUTO_VULKAN_API_MINOR="$(detect_vulkan_api_minor)"
-AUTO_HEADPHONE_SINK="$(detect_pipewire_headphone_sink)"
-if [[ "$AUTO_HEADPHONE_SINK" -eq 1 && "$AUTO_NATIVE_LINUX" -eq 0 && "$AUTO_PIPEWIRE" -eq 1 && "$AUTO_PROTON_FLAVOR" == proton-cachyos* ]]; then
+detect_pipewire_audio_sink_info
+if [[ "$APPID" == "594650" ]]; then
+    AUTO_BUILTIN_BINAURAL=1
+fi
+if [[ "$AUTO_HEADPHONE_SINK" -eq 1 && "$AUTO_BUILTIN_BINAURAL" -eq 0 && "$AUTO_NATIVE_LINUX" -eq 0 && "$AUTO_PIPEWIRE" -eq 1 && "$AUTO_PROTON_FLAVOR" == proton-cachyos* ]]; then
     AUTO_SPATIAL_SOUND=1
 fi
 if [[ "$AUTO_NATIVE_LINUX" -eq 0 && "$AUTO_CLASS" != "competitive-anticheat" && "$AUTO_PROTON_FLAVOR" == proton-cachyos* && "$AUTO_VULKAN_API_MINOR" -lt 3 ]]; then
@@ -1964,7 +2316,9 @@ if [[ "$JSON_MODE" -eq 1 ]]; then
         "$AUTO_PROTON_FLAVOR" "$AUTO_NTSYNC_AVAILABLE" "$AUTO_GAME_PERFORMANCE" \
         "$AUTO_ENGINE_GODOT" "$DEFAULT_FSR4" \
         "$AUTO_PROTON_VERSION" "$AUTO_PROTON_TOOLCHAIN" "$AUTO_SPATIAL_SOUND" \
-        "$AUTO_DXVK_SAREK" "$AUTO_VULKAN_API_MINOR" "$AUTO_HEADPHONE_SINK" <<'PY'
+        "$AUTO_DXVK_SAREK" "$AUTO_VULKAN_API_MINOR" "$AUTO_HEADPHONE_SINK" \
+        "$AUTO_DEFAULT_AUDIO_SINK" "$AUTO_SPATIAL_REASON" "$AUTO_AUDIO_SINK_PARENT" \
+        "$AUTO_AUDIO_SINK_VIRTUAL" "$AUTO_AUDIO_SINK_FORM_FACTOR" "$AUTO_BUILTIN_BINAURAL" <<'PY'
 import json
 import sys
 
@@ -1983,7 +2337,9 @@ import sys
     engine_godot, def_fsr4,
     proton_version, proton_toolchain, spatial_sound,
     dxvk_sarek, vulkan_api_minor, headphone_sink,
-) = sys.argv[1:64]
+    default_audio_sink, spatial_reason, audio_sink_parent,
+    audio_sink_virtual, audio_sink_form_factor, builtin_binaural,
+) = sys.argv[1:70]
 
 print(json.dumps({
     "app_id": appid or None,
@@ -1992,8 +2348,14 @@ print(json.dumps({
     "launcher_client": launcher_client,
     "overlay_mode": overlay_mode,
     "pipewire_audio": pipewire_audio == "1",
+    "default_audio_sink": default_audio_sink,
     "headphone_sink": headphone_sink == "1",
     "spatial_sound": spatial_sound == "1",
+    "spatial_reason": spatial_reason,
+    "audio_sink_parent": audio_sink_parent,
+    "audio_sink_virtual": audio_sink_virtual == "1",
+    "audio_sink_form_factor": audio_sink_form_factor,
+    "builtin_binaural": builtin_binaural == "1",
     "dxvk_sarek": dxvk_sarek == "1",
     "vulkan_api_minor": int(vulkan_api_minor) if vulkan_api_minor.isdigit() else 3,
     "install_dir": game_dir or None,
@@ -2050,7 +2412,8 @@ print(json.dumps({
         "USE_SHARPEN": "0",
         "USE_FSR4": def_fsr4,
         "USE_MLFG": "0",
-        "USE_SPATIAL_SOUND": spatial_sound,
+        "USE_SPATIAL_SOUND": "0" if builtin_binaural == "1" else "auto",
+        "USE_OPENAL_HRTF": "0",
         "AUTO_HDR_SWITCH": def_hdr,
         "USE_STEAM_CONTROLLER": "auto",
         "USE_GAME_PERFORMANCE": game_performance,
@@ -2079,7 +2442,7 @@ Install Dir  : ${GAME_DIR:-Not found locally}
 NTFS Mount   : $([[ "$NTFS_MOUNT" -eq 1 ]] && echo "WARNING: Proton prefix/games on NTFS are unsupported or unsafe" || echo "No")
 Runtime      : $([[ "$AUTO_NATIVE_LINUX" -eq 1 ]] && echo "Native Linux" || echo "Proton / Windows")
 Proton Flavor: $AUTO_PROTON_FLAVOR${AUTO_PROTON_VERSION:+ ($AUTO_PROTON_VERSION)}$([[ "$AUTO_PROTON_TOOLCHAIN" == "llvm" ]] && echo " [llvm]" || true)
-Spatial Sound: $([[ "$AUTO_SPATIAL_SOUND" -eq 1 ]] && echo "1 (headphone sink)" || echo "0")
+Spatial Sound: $AUTO_SPATIAL_SOUND (reason=$([[ "$AUTO_BUILTIN_BINAURAL" -eq 1 ]] && echo "builtin-binaural" || echo "$AUTO_SPATIAL_REASON"), sink=${AUTO_DEFAULT_AUDIO_SINK:-none}${AUTO_AUDIO_SINK_PARENT:+, parent=$AUTO_AUDIO_SINK_PARENT})$([[ "$AUTO_SPATIAL_SOUND" -eq 1 ]] && echo " [note: avoid stacking external PipeWire SOFA/binaural engines; PEQ OK]" || true)$([[ "$AUTO_BUILTIN_BINAURAL" -eq 1 ]] && echo " [note: built-in binaural title; keep USE_SPATIAL_SOUND=0]" || true)
 DXVK Sarek   : $([[ "$AUTO_DXVK_SAREK" -eq 1 ]] && echo "1 (Vulkan 1.$AUTO_VULKAN_API_MINOR)" || echo "0 (Vulkan 1.$AUTO_VULKAN_API_MINOR)")
 NTSync       : $([[ "$AUTO_NTSYNC_AVAILABLE" -eq 1 ]] && echo "Available (/dev/ntsync)" || echo "Unavailable")
 Game Perf    : $AUTO_GAME_PERFORMANCE
@@ -2118,8 +2481,14 @@ else
     printf 'AUTO_LAUNCHER_CLIENT=%q\n' "$AUTO_LAUNCHER_CLIENT"
     printf 'AUTO_OVERLAY_MODE=%q\n' "$AUTO_OVERLAY_MODE"
     printf 'AUTO_PIPEWIRE=%q\n' "$AUTO_PIPEWIRE"
+    printf 'AUTO_DEFAULT_AUDIO_SINK=%q\n' "$AUTO_DEFAULT_AUDIO_SINK"
     printf 'AUTO_HEADPHONE_SINK=%q\n' "$AUTO_HEADPHONE_SINK"
     printf 'AUTO_SPATIAL_SOUND=%q\n' "$AUTO_SPATIAL_SOUND"
+    printf 'AUTO_SPATIAL_REASON=%q\n' "$AUTO_SPATIAL_REASON"
+    printf 'AUTO_AUDIO_SINK_PARENT=%q\n' "$AUTO_AUDIO_SINK_PARENT"
+    printf 'AUTO_AUDIO_SINK_VIRTUAL=%q\n' "$AUTO_AUDIO_SINK_VIRTUAL"
+    printf 'AUTO_AUDIO_SINK_FORM_FACTOR=%q\n' "$AUTO_AUDIO_SINK_FORM_FACTOR"
+    printf 'AUTO_BUILTIN_BINAURAL=%q\n' "$AUTO_BUILTIN_BINAURAL"
     printf 'AUTO_DXVK_SAREK=%q\n' "$AUTO_DXVK_SAREK"
     printf 'AUTO_VULKAN_API_MINOR=%q\n' "$AUTO_VULKAN_API_MINOR"
     printf 'AUTO_PRESET=%q\n' "$AUTO_PRESET"

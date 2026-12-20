@@ -14,7 +14,7 @@
 [![Bash](https://img.shields.io/badge/Bash-5%2B-4EAA25?logo=gnubash&logoColor=white)](bin/steam-auto-run)
 [![GUI](https://img.shields.io/badge/GUI-PyQt6%20%2F%20PySide6-41CD52?logo=qt&logoColor=white)](bin/steam-auto-ui)
 
-[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture--guardrails) · [User Guide](docs/USER_GUIDE.md) · [27 Languages](docs/i18n/README.md) · [Security](SECURITY.md)
+[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture--guardrails) · [User Guide](docs/USER_GUIDE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [FAQ](docs/FAQ.md) · [27 Languages](docs/i18n/README.md) · [Security](SECURITY.md)
 
 </div>
 
@@ -54,7 +54,7 @@ See the [End-to-End Launch Pipeline](docs/USER_GUIDE.md#end-to-end-launch-pipeli
 
 - **Strict Native Wayland & Clean PipeWire Routing:** Enforces native `winewayland.drv` (`PROTON_ENABLE_WAYLAND=1`, `PROTON_USE_WAYLAND=1`, `SDL_VIDEO_DRIVER=wayland`, `WINE_DISABLE_VULKAN_OPWR=1`) + PipeWire (`PROTON_USE_PIPEWIRE=1`, `SDL_AUDIO_DRIVER=pipewire`, `ALSOFT_DRIVERS=pipewire`) + `/dev/ntsync` (`PROTON_USE_NTSYNC=1`) + dynamic `PROTON_DISCORD_BRIDGE=1` (auto-enabled when a Discord/Vesktop/Equibop IPC socket or process is detected; override via `SAP_DISCORD_IPC=0|1`) inside the official Steam launcher while loading safe keys from `$XDG_CONFIG_HOME/environment.d/*.conf` (`KEEP_OVERLAY`, `NO_OVERLAY`, `PROTON_ENABLE_WAYLAND`, `PROTON_USE_PIPEWIRE`, `PROTON_USE_NTSYNC`, `PROTON_DISCORD_BRIDGE`, `VRR_MINUS_MARGIN`, `VRR_CAP`, `WAYLANDDRV_SHORTCUT_INHIBIT`). Preserves inherited `MESA_SHADER_CACHE_MAX_SIZE` (defaulting to `16G` only when unset), purges Valve's debug-only `PROTON_ENABLE_MEDIACONV` unless explicitly passed by the caller, strips `WAYLANDDRV_*` alongside `PROTON_*`/`WINE_*`/`DXVK_*`/`VKD3D_*` on native Linux titles, defaults `WAYLANDDRV_SHORTCUT_INHIBIT=0` across all Wayland titles so desktop shortcuts like `Alt+Tab` keep working (opt-in via `WAYLANDDRV_SHORTCUT_INHIBIT=1`), and keeps `LD_PRELOAD` clean by default (`KEEP_OVERLAY=1` preserves Valve's overlay while staying on native Wayland). Prevents graceful `SIGTERM` (`143`) launcher handoffs (e.g., Battle.net in Overwatch 2) from triggering false crash-recovery lockouts.
 
-- **100% Zero-Touch Smart Automatic AFMF Routing (`v2.4.0`, `afmf-linux`):** Automatically activates user-space `VK_LAYER_AFMF` (`AFMF_ENABLE=1`, `AFMF_PACING=1`, `AFMF_PRESENT_MODE=auto`, `AFMF_GAMESCOPE=1` under Gamescope) ONLY when `afmf-linux` is installed on the host and the title is a 3D non-anticheat, non-VR game without built-in native Frame Generation (`AUTO_HAS_NATIVE_FG=0`, `AUTO_IS_TOOL_OR_2D=0`). Automatically halves `DXVK_FRAME_RATE` / `VKD3D_FRAME_RATE` (`floor(VRR_CAP / 2)`, e.g. `120 FPS` base -> `240 FPS` output on 240 Hz VRR), keeps native RADV Anti-Lag low-latency active, mutually excludes `MLFG=1`, hard-locks off (`DISABLE_AFMF=1`) on `competitive-anticheat`, `AppID 594650`, `vr`, and `vr-run`, and auto-disables permanently in Stage 1 `< 20s` crash self-healing.
+- **Low-Latency-First Opt-In AFMF Routing (`afmf-linux`, `USE_AFMF=0` default):** Keeps user-space `VK_LAYER_AFMF` **disabled by default** (`USE_AFMF=0`, `DISABLE_AFMF=1`) so DX11/DX12 low-latency pacing stays active. When explicitly opted in per game (`AFMF=1` / `USE_AFMF=1`) on an eligible 3D non-anticheat, non-VR title with `afmf-linux` installed (`AUTO_HAS_NATIVE_FG=0`, `AUTO_IS_TOOL_OR_2D=0`), `steam-auto-run` activates `AFMF_ENABLE=1`, `AFMF_PACING=1`, `AFMF_PRESENT_MODE=auto` (`AFMF_GAMESCOPE=1` under Gamescope), disables `PROTON_VKD3D_LOWLATENCY`, halves `DXVK_FRAME_RATE` / `VKD3D_FRAME_RATE` (`floor(VRR_CAP / 2)`, e.g. `120 FPS` base -> `240 FPS` output on 240 Hz VRR), keeps native RADV Anti-Lag active, mutually excludes `MLFG=1`, hard-locks off (`DISABLE_AFMF=1`) on `competitive-anticheat`, `AppID 594650`, `vr`, and `vr-run`, and auto-disables in Stage 1 crash self-healing.
 - **100% Zero-Touch Silent Flatscreen Orchestration (`steam-auto-run`):** Click Play & Forget — silent launches by default (`NO_GUI=1`, zero interrupting `kdialog`/`zenity` popups; interactive dialogs on demand via `FORCE_GUI=1` or `--configure <APPID>`), native Wine Wayland + HDR (`DXVK_HDR=1`, `WAYLANDDRV_SHORTCUT_INHIBIT=0`), XWayland `SDL_VIDEODRIVER=x11` + `SDL_VIDEO_DRIVER=x11` isolation, automatic monitor-refresh VRR capping (`240 FPS` 1:1 on 240 Hz, `120 FPS` half-cap when AFMF active, optional `-6%` headroom `225 FPS` / `112 FPS` via `VRR_MINUS_MARGIN=1`, automatic Gamescope bypass), `PROTON_ADD_CONFIG` / `STEAM_COMPAT_CONFIG` token mapping, and `ananicy-cpp`-aware scheduler chaining.
 - **Dedicated VR Launch Orchestrator (`vr-run`):** Scrubs flatscreen VRR/Wayland/Anti-Lag/vkBasalt/MLFG/AFMF overrides (`unset AFMF_ENABLE`, `DISABLE_AFMF=1`), auto-selects the discrete GPU (`MESA_VK_DEVICE_SELECT`), probes WiVRn & xrizer OpenXR/OpenVR paths for Steam Linux Runtime pass-through, and manages ref-counted `vr-mode on/off` sessions (`VR_AUTO_MODE=1`).
 - **Unified Qt6 GUI & `curses` TUI Control Center (`steam-auto-ui`):** Five live views (Games & Profiles, System & Telemetry, Library Sync, Logs & Recovery, Benchmarks), 27 built-in UI languages with live runtime switching (`--lang <code>`), smart-default pre-population (`AUTO_OPTISCALER`, `AUTO_HDR_SWITCH`, Mesa 27/RADV), non-blocking background workers, and clean instant window/SIGINT shutdown.
@@ -94,25 +94,34 @@ cd steam-auto-profiler
 Optional installer flags can be combined:
 
 ```bash
-./install.sh --with-net-boost --compat-cachy-run --with-auto-sync --with-steam-controller --with-mesa-hook
+./install.sh --with-net-boost --compat-cachy-run --with-auto-sync --with-steam-controller --with-mesa-hook --with-proton-updater
 ```
 
-- `--with-net-boost`: installs `/usr/local/bin/steam-net-boost` + scoped passwordless sudoers rule.
-- `--compat-cachy-run`: preserves `/usr/local/bin/cachy-run` as `.bak` and installs a forwarding shim.
+- `--with-net-boost`: installs `/usr/local/bin/steam-net-boost`, `/usr/local/share/steam-auto-profiler/rules.json`, and a validated passwordless sudoers rule.
+- `--compat-cachy-run`: installs a `/usr/local/bin/cachy-run` forwarding shim (removing any stale `.bak`).
 - `--with-auto-sync`: installs and enables the systemd user `steam-auto-profiler-sync.path` watcher.
+- `--with-proton-updater`: installs and enables the systemd user `steam-auto-proton-update.timer` daily updater for Proton-CachyOS SLR (`gcc` or `--toolchain llvm`).
 - `--with-steam-controller`: installs `/etc/udev/rules.d/61-steam-controller-2026.rules` for Steam Controller 2026 (`Triton`/`Proteus`) and Wireless Steam Puck (`28de:{1302,1303,1304,1305,1005,1007}`) with consistent `ACTION!="remove"` `uaccess`/`uucp` `usb` + `hidraw` + `ttyACM*` permissions, `ModemManager` ignore, and zero-latency disabled USB selective suspend.
 - `--with-mesa-hook`: installs `/usr/local/bin/steam-auto-clean-shaders` and `/etc/pacman.d/hooks/95-steam-auto-profiler-mesa-shaders.hook` to automatically wipe stale Mesa/RADV/Steam shader caches on `mesa` / `mesa-git` / `lib32-mesa` / `lib32-mesa-git` upgrades.
-- `--uninstall`: cleanly removes all installed binaries, desktop entry, shim, sudoers rule, udev rules, Mesa pacman hook, and user units.
+- `--uninstall`: cleanly removes all installed binaries, `rules.json`, desktop entry, shim, sudoers rule, udev rules, Mesa pacman hook, and user units.
 
 ### 2. Audit & Launch Templates
 
 ```bash
-# Read-only CachyOS / Linux gaming readiness audit
+# Read-only CachyOS / Linux gaming readiness audit (+ optional safe user-space cleanup)
 steam-auto-run --doctor
+steam-auto-run --doctor --clean-stale
+
+# Structured JSON launch preview & sanitized bug-report diagnostic bundle
+steam-auto-run --dry-run --json 1091500
+steam-auto-run --export-diag 1091500 --output diag.txt
 
 # Inspect any Steam AppID or Non-Steam shortcut without launching
 steam-auto-run --inspect 2357570
 steam-auto-detect --inspect --json 2357570
+
+# Bypass the self-invalidating hardware/audio/app cache when debugging
+SAP_NO_CACHE=1 steam-auto-run --dry-run 1091500
 
 # Open the unified Control Center (auto-selects Qt6 GUI or curses TUI)
 steam-auto-ui
@@ -133,8 +142,8 @@ vr-run %command%
 # Frame generation (automatically disables Anti-Lag, AFMF & VRR caps)
 MLFG=1 steam-auto-run %command%
 
-# Opt out of automatic afmf-linux frame generation on a specific title
-AFMF=0 steam-auto-run %command%
+# Opt in to user-space afmf-linux frame generation on a specific non-AC title (default 0)
+AFMF=1 steam-auto-run %command%
 
 # Silent 60s MangoHud frametime benchmark + Auto KDE Plasma 6 HDR
 BENCH=1 AUTO_HDR_SWITCH=1 steam-auto-run %command%
@@ -164,33 +173,34 @@ steam-auto-sync --migrate-cachy-run   # Migrate ~/.config/cachy-run/profiles/*.e
 
 ## Architecture & Guardrails
 
-Steam Auto-Profiler consists of seven focused tools in `bin/`:
+Steam Auto-Profiler consists of eight focused tools in `bin/` backed by a shared declarative registry (`share/rules.json`):
 
 | Tool | Role |
 | --- | --- |
-| `steam-auto-run` | Zero-touch silent flatscreen orchestrator, `environment.d` live config loader, Native Wayland & PipeWire router, `--doctor`, `--ui`, `--last-log`, `--list-profiles`, `BENCH=1`, `AUTO_HDR_SWITCH=1`, smart 3-stage self-healing |
-| `vr-run` | Dedicated VR orchestrator, flatscreen override scrubbing, dGPU selection, WiVRn/xrizer probing, ref-counted `vr-mode` |
-| `steam-auto-ui` | Unified PyQt6/PySide6 GUI & stdlib `curses` TUI control center with 27-language live i18n, Steam running guard & stack watchdog telemetry |
-| `steam-auto-detect` | Single-pass game directory & `shortcuts.vdf` heuristic classifier (`AUTO_CLASS`, `AUTO_OVERLAY_MODE`, `AUTO_OPTISCALER`, `AUTO_IS_VR`, `--json`) |
-| `steam-auto-sync` | `flock`-protected VDF lossless span editor, VR auto-assignment, `--sanitize`, `--migrate-cachy-run`, `--keep-backups N` |
+| `steam-auto-run` | Zero-touch silent flatscreen orchestrator, `environment.d` live config loader, Native Wayland & PipeWire router, `--doctor [--clean-stale]`, `--dry-run [--json]`, `--export-diag`, `--ui`, `--last-log`, `--list-profiles`, `BENCH=1`, `AUTO_HDR_SWITCH=1`, smart 3-stage self-healing with automatic version/age expiry |
+| `vr-run` | Dedicated VR orchestrator, flatscreen override scrubbing, dGPU selection, WiVRn/xrizer probing, `openvrpaths.vrpath` self-healing, ref-counted `vr-mode` & AMD VR power profile |
+| `steam-auto-ui` | Unified PyQt6/PySide6 GUI & stdlib `curses` TUI control center with 27-language live i18n, `--dry-run --json` live preview, Steam running guard & stack watchdog telemetry |
+| `steam-auto-detect` | Single-pass game directory & `shortcuts.vdf` heuristic classifier with 3-layer self-invalidating cache (`hw.env`, `audio.env`, `app-<APPID>.env`; bypass with `SAP_NO_CACHE=1`) |
+| `steam-auto-sync` | Atomic `flock`-protected VDF lossless span editor, VR auto-assignment, `--sanitize`, `--migrate-cachy-run`, `--keep-backups N` |
+| `steam-auto-proton-update` | Automated user-space Proton-CachyOS SLR updater (`gcc`/`llvm`, SHA-512 verification, `flock`, rollback, Proton contract drift audit) |
 | `steam-net-boost` | Optional `flock`-protected session QoS helper (`on`/`off`/`status`) preserving static root CAKE and HTB + CAKE hierarchies |
-| `steam-auto-clean-shaders` | Safe Mesa/RADV/Vulkan/Qt/Steam/DXVK/VKD3D/Unreal shader cache cleaner (`--dry-run`, `--user`, `--hook`) preserving `PrismLauncher` shaderpacks |
+| `steam-auto-clean-shaders` | Safe privilege-dropping Mesa/RADV/Vulkan/Qt/Steam/DXVK/VKD3D/Unreal shader cache cleaner (`--dry-run`, `--user`, `--hook`) preserving `PrismLauncher` shaderpacks |
 
 Key built-in mutual-exclusion rules:
 - **FSR 4 / OptiScaler vs vkBasalt:** `ENABLE_VKBASALT=0` is enforced whenever `PROTON_FSR4_UPGRADE=1`, `PROTON_FSR4_RDNA3_UPGRADE=1`, or `USE_OPTISCALER=1` (prevents double-sharpening and HDR10 clipping).
 - **MLFG vs Low-Latency / VRR Caps:** `MLFG=1` sets `ENABLE_LAYER_MESA_ANTI_LAG=0`, `LOW_LATENCY_LAYER=0`, `LOW_LATENCY_LAYER_REFLEX=0`, `PROTON_DXVK_LOWLATENCY=0`, `PROTON_VKD3D_LOWLATENCY=0`, unsets `DXVK_FRAME_RATE` / `VKD3D_FRAME_RATE` / `DXVK_FRAME_PACE`, and adds `DXIL_SPIRV_CONFIG=wmma_rdna3_workaround` on AMD RDNA 3.
 - **Smart Experimental-by-Default Matrix (`v2.2.0` — Mesa 27.0 / RDNA 4 & Proton-CachyOS 11.0):**
   - **Driver-Level AMD RADV Defaults (Safe across ALL classes including `competitive-anticheat`):**
-    - `USE_TRANSFER_QUEUE=1` (`TRANSFER_QUEUE=0|1`): automatically enabled on AMD RDNA 3/4 GPUs, exporting `RADV_PERFTEST=sam`, `RADV_EXPERIMENTAL=...,transfer_queue`, and `radv_enable_transfer_queue=true` (dedicated SDMA queue on Mesa 27.0+; legacy `RADV_PERFTEST=transfer_queue` is migrated automatically).
+    - `USE_TRANSFER_QUEUE=0` on RDNA 4 / Mesa 27 (default `1` on RDNA 3 non-UE non-Godot non-guarded titles; opt in via `TRANSFER_QUEUE=1`), exporting `RADV_PERFTEST=sam`, `RADV_EXPERIMENTAL=...,transfer_queue`, and `radv_enable_transfer_queue=true`.
     - `USE_NATIVE_ANTILAG=1` (`NATIVE_ANTILAG=0|1`): automatically enabled on AMD GPUs (when `USE_MLFG=0`), using Mesa 26.3+/27.0 driver-native `VK_AMD_anti_lag` (`ENABLE_LAYER_MESA_ANTI_LAG=0`) instead of the legacy external Vulkan layer.
-    - `USE_VK_VIDEO_DECODE=1` (`VK_VIDEO_DECODE=0|1`): automatically enabled on AMD GPUs, exporting deduplicated `RADV_EXPERIMENTAL=video_decode,video_encode` + `RADV_PERFTEST` `lowlatencydec,lowlatencyenc` on RDNA 4 (and migrating legacy `RADV_PERFTEST=video_decode`).
-  - **Ultra Bleeding-Edge Default (`USE_BLEEDING_EDGE=1` / `BLEEDING_EDGE=0|1`):** Automatically enabled for non-anticheat Proton titles (`AUTO_CLASS != competitive-anticheat`, `AUTO_NATIVE_LINUX == 0`, `APPID != 594650`), activating `VKD3D_CONFIG="descriptor_heap,dxr12,force_bindless_texel_buffer"`, `VKD3D_FEATURE_LEVEL="12_2"`, `VKD3D_SHADER_MODEL="6_8"`, `RADV_EXPERIMENTAL` `hic,bfloat16,msrtss` on RDNA 4, `PROTON_DXVK_LOWLATENCY=1` + `PROTON_VKD3D_LOWLATENCY=1` (`VKD3D_LOW_LATENCY_OFFSET=150` general / `200` competitive), `PROTON_FSR4_UPGRADE=1` on RDNA 4 (`PROTON_FSR4_UPGRADE=1` + `PROTON_FSR4_RDNA3_UPGRADE=1` on RDNA 3 for Proton-CachyOS), optional `PROTON_FSR4_MODEL`/`FSR4_MODEL` (`fp8`, `int8`, `int8_lite`, `int8_rdna2`), `PROTON_SPATIAL_SOUND` auto-enabled on generic headphone PipeWire sinks, `PROTON_NATIVE_AGS=1` on AMD, `PROTON_USE_WOW64=1` (`wow64`), and `WAYLANDDRV_RAWINPUT=1` (strictly scoped to native Wayland outside Gamescope when Steam Controller mode is `off`). **Low-Latency-First:** frame generation (`USE_MLFG`, `USE_AFMF`, `PROTON_MLFG_UPGRADE`, `MLFG_UPGRADE`) stays `0` by default and is opt-in per game/profile on non-anti-cheat titles (explicitly enabling FG automatically yields `PROTON_VKD3D_LOWLATENCY=0`). Optional non-clobbering `DXVK_LOW_LATENCY_OFFSET` and `DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP` merge into `DXVK_CONFIG` when set. Hard-blocked (`=0`) on `competitive-anticheat`, `AppID 594650`, and native Linux games. Legacy Vulkan <1.3 non-AC GPUs automatically select `PROTON_DXVK_SAREK=1` (`dxvksarek`). `steam-auto-proton-update` supports both default `gcc` and experimental `--toolchain llvm` Proton-CachyOS SLR builds.
-  - **Smart Reflex -> Anti-Lag 2 Auto-Activation (`USE_REFLEX_LAYER=1` / `REFLEX_LAYER=0|1`):** `steam-auto-detect` detects `sl.reflex.dll`, `sl.interposer.dll`, and `nvngx_dlss*.dll` (`AUTO_HAS_REFLEX=1`) and automatically enables Proton-CachyOS `LOW_LATENCY_LAYER=1` + `LOW_LATENCY_LAYER_REFLEX=1` (`lowlatencylayer` token, `ENABLE_LAYER_MESA_ANTI_LAG=0`) on AMD non-anticheat Proton titles; disabled automatically under `MLFG=1` and hard-blocked (`=0`) in `competitive-anticheat` / native Linux games.
+    - `USE_VK_VIDEO_DECODE=1` (`VK_VIDEO_DECODE=0|1`): automatically enabled on AMD GPUs, exporting deduplicated `RADV_EXPERIMENTAL=video_decode` (stripping unstable `video_encode`/`lowlatencydec`/`lowlatencyenc` unless caller-explicit).
+  - **Ultra Bleeding-Edge Default (`USE_BLEEDING_EDGE=1` / `BLEEDING_EDGE=0|1`):** Automatically enabled for non-anticheat Proton titles (`AUTO_CLASS != competitive-anticheat`, `AUTO_NATIVE_LINUX == 0`, outside guarded titles), activating `VKD3D_CONFIG="descriptor_heap,dxr12,force_bindless_texel_buffer"`, `VKD3D_FEATURE_LEVEL="12_2"`, `VKD3D_SHADER_MODEL="6_8"` (experimental RDNA 4 `hic,bfloat16,msrtss` gated behind explicit `RADV_EXP_COMPUTE=1`), `PROTON_DXVK_LOWLATENCY=1` + `PROTON_VKD3D_LOWLATENCY=1` (`VKD3D_LOW_LATENCY_OFFSET=150` general / `200` competitive), `PROTON_FSR4_UPGRADE=1` on RDNA 4 (`PROTON_FSR4_UPGRADE=1` + `PROTON_FSR4_RDNA3_UPGRADE=1` on RDNA 3 for Proton-CachyOS), optional `PROTON_FSR4_MODEL`/`FSR4_MODEL` (`fp8`, `int8`, `int8_lite`, `int8_rdna2`), headphones-only 3D spatial audio (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1` on Proton-CachyOS via generic PipeWire `device.form-factor` / `icon` / `port` detection and virtual filter-chain parent tracing; `0` on speakers and built-in binaural titles like `594650` CrySpatial; opt-in non-clobbering `USE_OPENAL_HRTF=0|1|auto`), `PROTON_NATIVE_AGS=1` on AMD, `PROTON_USE_WOW64=1` (`wow64`), and `WAYLANDDRV_RAWINPUT=1` (strictly scoped to native Wayland outside Gamescope when Steam Controller mode is `off`). **Low-Latency-First:** frame generation (`USE_MLFG`, `USE_AFMF`, `PROTON_MLFG_UPGRADE`, `MLFG_UPGRADE`) stays `0` by default and is opt-in per game/profile on non-anti-cheat titles (explicitly enabling FG automatically yields `PROTON_VKD3D_LOWLATENCY=0`). Optional non-clobbering `DXVK_LOW_LATENCY_OFFSET` and `DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP` merge into `DXVK_CONFIG` when set. Hard-blocked (`=0`) on `competitive-anticheat`, `AppID 594650`, and native Linux games. Legacy Vulkan <1.3 non-AC GPUs automatically select `PROTON_DXVK_SAREK=1` (`dxvksarek`). `steam-auto-proton-update` supports both default `gcc` and experimental `--toolchain llvm` Proton-CachyOS SLR builds.
+  - **Opt-In Reflex -> Anti-Lag 2 Layer (`USE_REFLEX_LAYER=0|1` / `REFLEX_LAYER=0|1`):** Disabled by default on RDNA 4 (`Korthos-Software/low_latency_layer#39`) and when `PROTON_VKD3D_LOWLATENCY=1` is active; auto-activates on older AMD non-anticheat titles shipping Reflex/Streamline/DLSS DLLs when safe, and hard-blocked (`=0`) in `competitive-anticheat` / `MLFG=1` / native Linux games.
   - **Auto-OptiScaler & Auto-HDR Defaults (`v2.3.0`):** On AMD RDNA 3/4, `legacy-upscaler` Proton titles automatically activate `USE_OPTISCALER=1` (`PROTON_USE_OPTISCALER=1`, `PROTON_OPTISCALER_STREAMLINE=1`, `ENABLE_VKBASALT=0`); on KDE Plasma 6 Wayland with `kscreen-doctor` and `DXVK_HDR=1`, `AUTO_HDR_SWITCH=1` activates automatically (no-op if HDR is already on, auto-toggle + SDR restore if off).
-  - **Zero-Touch Smart Auto-AFMF (`v2.4.0`):** When user-space `afmf-linux` (`VK_LAYER_AFMF`, env-gated via `AFMF_ENABLE=1`) is installed, `steam-auto-detect` computes `AUTO_HAS_NATIVE_FG`, `AUTO_IS_TOOL_OR_2D`, and `AUTO_AFMF=1` automatically for eligible 3D titles. `steam-auto-run` defaults `USE_AFMF` to `AUTO_AFMF`, sets `AFMF_ENABLE=1`, `AFMF_PACING=1`, `AFMF_PRESENT_MODE=auto` (+ `AFMF_GAMESCOPE=1` under Gamescope), halves `DXVK_FRAME_RATE` / `VKD3D_FRAME_RATE` (`floor(VRR_CAP / 2)`), keeps native RADV Anti-Lag low-latency enabled (`ENABLE_LAYER_MESA_ANTI_LAG=0`), mutually excludes `MLFG=1`, and hard-locks `DISABLE_AFMF=1` on `competitive-anticheat`, `AppID 594650`, `vr`, and `vr-run`.
+  - **Low-Latency-First Frame Generation (`USE_AFMF=0` default):** User-space `afmf-linux` (`VK_LAYER_AFMF`, env-gated via `AFMF_ENABLE=1`) stays `0` by default so DX12/DX11 low-latency pacing stays active. When explicitly opted in (`AFMF=1`), `steam-auto-run` sets `AFMF_ENABLE=1`, `AFMF_PACING=1`, `AFMF_PRESENT_MODE=auto` (+ `AFMF_GAMESCOPE=1` under Gamescope), disables `PROTON_VKD3D_LOWLATENCY`, halves `DXVK_FRAME_RATE` / `VKD3D_FRAME_RATE` (`floor(VRR_CAP / 2)`), mutually excludes `MLFG=1`, and hard-locks `DISABLE_AFMF=1` on `competitive-anticheat`, `AppID 594650`, `vr`, and `vr-run`.
   - **Explicit `=0` Opt-Out, `CONSERVATIVE=1` & Legacy `.env` Inheritance:** Every toggle supports explicit `=0` opt-out via env var (`AFMF=0`, `OPTISCALER=0`, `AUTO_HDR_SWITCH=0`, `BLEEDING_EDGE=0`, `TRANSFER_QUEUE=0`, `NATIVE_ANTILAG=0`, `REFLEX_LAYER=0`, `VK_VIDEO_DECODE=0`) or per-game `.env` (`USE_*=0`), `CONSERVATIVE=1` (`USE_CONSERVATIVE=1`) disables all experimental defaults at once, and older `.env` files missing newer keys inherit the smart defaults automatically. `USE_MLFG` and `USE_XWAYLAND` remain opt-in (`=0`) by default.
 - **Hunt: Showdown 1896 (`AppID 594650`) Compatibility Guard & Diagnostics:** Automatically enforces `competitive-anticheat`, `USE_XWAYLAND=1` (`PROTON_ENABLE_WAYLAND=0`), `USE_SAFEDX12=1`, `PROTON_NATIVE_AGS=0`, `LOW_LATENCY_LAYER=0`, `USE_MLFG=0`, `USE_BLEEDING_EDGE=0`, and `USE_NET_OPT=1`; `--doctor` and `steam-auto-ui` also inspect Steam `config/config.vdf` `CompatToolMapping` for `594650` and warn when unset or mapped to `proton-cachyos*` (advising Valve's `Proton 11.0-2` or `Proton Hotfix`).
-- **Steam Controller (2026, `Triton`/`Proteus`) & Wireless Steam Puck (`28de:{1302,1304,1005,1007}`) Next-Gen Routing:**
+- **Steam Controller (2026, `Triton`/`Proteus`) & Wireless Steam Puck (`28de:{1302,1303,1304,1305,1005,1007}`) Next-Gen Routing:**
   - `USE_STEAM_CONTROLLER=auto` (default; selectable across `Auto`, `Wayland + HDR`, `XWayland`, and `Off` in `steam-auto-ui` across all 27 languages, with legacy `1`/`0` compatibility) detects connected Valve 2026 hardware via `/sys/bus/usb/devices/*` and `/sys/class/hidraw/*` (including BLE) and selects **`wayland-hdr`** on Wayland sessions (or `xwayland` on X11).
   - **`wayland-hdr`** keeps native `winewayland.drv` + OLED HDR10 (`USE_XWAYLAND=0`, `PROTON_ENABLE_WAYLAND=1`, `DXVK_HDR=1`) without forcing `LD_PRELOAD` overlay overhead, explicitly exports `PROTON_USE_SDL=0`, `PROTON_PREFER_SDL=0`, `PROTON_NO_STEAMINPUT=0` (omitting `sdlinput`), suppresses `WAYLANDDRV_RAWINPUT`, automatically runs `steam steam://forceinputappid/<APPID>` with a background `udevadm` mid-game sleep/reconnect watcher so full Steam Input layouts (paddles L4/R4/L5/R5, trackpads, gyro) stay locked, and restores Desktop touchpad layout (`steam://forceinputappid/413080` then `0`) on exit. Use `steam-auto-run --reapply-input <APPID|0>` for manual re-triggering, or `xwayland` as a fallback for engines requiring XWayland Steam Input.
 - **Modern DX12 vs Safe DX12:** Exports `PROTON_NATIVE_AGS=1` on AMD and `VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer` by default; `SAFEDX12=1` switches safely to `VKD3D_CONFIG=dxr12` and omits `vkd3dbindlesstb`.
@@ -206,7 +216,7 @@ All guides are complete, up-to-date practical references covering Steam Auto-Pro
 
 | Region / Group | Languages | Index / Guides |
 | --- | --- | --- |
-| **Canonical English** | English (`en`) | [User Guide](docs/USER_GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Master i18n Index](docs/i18n/README.md) |
+| **Canonical English** | English (`en`) | [User Guide](docs/USER_GUIDE.md) · [Architecture](docs/ARCHITECTURE.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [FAQ](docs/FAQ.md) · [Master i18n Index](docs/i18n/README.md) |
 | **Nordic / Featured** | Finnish (`fi`) | [Nordic Index](docs/i18n/nordic/README.md) · [Suomi (fi)](docs/i18n/nordic/USER_GUIDE.fi.md) |
 | **CIS / СНГ** | Russian (`ru`), Ukrainian (`uk`), Belarusian (`be`), Kazakh (`kk`), Uzbek (`uz`), Armenian (`hy`), Azerbaijani (`az`), Kyrgyz (`ky`), Tajik (`tg`) | [CIS Index](docs/i18n/cis/README.md) · [ru](docs/i18n/cis/USER_GUIDE.ru.md) · [uk](docs/i18n/cis/USER_GUIDE.uk.md) · [be](docs/i18n/cis/USER_GUIDE.be.md) · [kk](docs/i18n/cis/USER_GUIDE.kk.md) · [uz](docs/i18n/cis/USER_GUIDE.uz.md) · [hy](docs/i18n/cis/USER_GUIDE.hy.md) · [az](docs/i18n/cis/USER_GUIDE.az.md) · [ky](docs/i18n/cis/USER_GUIDE.ky.md) · [tg](docs/i18n/cis/USER_GUIDE.tg.md) |
 | **Slavic** | Polish (`pl`), Czech (`cs`), Slovak (`sk`), Bulgarian (`bg`), Serbian (`sr`), Croatian (`hr`), Slovenian (`sl`) *(plus East Slavic links)* | [Slavic Index](docs/i18n/slavic/README.md) · [pl](docs/i18n/slavic/USER_GUIDE.pl.md) · [cs](docs/i18n/slavic/USER_GUIDE.cs.md) · [sk](docs/i18n/slavic/USER_GUIDE.sk.md) · [bg](docs/i18n/slavic/USER_GUIDE.bg.md) · [sr](docs/i18n/slavic/USER_GUIDE.sr.md) · [hr](docs/i18n/slavic/USER_GUIDE.hr.md) · [sl](docs/i18n/slavic/USER_GUIDE.sl.md) |

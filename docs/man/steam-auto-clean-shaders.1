@@ -1,0 +1,68 @@
+.TH STEAM\-AUTO\-CLEAN\-SHADERS 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-clean-shaders \- clean Mesa, RADV, Vulkan, and Steam shader caches
+.SH SYNOPSIS
+.B steam-auto-clean-shaders
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B steam-auto-clean-shaders
+safely removes stale Mesa, RADV, Vulkan, AMD, Qt, DXVK, and VKD3D shader
+caches.
+When Steam is not running, it also cleans Steam
+.I shadercache/*
+directories across all discovered libraries while preserving
+PrismLauncher and shaderpacks directories.
+If Steam is running, it cleans only safe driver caches and records a
+pending cleanup flag without disrupting active processes.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.BR \-n ", " \-\-dry\-run
+Preview shader cache directories that would be removed without deleting.
+.TP
+.B \-\-report
+Print a read-only shader cache size report sorted largest-first
+without deleting files or following symlinks.
+.TP
+.B \-\-json
+Emit structured JSON when used with
+.BR \-\-report .
+.TP
+.BR \-u ", " \-\-user " " \fIUSER\fR
+Clean shader caches for a specific Linux user.
+.TP
+.B \-\-hook
+Run in automated pacman post-transaction hook mode.
+.TP
+.B \-\-user\-only
+Internal option used when delegating cleanup to a target user account.
+.SH ENVIRONMENT
+.TP
+.B XDG_CACHE_HOME
+Base directory for user shader caches (defaults to
+.IR ~/.cache ).
+.TP
+.B XDG_STATE_HOME
+Base directory for recording pending cleanup state flags.
+.SH FILES
+.TP
+.I $XDG_CACHE_HOME/mesa_shader_cache*
+Mesa and RADV disk shader caches.
+.TP
+.I /etc/pacman.d/hooks/95\-steam\-auto\-profiler\-mesa\-shaders.hook
+Optional pacman hook installed with
+.IR "install.sh \-\-with\-mesa\-hook" .
+.SH EXAMPLES
+.PP
+Preview caches that would be cleaned:
+.PP
+.RS
+.nf
+steam\-auto\-clean\-shaders \-\-dry\-run
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR pacman (8)

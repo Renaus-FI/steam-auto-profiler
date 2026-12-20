@@ -1,0 +1,30 @@
+#compdef steam-auto-proton-update
+
+_steam_auto_proton_update() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '--check[Check status against GitHub Releases without modifying files]' \
+        '--dry-run[Alias for --check]' \
+        '--json[Output result as JSON]' \
+        '--channel[Override release channel for this run]:channel:(stable nightly)' \
+        '--set-channel[Persist release channel in proton-updater.conf]:channel:(stable nightly)' \
+        '--toolchain[Override compiler toolchain variant for this run]:toolchain:(gcc llvm)' \
+        '--set-toolchain[Persist compiler toolchain variant in proton-updater.conf]:toolchain:(gcc llvm)' \
+        '--apply[Immediately apply update after --set-channel or --set-toolchain]' \
+        '--arch[Target build architecture]:arch:(auto x86_64_v3 x86_64)' \
+        '--force[Download and install even if already satisfied]' \
+        '--rollback[Switch managed slot back to previous fallback build]' \
+        '--cleanup-only[Prune old managed builds without downloading]' \
+        '--keep-fallbacks[Number of fallback builds to keep (minimum 1)]:count:(1 2 3 5)' \
+        '--config[Override config file path]:file:_files' \
+        '--compat-dir[Override Steam compatibilitytools.d path]:directory:_files -/' \
+        '--store-dir[Override managed proton-cachyos-auto-store path]:directory:_files -/' \
+        '--system-compat-dir[Override system compatibilitytools.d path]:directory:_files -/' \
+        '--steam-config-vdf[Override Steam config/config.vdf path]:file:_files' \
+        '--releases-file[Read GitHub releases JSON from local file]:file:_files' \
+        '--api-url[Override GitHub Releases API URL]:url:' \
+        '--ignore-running[Skip active Wine/Steam game process guard]' \
+        '--audit-contract[Audit active Proton script PROTON_* vars against managed rules]'
+}
+
+_steam_auto_proton_update "$@"

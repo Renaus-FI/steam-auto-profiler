@@ -1,0 +1,68 @@
+.TH STEAM\-NET\-BOOST 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-net-boost \- scoped low-latency gaming network QoS helper
+.SH SYNOPSIS
+.B steam-net-boost
+.RB { on | off | status }
+.RB [ \-\-iface
+.IR IFACE ]
+.RB [ \-\-pid
+.IR PID ]
+.br
+.B steam-net-boost
+.BR \-h | \-\-help
+.SH DESCRIPTION
+.B steam-net-boost
+applies and restores temporary low-latency network interface settings
+(such as Energy-Efficient Ethernet state) for active gaming sessions
+using per-PID reference counting.
+When a static HTB+CAKE qdisc is already active on the interface,
+it preserves that shaping configuration.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.B on
+Enable the low-latency gaming network profile for the target interface
+and register the session PID.
+.TP
+.B off
+Release the session PID and restore saved interface settings when no
+active sessions remain.
+.TP
+.B status
+Print the current network boost status for the target interface.
+.TP
+.BI \-\-iface " IFACE"
+Select the network interface to manage (defaults to the default route
+interface).
+.TP
+.BI \-\-pid " PID"
+Specify the owner process ID for session reference counting.
+.SH FILES
+.TP
+.I /etc/sudoers.d/steam\-net\-boost
+Optional sudoers rule installed with
+.IR "install.sh \-\-with\-net\-boost" .
+.SH EXAMPLES
+.PP
+Check the current boost status for the default interface:
+.PP
+.RS
+.nf
+steam\-net\-boost status
+.fi
+.RE
+.PP
+Enable boost for a specific interface and PID:
+.PP
+.RS
+.nf
+steam\-net\-boost on \-\-iface eth0 \-\-pid 12345
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR tc (8),
+.BR ethtool (8)

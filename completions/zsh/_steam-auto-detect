@@ -1,0 +1,12 @@
+#compdef steam-auto-detect
+
+_steam_auto_detect() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '(-i --inspect)'{-i,--inspect}'[Print a human-readable diagnostic report]' \
+        '--json[Print classification report as JSON (with --inspect)]' \
+        '--audio-info[Inspect default PipeWire sink and spatial audio routing]' \
+        '*:appid:'
+}
+
+_steam_auto_detect "$@"

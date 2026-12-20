@@ -35,7 +35,7 @@ done
 if [[ $# -gt 0 ]]; then
     if [[ "${SteamAppId:-}" == "250820" || "${STEAM_COMPAT_APP_ID:-}" == "250820" ]]; then
         case "${1:-}" in
-            -h|--help|--inspect|-i|--doctor|--check-system|--reset|--list-profiles|--last-log|--configure|--dry-run|--ui|--reapply-input)
+            -h|--help|--inspect|-i|--doctor|--check-system|--explain|--reset|--list-profiles|--last-log|--configure|--dry-run|--ui|--reapply-input|--export-diag)
                 ;;
             *)
                 unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
@@ -55,6 +55,101 @@ fi
 
 PROFILE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/profiles"
 
+# Default inline rules (overridden cleanly when share/rules.json is present)
+SAP_RULE_RDNA3_RE='PCI_ID=1002:(744C|745E|747E|7480|740F)'
+SAP_RULE_RDNA3_LSPCI_RE='1002:(744c|745e|747e|7480|740f)'
+SAP_RULE_RDNA4_RE='PCI_ID=1002:(7550|7590)'
+SAP_RULE_RDNA4_LSPCI_RE='1002:(7550|7590)'
+SAP_RULE_SC26_PIDS_RE='^(1304|1302|1303|1305|1005|1007)$'
+SAP_RULE_BUILTIN_BINAURAL_PIPE='594650|730|546560|414340|2461850'
+SAP_RULE_FINALS_RE='11\.0-2026120[34]'
+SAP_RULE_MANAGED_PROTON_VARS='PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND PROTON_USE_PIPEWIRE PROTON_SPATIAL_SOUND PROTON_FSR4_UPGRADE PROTON_FSR4_INDICATOR PROTON_FFX4_UPGRADE PROTON_XESS_UPGRADE PROTON_MLFG_UPGRADE PROTON_USE_OPTISCALER PROTON_NATIVE_AGS PROTON_USE_WOW64 PROTON_LOCAL_SHADER_CACHE PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_DXVK_SAREK PROTON_PREFER_SDL PROTON_USE_SDL PROTON_NO_STEAMINPUT PROTON_NO_WM_DECORATION'
+SAP_RULE_RETIRED_PROTON_VARS='PROTON_ENABLE_HDR PROTON_VKREFLEX PROTON_MEDIA_USE_GST PROTON_MEDIA_FORCE_GST PROTON_ENABLE_MEDIACONV PROTON_FSR3_UPGRADE PROTON_VKD3D_HEAP WINEPULSE_FAST_POLLING'
+SAP_RULES_PATH=""
+
+load_rules_registry() {
+    local cand=""
+    for cand in \
+        "${SAP_RULES_FILE:-}" \
+        "$SCRIPT_DIR/../share/rules.json" \
+        "${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/rules.json" \
+        "/usr/local/share/steam-auto-profiler/rules.json" \
+        "/usr/share/steam-auto-profiler/rules.json"; do
+        if [[ -n "$cand" && -f "$cand" && -r "$cand" ]]; then
+            SAP_RULES_PATH="$cand"
+            break
+        fi
+    done
+    [[ -n "$SAP_RULES_PATH" ]] || return 0
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+    local rules_cache="$cache_dir/rules-run-v1.sh"
+    local stamp=""
+    stamp="$(stat -c '%Y:%s' "$SAP_RULES_PATH" 2>/dev/null || true)"
+    [[ -n "$stamp" ]] || return 0
+    if [[ -f "$rules_cache" && -r "$rules_cache" ]]; then
+        local cached_stamp="" cached_path=""
+        {
+            IFS= read -r cached_path || true
+            IFS= read -r cached_stamp || true
+        } < "$rules_cache"
+        if [[ "$cached_path" == "#PATH=$SAP_RULES_PATH" && "$cached_stamp" == "#STAMP=$stamp" ]]; then
+            # shellcheck source=/dev/null
+            source "$rules_cache"
+            return 0
+        fi
+    fi
+    command -v python3 >/dev/null 2>&1 || return 0
+    local generated=""
+    generated="$(run_host_cmd python3 - "$SAP_RULES_PATH" "$stamp" <<'PY' 2>/dev/null || true
+import json, shlex, sys
+path, stamp = sys.argv[1], sys.argv[2]
+data = json.load(open(path, encoding="utf-8"))
+if not isinstance(data, dict) or data.get("schema_version") != 1:
+    sys.exit(1)
+gpu = data.get("gpu_pci", {})
+r3 = [str(x) for x in gpu.get("rdna3_ids", []) if str(x)]
+r4 = [str(x) for x in gpu.get("rdna4_ids", []) if str(x)]
+sc = [str(x) for x in gpu.get("steam_controller_2026", {}).get("pids", []) if str(x)]
+par = data.get("per_appid_rules", {})
+bin_ids = [str(k) for k, v in par.items() if isinstance(v, dict) and v.get("builtin_binaural")]
+finals_re = str(par.get("2073850", {}).get("affected_version_regex", r"11\.0-2026120[34]"))
+managed = [str(x) for x in data.get("managed_proton_vars", []) if str(x) not in ("PROTON_ADD_CONFIG", "PROTON_DISCORD_BRIDGE", "PROTON_NO_NTSYNC", "PROTON_USE_NTSYNC", "PROTON_FSR4_RDNA3_UPGRADE")]
+retired = [str(x) for x in data.get("retired_proton_vars", []) if str(x)]
+print(f"#PATH={path}")
+print(f"#STAMP={stamp}")
+if r3:
+    print(f"SAP_RULE_RDNA3_RE={shlex.quote('PCI_ID=1002:(' + '|'.join(r3) + ')')}")
+    print(f"SAP_RULE_RDNA3_LSPCI_RE={shlex.quote('1002:(' + '|'.join(x.lower() for x in r3) + ')')}")
+if r4:
+    print(f"SAP_RULE_RDNA4_RE={shlex.quote('PCI_ID=1002:(' + '|'.join(r4) + ')')}")
+    print(f"SAP_RULE_RDNA4_LSPCI_RE={shlex.quote('1002:(' + '|'.join(x.lower() for x in r4) + ')')}")
+if sc:
+    print(f"SAP_RULE_SC26_PIDS_RE={shlex.quote('^(' + '|'.join(sc) + ')$')}")
+if bin_ids:
+    print(f"SAP_RULE_BUILTIN_BINAURAL_PIPE={shlex.quote('|'.join(bin_ids))}")
+print(f"SAP_RULE_FINALS_RE={shlex.quote(finals_re)}")
+if managed:
+    print(f"SAP_RULE_MANAGED_PROTON_VARS={shlex.quote(' '.join(managed))}")
+if retired:
+    print(f"SAP_RULE_RETIRED_PROTON_VARS={shlex.quote(' '.join(retired))}")
+PY
+)"
+    if [[ -n "$generated" ]]; then
+        if mkdir -p "$cache_dir" 2>/dev/null; then
+            local tmp_rc=""
+            tmp_rc="$(mktemp "$cache_dir/.rules-run-v1.XXXXXX" 2>/dev/null || true)"
+            if [[ -n "$tmp_rc" ]]; then
+                printf '%s\n' "$generated" > "$tmp_rc" 2>/dev/null || true
+                chmod 600 "$tmp_rc" 2>/dev/null || true
+                mv -f "$tmp_rc" "$rules_cache" 2>/dev/null || rm -f "$tmp_rc" 2>/dev/null || true
+            fi
+        fi
+        # shellcheck source=/dev/null
+        [[ -f "$rules_cache" && -r "$rules_cache" ]] && source "$rules_cache"
+    fi
+}
+load_rules_registry
+
 PROFILE_AUTO_HDR_SWITCH_SET=0
 PROFILE_WAYLANDDRV_SHORTCUT_INHIBIT_SET=0
 PROFILE_KEEP_OVERLAY_SET=0
@@ -70,7 +165,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|SHARPEN_PRESET|RADV_EXP_COMPUTE|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|SPATIAL_SOUND|WINE_AUDIO_DRIVER|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|PROTON_MLFG_UPGRADE|MLFG_UPGRADE|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|SHARPEN_PRESET|RADV_EXP_COMPUTE|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|WINE_SPATIAL_SOUND|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|WINE_AUDIO_DRIVER|WINEALSA_CHANNELS|WINEALSA_SPATIAL|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|PROTON_MLFG_UPGRADE|MLFG_UPGRADE|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -82,7 +177,10 @@ load_profile_safe() {
             value="${value:1:${#value}-2}"
         fi
         # shellcheck disable=SC2016
-        [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
+        [[ "$value" != *'$('* && "$value" != *'`'* ]] || continue
+        if [[ "$key" != "DXVK_CONFIG" && "$key" != "PROTON_OPTISCALER_CONFIG" ]]; then
+            [[ "$value" != *';'* ]] || continue
+        fi
         if [[ "$key" == "AUTO_HDR_SWITCH" ]]; then
             PROFILE_AUTO_HDR_SWITCH_SET=1
         elif [[ "$key" == "WAYLANDDRV_SHORTCUT_INHIBIT" ]]; then
@@ -101,6 +199,9 @@ load_profile_safe() {
             apply_bool_override USE_CONSERVATIVE "$value"
         fi
         printf -v "$key" '%s' "$value"
+        if [[ "$key" == "DXVK_CONFIG" || "$key" == "PROTON_OPTISCALER_CONFIG" ]]; then
+            export "${key?}"
+        fi
     done < "$file"
 }
 
@@ -131,7 +232,10 @@ _parse_env_file_into_ambient() {
             value="${value:1:${#value}-2}"
         fi
         # shellcheck disable=SC2016
-        [[ "$value" != *'$('* && "$value" != *'`'* && "$value" != *';'* ]] || continue
+        [[ "$value" != *'$('* && "$value" != *'`'* ]] || continue
+        if [[ "$key" != "DXVK_CONFIG" && "$key" != "PROTON_OPTISCALER_CONFIG" ]]; then
+            [[ "$value" != *';'* ]] || continue
+        fi
         AMBIENT_ENVD["$key"]="$value"
         if [[ "$export_missing" -eq 1 ]]; then
             if [[ "$key" == "WAYLANDDRV_SHORTCUT_INHIBIT" ]]; then
@@ -215,12 +319,16 @@ Options:
   --help, -h        Show this help message
   --inspect         Run the heuristic scanner
   --configure APPID Force-open the optional configuration GUI
-  --dry-run [APPID] Resolve and print the launch environment without launching
+  --dry-run [--json] [APPID]
+                    Resolve and print the launch environment without launching
+  --explain [APPID] Print a human-readable decision trace for an AppID
+  --export-diag [APPID] [--output PATH] [--vr]
+                    Export a sanitized diagnostic report for bug reports
   --reset APPID     Remove a saved profile
   --list-profiles   List saved profiles
   --last-log [APPID] Show the bounded last-launch log
-  --doctor, --check-system
-                    Run a read-only CachyOS system readiness audit
+  --doctor [--clean-stale], --check-system
+                    Run a read-only CachyOS system readiness audit (optional safe user-space cleanup)
   --reapply-input <APPID|0>
                     Re-apply Steam Input layout via steam://forceinputappid/<APPID> (0 resets to desktop)
   --ui              Launch the unified Qt6 GUI / curses TUI control center
@@ -245,6 +353,10 @@ Environment overrides:
   NO_OVERLAY=1      Force-disable Steam Overlay (LD_PRELOAD="" + DISABLE_VK_LAYER_VALVE_steam_overlay_1=1)
   PROTON_USE_PIPEWIRE=0|1
                     Route Proton/SDL/OpenAL audio natively through PipeWire (default: 1)
+  USE_SPATIAL_SOUND=auto|0|1
+                    Headphones-only 3D spatial audio (PROTON_SPATIAL_SOUND / WINE_SPATIAL_SOUND; auto=1 on headphone sinks for Proton-CachyOS, 0 on speakers & built-in binaural titles)
+  USE_OPENAL_HRTF=auto|0|1
+                    Non-clobbering OpenAL Soft HRTF via cached ALSOFT_CONF (default: auto; headphones -> stereo-mode=headphones + stereo-encoding=hrtf, speakers/built-in binaural -> stereo-mode=speakers + stereo-encoding=basic; preserves caller ALSOFT_CONF and existing ~/.alsoftrc / ~/.config/alsoft.conf unless USE_OPENAL_HRTF=1)
   NO_NTSYNC=1       Disable NTSync for legacy titles
   NO_DECORATION=1   Disable WM decorations
   PRIME=1           Use prime-run for hybrid GPU launch
@@ -372,15 +484,13 @@ detect_steam_controller_2026_path() {
     [[ -d "$USB_SYSFS_DIR" ]] || return 0
     for dev_dir in "$USB_SYSFS_DIR"/*; do
         [[ -r "$dev_dir/idVendor" && -r "$dev_dir/idProduct" ]] || continue
-        vid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idVendor" 2>/dev/null | tr -d '[:space:]')"
-        pid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idProduct" 2>/dev/null | tr -d '[:space:]')"
-        if [[ "$vid" == "28de" ]]; then
-            case "$pid" in
-                1304|1302|1303|1305|1005|1007)
-                    printf '%s\n' "$dev_dir"
-                    return 0
-                    ;;
-            esac
+        IFS= read -r vid < "$dev_dir/idVendor" 2>/dev/null || continue
+        IFS= read -r pid < "$dev_dir/idProduct" 2>/dev/null || continue
+        vid="${vid//[[:space:]]/}"; vid="${vid,,}"
+        pid="${pid//[[:space:]]/}"; pid="${pid,,}"
+        if [[ "$vid" == "28de" && "$pid" =~ $SAP_RULE_SC26_PIDS_RE ]]; then
+            printf '%s\n' "$dev_dir"
+            return 0
         fi
     done
     return 0
@@ -390,10 +500,14 @@ detect_steam_controller_2026() {
     local dev_dir vid pid
     dev_dir="$(detect_steam_controller_2026_path)"
     if [[ -n "$dev_dir" ]]; then
-        vid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idVendor" 2>/dev/null | tr -d '[:space:]')"
-        pid="$(tr '[:upper:]' '[:lower:]' < "$dev_dir/idProduct" 2>/dev/null | tr -d '[:space:]')"
-        printf '%s:%s\n' "$vid" "$pid"
-        return 0
+        IFS= read -r vid < "$dev_dir/idVendor" 2>/dev/null || vid=""
+        IFS= read -r pid < "$dev_dir/idProduct" 2>/dev/null || pid=""
+        vid="${vid//[[:space:]]/}"; vid="${vid,,}"
+        pid="${pid//[[:space:]]/}"; pid="${pid,,}"
+        if [[ -n "$vid" && -n "$pid" ]]; then
+            printf '%s:%s\n' "$vid" "$pid"
+            return 0
+        fi
     fi
     if [[ -n "$HIDRAW_SYSFS_DIR" && -d "$HIDRAW_SYSFS_DIR" ]]; then
         local hdir hid_line hid_vid hid_pid
@@ -405,13 +519,9 @@ detect_steam_controller_2026() {
             IFS=':' read -r _ hid_vid hid_pid <<<"$hid_line"
             hid_vid="${hid_vid,,}"; hid_vid="${hid_vid#0000}"
             hid_pid="${hid_pid,,}"; hid_pid="${hid_pid#0000}"
-            if [[ "$hid_vid" == "28de" ]]; then
-                case "$hid_pid" in
-                    1304|1302|1303|1305|1005|1007)
-                        printf '%s:%s\n' "$hid_vid" "$hid_pid"
-                        return 0
-                        ;;
-                esac
+            if [[ "$hid_vid" == "28de" && "$hid_pid" =~ $SAP_RULE_SC26_PIDS_RE ]]; then
+                printf '%s:%s\n' "$hid_vid" "$hid_pid"
+                return 0
             fi
         done
     fi
@@ -863,17 +973,6 @@ PYDOC
 )"
             [[ -n "$_extra_doctor" ]] && printf '%s\n' "$_extra_doctor"
         fi
-        if command -v pactl >/dev/null 2>&1; then
-            local _doc_sink=""
-            _doc_sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
-            if [[ -n "$_doc_sink" ]]; then
-                if [[ "${_doc_sink,,}" =~ (headphone|headset|earphone|earbud|iem|phones|buds|bluez|a2dp|handsfree|hfp|hsp) ]]; then
-                    echo "[OK] PipeWire default sink: $_doc_sink (headphone profile; PROTON_SPATIAL_SOUND auto=1 on Proton-CachyOS)"
-                else
-                    echo "[INFO] PipeWire default sink: $_doc_sink (speaker profile; PROTON_SPATIAL_SOUND auto=0)"
-                fi
-            fi
-        fi
 
         local sot_installed=0
         local -a _doc_libs=()
@@ -1274,6 +1373,54 @@ PY
     fi
     echo "[INFO] Session routing: ${session_backend} | PROTON_ENABLE_WAYLAND=${PROTON_ENABLE_WAYLAND:-1} | PROTON_USE_PIPEWIRE=${PROTON_USE_PIPEWIRE:-1} | SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-pipewire} | ALSOFT_DRIVERS=${ALSOFT_DRIVERS:-pipewire} | PipeWire=${pw_status}"
 
+    if [[ -n "$DETECT_BIN" ]]; then
+        local _doc_audio_out=""
+        if _doc_audio_out="$("$DETECT_BIN" --audio-info 2>/dev/null)"; then
+            local AUTO_DEFAULT_AUDIO_SINK="" AUTO_HEADPHONE_SINK=0 AUTO_SPATIAL_REASON="none"
+            local AUTO_AUDIO_SINK_PARENT="" AUTO_AUDIO_SINK_VIRTUAL=0 AUTO_AUDIO_SINK_FORM_FACTOR=""
+            eval "$_doc_audio_out" || true
+            if [[ -n "$AUTO_DEFAULT_AUDIO_SINK" ]]; then
+                local _meta_parts=""
+                [[ -n "$AUTO_AUDIO_SINK_FORM_FACTOR" ]] && _meta_parts+="; form-factor=${AUTO_AUDIO_SINK_FORM_FACTOR}"
+                [[ -n "$AUTO_AUDIO_SINK_PARENT" ]] && _meta_parts+="; parent=${AUTO_AUDIO_SINK_PARENT}"
+                if [[ "$AUTO_HEADPHONE_SINK" -eq 1 ]]; then
+                    echo "[OK] PipeWire default sink: ${AUTO_DEFAULT_AUDIO_SINK} (headphone via ${AUTO_SPATIAL_REASON}${_meta_parts}; PROTON_SPATIAL_SOUND auto=1 on Proton-CachyOS)"
+                    echo "[INFO] Double-HRTF guard: do not stack external PipeWire SOFA spatializers on top of Steam Audio/Windows Sonic; set USE_SPATIAL_SOUND=0 for built-in binaural titles (e.g., 594650 CrySpatial). PEQ does not conflict."
+                else
+                    echo "[INFO] PipeWire default sink: ${AUTO_DEFAULT_AUDIO_SINK} (non-headphone / ${AUTO_SPATIAL_REASON}${_meta_parts}; PROTON_SPATIAL_SOUND auto=0)"
+                fi
+                if [[ "$AUTO_AUDIO_SINK_VIRTUAL" -eq 1 && -z "$AUTO_AUDIO_SINK_FORM_FACTOR" ]]; then
+                    echo "[INFO] Virtual filter-chain sink '${AUTO_DEFAULT_AUDIO_SINK}' is missing device.form-factor; add to capture.props: device.form-factor = \"headphone\" and device.icon-name = \"audio-headphones\" (or \"speaker\" for speakers) so winepipewire.drv reports the correct endpoint form factor."
+                fi
+            fi
+        fi
+    elif command -v pactl >/dev/null 2>&1; then
+        local _doc_sink=""
+        _doc_sink="$(run_host_cmd pactl get-default-sink </dev/null 2>/dev/null || true)"
+        if [[ -n "$_doc_sink" ]]; then
+            if [[ "${_doc_sink,,}" =~ (headphone|headset|earphone|earbud|iem|phones|buds|bluez|a2dp|handsfree|hfp|hsp) ]]; then
+                echo "[OK] PipeWire default sink: $_doc_sink (headphone profile; PROTON_SPATIAL_SOUND auto=1 on Proton-CachyOS)"
+            else
+                echo "[INFO] PipeWire default sink: $_doc_sink (speaker profile; PROTON_SPATIAL_SOUND auto=0)"
+            fi
+        fi
+    fi
+
+    local _alsoft_user_found=0 _alsoft_cfg=""
+    for _alsoft_cfg in "$HOME/.alsoftrc" "${XDG_CONFIG_HOME:-$HOME/.config}/alsoft.conf"; do
+        if [[ -f "$_alsoft_cfg" && -r "$_alsoft_cfg" ]]; then
+            _alsoft_user_found=1
+            if grep -qiE '^[[:space:]]*hrtf[[:space:]]*=[[:space:]]*(true|on|1)([[:space:]]|$|#)' "$_alsoft_cfg" 2>/dev/null; then
+                echo "[WARN] OpenAL Soft config (${_alsoft_cfg}) uses deprecated unconditional 'hrtf = true' (forces HRTF on speakers); migrate to 'stereo-mode = auto' and 'stereo-encoding = hrtf'"
+            else
+                echo "[OK] OpenAL Soft user config detected (${_alsoft_cfg}); USE_OPENAL_HRTF=auto preserves user config"
+            fi
+        fi
+    done
+    if [[ "$_alsoft_user_found" -eq 0 ]]; then
+        echo "[INFO] OpenAL Soft: no user ~/.alsoftrc / alsoft.conf (USE_OPENAL_HRTF=auto manages cached stereo-mode/stereo-encoding)"
+    fi
+
     if command -v xdg-mime >/dev/null 2>&1; then
         local steam_handler=""
         steam_handler="$(xdg-mime query default x-scheme-handler/steam 2>/dev/null || true)"
@@ -1299,9 +1446,412 @@ PY
         echo "[OK] Non-VR OpenXR/OpenVR runtime isolation enabled (vr-run manages VR sessions)"
     fi
 
+    # Read-only Proton contract drift check (scans active proton-cachyos* script)
+    if command -v python3 >/dev/null 2>&1; then
+        local _drift_out=""
+        _drift_out="$(run_host_cmd python3 - "$SAP_RULE_MANAGED_PROTON_VARS" "$SAP_RULE_RETIRED_PROTON_VARS" <<'PYDRIFT' 2>/dev/null || true
+import os, re, sys
+from pathlib import Path
+
+managed = set(sys.argv[1].split())
+retired = set(sys.argv[2].split())
+env_dirs = os.environ.get("SAP_COMPAT_TOOLS_DIRS", "").strip()
+if env_dirs:
+    roots = [Path(p) for p in env_dirs.split(":") if p]
+else:
+    roots = [
+        Path.home() / ".local/share/Steam/compatibilitytools.d",
+        Path.home() / ".steam/steam/compatibilitytools.d",
+        Path("/usr/share/steam/compatibilitytools.d"),
+    ]
+target = None
+for root in roots:
+    if not root.is_dir():
+        continue
+    for name in ("proton-cachyos-auto-slr", "proton-cachyos-slr", "proton-cachyos"):
+        cand = root / name / "proton"
+        if cand.is_file():
+            try:
+                if cand.stat().st_size >= 200:
+                    target = cand
+                    break
+            except OSError:
+                continue
+    if target is not None:
+        break
+if target is None:
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for entry in sorted(root.iterdir()):
+            cand = entry / "proton"
+            if cand.is_file():
+                try:
+                    if cand.stat().st_size >= 200:
+                        target = cand
+                        break
+                except OSError:
+                    continue
+        if target is not None:
+            break
+    if target is not None:
+        print(f"[INFO] Proton spatial audio: {target.parent.name} does not expose PROTON_SPATIAL_SOUND (requires Proton-CachyOS >= 11.0-20261203; Valve/GE-Proton strips it cleanly)")
+    sys.exit(0)
+text = target.read_text(encoding="utf-8", errors="ignore")
+found = set(re.findall(r"\bPROTON_[A-Z0-9_]+\b", text))
+missing = sorted(managed - found)
+ret_present = sorted(retired & found)
+if missing or ret_present:
+    print(f"[INFO] Proton contract drift ({target.parent.name}): missing={','.join(missing) or 'none'} | retired_present={','.join(ret_present) or 'none'}")
+else:
+    print(f"[OK] Proton contract verified ({target.parent.name}): {len(managed)} managed PROTON_* vars present")
+if "PROTON_SPATIAL_SOUND" in found:
+    print(f"[OK] Proton spatial audio: {target.parent.name} supports PROTON_SPATIAL_SOUND (ISpatialAudioClient / Steam Audio)")
+else:
+    print(f"[INFO] Proton spatial audio: {target.parent.name} does not expose PROTON_SPATIAL_SOUND (requires Proton-CachyOS >= 11.0-20261203; Valve/GE-Proton strips it cleanly)")
+PYDRIFT
+)"
+        [[ -n "$_drift_out" ]] && printf '%s\n' "$_drift_out"
+    fi
+
     if [[ -f "$HOME/.local/bin/steam-auto-run" && -f "/usr/local/bin/steam-auto-run" ]] &&
        ! cmp -s "$HOME/.local/bin/steam-auto-run" "/usr/local/bin/steam-auto-run"; then
         echo "[INFO] /usr/local/bin/steam-auto-run differs from ~/.local/bin/steam-auto-run (~/.local/bin has PATH priority; run './install.sh --with-net-boost' to sync)"
+    fi
+}
+
+clean_stale_user_state() {
+    local state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler"
+    local cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+    local removed=0 f
+    for f in "$state_dir"/*.tmp.* "$cache_dir"/*.tmp.* "$cache_dir"/cache-v1/*.tmp.*; do
+        [[ -e "$f" ]] || continue
+        rm -f "$f" 2>/dev/null && removed=$((removed + 1)) || true
+    done
+    if [[ -d "$cache_dir/cache-v1" ]]; then
+        local cfile
+        for cfile in "$cache_dir/cache-v1"/*.env; do
+            [[ -f "$cfile" ]] || continue
+            rm -f "$cfile" 2>/dev/null && removed=$((removed + 1)) || true
+        done
+    fi
+    if [[ -d "$state_dir/recovery-archive" ]]; then
+        while IFS= read -r -d '' f; do
+            rm -f "$f" 2>/dev/null && removed=$((removed + 1)) || true
+        done < <(find "$state_dir/recovery-archive" -maxdepth 1 -type f -mtime +90 -print0 2>/dev/null || true)
+    fi
+    echo "[OK] Safe user-space cleanup complete (${removed} stale temp/cache/archive file(s) pruned)"
+    # Read-only report of orphaned compatdata directories (never deletes saves)
+    local lib cdir aid
+    while IFS= read -r lib; do
+        [[ -d "$lib/steamapps/compatdata" ]] || continue
+        for cdir in "$lib/steamapps/compatdata"/*; do
+            [[ -d "$cdir" ]] || continue
+            aid="${cdir##*/}"
+            [[ "$aid" =~ ^[0-9]+$ ]] || continue
+            if [[ ! -f "$lib/steamapps/appmanifest_${aid}.acf" && "$aid" != "0" ]]; then
+                echo "[INFO] Orphaned compatdata directory (preserved): $cdir"
+            fi
+        done
+    done < <(
+        for r in "$HOME/.local/share/Steam" "$HOME/.steam/steam"; do
+            [[ -d "$r/steamapps" ]] && printf '%s\n' "$r"
+        done
+    )
+}
+
+run_explain() {
+    local appid="${1:-${SteamAppId:-${STEAM_COMPAT_APP_ID:-}}}"
+    if [[ -z "$appid" || "$appid" == -* ]]; then
+        echo "Usage: steam-auto-run --explain [APPID]" >&2
+        exit 2
+    fi
+    local self_bin="${BASH_SOURCE[0]}"
+    local json_out=""
+    json_out="$("$self_bin" --dry-run --json "$appid")" || return $?
+    local vk_cfg=""
+    run_host_cmd python3 - "$json_out" "${SAP_RULES_PATH:-}" "$vk_cfg" <<'PYEXPLAIN'
+import json
+import pathlib
+import sys
+
+payload = json.loads(sys.argv[1])
+rules_path = sys.argv[2].strip()
+rules = {}
+if rules_path:
+    rp = pathlib.Path(rules_path)
+    if rp.is_file():
+        try:
+            rules = json.loads(rp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            rules = {}
+
+env = payload.get("env") or {}
+feats = payload.get("features") or {}
+engines = payload.get("engines") or {}
+rec = payload.get("recovery") or {}
+audio = payload.get("spatial_audio") or {}
+guards = payload.get("guards") or []
+appid = str(payload.get("appid") or "unknown")
+game_name = payload.get("game_name") or "(unknown)"
+cls = payload.get("class") or "standard"
+runtime = payload.get("runtime_target") or "proton"
+flavor = payload.get("proton_flavor") or "unknown"
+pver = payload.get("proton_version") or "unknown"
+ptool = payload.get("proton_toolchain") or "default"
+gpu = payload.get("gpu") or "unknown"
+rdna4 = bool(payload.get("rdna4"))
+rdna3 = bool(payload.get("rdna3"))
+gpu_tier = "RDNA 4" if rdna4 else ("RDNA 3" if rdna3 else gpu.upper())
+
+per_rules = (rules.get("per_appid_rules") or {}) if isinstance(rules, dict) else {}
+ac_list = set((rules.get("anticheat_appids") or []) if isinstance(rules, dict) else [])
+rule = per_rules.get(appid)
+if isinstance(rule, dict):
+    flags = [k for k, v in rule.items() if k not in ("name", "issue") and v]
+    rule_summary = f"{rule.get('name', appid)}"
+    if rule.get("issue"):
+        rule_summary += f" [{rule['issue']}]"
+    if flags:
+        rule_summary += " (" + ", ".join(flags) + ")"
+    if rules_path:
+        rule_summary += f" via {rules_path}"
+else:
+    rule_summary = "none (heuristic classification)"
+
+ac_reason = "anticheat_appids registry" if appid in ac_list else ("heuristic" if payload.get("anticheat") else "no")
+eng_list = [k for k, v in (("UE", engines.get("unreal")), ("Godot", engines.get("godot"))) if v]
+eng_summary = ", ".join(eng_list) if eng_list else "none"
+
+print(f"=== Steam Auto-Profiler Decision Trace: {appid} ({game_name}) ===")
+print()
+print("[1] Target & Rules")
+print(f"  Class / Runtime: {cls} / {runtime} (profile source: {payload.get('profile_source', 'auto')})")
+print(f"  Rules match:     {rule_summary}")
+print(f"  Anti-cheat:      {ac_reason} | Engines: {eng_summary}")
+print()
+print("[2] Hardware & Runtime Stack")
+print(f"  GPU tier:        {gpu} ({gpu_tier})")
+print(f"  Proton:          {flavor} | version={pver} | toolchain={ptool}")
+print(f"  Scheduling:      sched_ext={payload.get('sched_ext', 'inactive')} | game-performance={payload.get('game_performance', 0)} | ntsync={payload.get('ntsync', 0)}")
+print()
+print("[3] Session, Wayland/XWayland & HDR/VRR")
+p_wayland = env.get("PROTON_ENABLE_WAYLAND", "")
+if runtime != "proton":
+    wl_winner = f"{payload.get('session', 'wayland')} (native Linux title)"
+elif p_wayland == "1":
+    sc_mode = feats.get("steam_controller_mode", "off")
+    if sc_mode == "wayland-hdr":
+        wl_winner = "native Wayland (default + Steam Controller wayland-hdr)"
+    else:
+        wl_winner = "native Wayland (winewayland.drv default)"
+else:
+    if isinstance(rule, dict) and rule.get("force_xwayland"):
+        wl_winner = "XWayland (per-AppID rule force_xwayland)"
+    elif isinstance(rule, dict) and rule.get("default_xwayland_when_affected"):
+        wl_winner = f"XWayland (per-AppID version guard {rule.get('issue', '')})"
+    elif int(rec.get("stage") or 0) >= 2:
+        wl_winner = f"XWayland (recovery Stage {rec.get('stage')}: {rec.get('mode')})"
+    else:
+        wl_winner = "XWayland (profile/caller override or X11 session)"
+print(f"  Display path:    {wl_winner}")
+print(f"  HDR:             DXVK_HDR={env.get('DXVK_HDR', '0')} (desktop hdr_state={payload.get('hdr_state', 'unknown')})")
+vrr_cap = payload.get("vrr_cap", 0)
+afmf_cap = payload.get("afmf_vrr_cap", 0)
+cap_desc = f"{vrr_cap} FPS" if vrr_cap else "uncapped"
+if feats.get("afmf") and afmf_cap:
+    cap_desc += f" (AFMF half-cap: {afmf_cap} FPS)"
+print(f"  VRR cap:         {cap_desc} | DXVK_FRAME_RATE={env.get('DXVK_FRAME_RATE', '<unset>')} | VKD3D_FRAME_RATE={env.get('VKD3D_FRAME_RATE', '<unset>')} | DXVK_FRAME_PACE={env.get('DXVK_FRAME_PACE', '<unset>')}")
+print()
+print("[4] Upscaling, Frame Generation & Low-Latency Mutual Exclusion")
+fsr4 = env.get("PROTON_FSR4_UPGRADE", "0")
+fsr4_r3 = env.get("PROTON_FSR4_RDNA3_UPGRADE", "0")
+fsr4_model = env.get("PROTON_FSR4_MODEL", "<default>")
+dxil_cfg = env.get("DXIL_SPIRV_CONFIG", "<unset>")
+print(f"  FSR 4:           UPGRADE={fsr4} | RDNA3_UPGRADE={fsr4_r3} | MODEL={fsr4_model} | DXIL_SPIRV_CONFIG={dxil_cfg}")
+if rdna3 and fsr4_model not in ("<default>", "") and "wmma_rdna3_workaround" not in dxil_cfg:
+    print("                   (wmma_rdna3_workaround stripped for explicit model per CachyOS/proton-cachyos#364)")
+print(f"  OptiScaler:      {int(bool(feats.get('optiscaler')))} | MLFG={int(bool(feats.get('mlfg')))} | AFMF={int(bool(feats.get('afmf')))} (DISABLE_AFMF={env.get('DISABLE_AFMF', '<unset>')})")
+ll_dxvk = env.get("PROTON_DXVK_LOWLATENCY", "<unset>")
+ll_vkd3d = env.get("PROTON_VKD3D_LOWLATENCY", "<unset>")
+ll_off = env.get("VKD3D_LOW_LATENCY_OFFSET", "<unset>")
+if feats.get("mlfg") or feats.get("afmf"):
+    winner = "Frame Generation opt-in (PROTON_VKD3D_LOWLATENCY yielded)"
+else:
+    winner = "Low-Latency-First (frame generation disabled by default)"
+print(f"  Winner:          {winner}")
+print(f"  Low-Latency:     DXVK={ll_dxvk} | VKD3D={ll_vkd3d} (offset={ll_off} us) | DXVK_CONFIG={env.get('DXVK_CONFIG', '<unset>')}")
+print()
+print("[5] RDNA 4 / Driver Stability Guards")
+lll = env.get("LOW_LATENCY_LAYER", "0")
+lll_why = "RDNA 4 / VKD3D low-latency safety (Korthos-Software/low_latency_layer#39)" if (lll == "0" and (rdna4 or ll_vkd3d == "1")) else "explicit/eligible"
+print(f"  Reflex layer:    LOW_LATENCY_LAYER={lll} ({lll_why})")
+print(f"  RADV flags:      RADV_PERFTEST={env.get('RADV_PERFTEST', '<unset>')} | RADV_EXPERIMENTAL={env.get('RADV_EXPERIMENTAL', '<unset>')} | radv_enable_transfer_queue={env.get('radv_enable_transfer_queue', '<unset>')}")
+print(f"  VKD3D_CONFIG:    {env.get('VKD3D_CONFIG', '<unset>')} | FL={env.get('VKD3D_FEATURE_LEVEL', '<unset>')} | SM={env.get('VKD3D_SHADER_MODEL', '<unset>')}")
+print()
+print("[6] Spatial Audio (PipeWire & OpenAL)")
+print(f"  Proton spatial:  PROTON_SPATIAL_SOUND={env.get('PROTON_SPATIAL_SOUND', '<unset>')} | WINE_SPATIAL_SOUND={env.get('WINE_SPATIAL_SOUND', '<unset>')} (reason={audio.get('reason', 'none')}, builtin_binaural={audio.get('builtin_binaural', False)})")
+if isinstance(rule, dict) and (rule.get("spatial_audio_engine") or rule.get("spatial_audio_api")):
+    sp_tag = rule.get("spatial_audio_engine") or rule.get("spatial_audio_api")
+    sp_src = rule.get("spatial_audio_source", "")
+    print(f"  Title metadata:  {sp_tag}" + (f" ({sp_src})" if sp_src else ""))
+if "WINEALSA_SPATIAL" in env or "WINEALSA_CHANNELS" in env:
+    print(f"  winealsa:        WINE_AUDIO_DRIVER={env.get('WINE_AUDIO_DRIVER', '<unset>')} | WINEALSA_CHANNELS={env.get('WINEALSA_CHANNELS', '<unset>')} | WINEALSA_SPATIAL={env.get('WINEALSA_SPATIAL', '<unset>')}")
+print(f"  PipeWire sink:   {audio.get('sink') or '<unknown>'} -> parent: {audio.get('parent') or '<none>'}")
+print(f"  OpenAL HRTF:     mode={audio.get('openal_mode', 'off')} | ALSOFT_DRIVERS={env.get('ALSOFT_DRIVERS', '<unset>')} | ALSOFT_CONF={env.get('ALSOFT_CONF', '<unset>')}")
+print()
+print("[7] Post-Processing (vkBasalt), Overlay & Controller")
+vkb = env.get("ENABLE_VKBASALT", "0")
+vkb_cfg = env.get("VKBASALT_CONFIG_FILE", "")
+vkb_detail = "disabled"
+if vkb == "1":
+    effects = depth = toggle = ""
+    if vkb_cfg and pathlib.Path(vkb_cfg).is_file():
+        for ln in pathlib.Path(vkb_cfg).read_text(encoding="utf-8", errors="ignore").splitlines():
+            ls = ln.strip()
+            if ls.startswith("effects"):
+                effects = ls.split("=", 1)[1].strip()
+            elif ls.startswith("depthCapture"):
+                depth = ls.split("=", 1)[1].strip()
+            elif ls.startswith("toggleKey"):
+                toggle = ls.split("=", 1)[1].strip()
+    vkb_detail = f"enabled (config={vkb_cfg or '<default>'}, effects={effects or 'dls:cas'}, depthCapture={depth or 'off'}, toggleKey={toggle or 'Pause'})"
+elif fsr4 == "1" or feats.get("optiscaler"):
+    vkb_detail = "disabled (mutually excluded by active FSR 4 / OptiScaler)"
+elif cls == "competitive-anticheat":
+    vkb_detail = "disabled (competitive-anticheat default)"
+print(f"  vkBasalt:        ENABLE_VKBASALT={vkb} ({vkb_detail})")
+print(f"  Overlay / Pad:   overlay={payload.get('overlay_mode', 'disabled')} | steam_controller={feats.get('steam_controller_mode', 'off')}")
+print()
+print("[8] Cache, Recovery & Active Guards")
+print(f"  Cache status:    {payload.get('cache_status', 'bypass')}")
+print(f"  Recovery:        stage={rec.get('stage', 0)} mode={rec.get('mode', 'none')} crashes={rec.get('crashes', 0)} expired_archived={rec.get('expired_archived', False)}")
+if guards:
+    for g in guards:
+        print(f"  Guard:           {g}")
+else:
+    print("  Guard:           none")
+PYEXPLAIN
+}
+
+export_diag_bundle() {
+    local appid="" out_path="" include_vr=0
+    while (($#)); do
+        case "$1" in
+            --output|-o)
+                [[ -n "${2:-}" ]] || { echo "Error: --output requires a path" >&2; exit 2; }
+                out_path="$2"
+                shift 2
+                ;;
+            --vr)
+                include_vr=1
+                shift
+                ;;
+            -*)
+                echo "Unknown --export-diag option: $1" >&2
+                exit 2
+                ;;
+            *)
+                appid="$1"
+                shift
+                ;;
+        esac
+    done
+    local self_bin="${BASH_SOURCE[0]}"
+    local raw_report=""
+    local sap_ver="unknown" distro="unknown" gpu_line="unknown"
+    if [[ -r /etc/os-release ]]; then
+        distro="$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -n1 || true)"
+    fi
+    if command -v git >/dev/null 2>&1 && [[ -d "$SCRIPT_DIR/../.git" ]]; then
+        sap_ver="$(git -C "$SCRIPT_DIR/.." describe --tags --always --dirty 2>/dev/null || echo unknown)"
+    fi
+    if command -v lspci >/dev/null 2>&1; then
+        gpu_line="$(run_host_cmd lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n2 | tr '\n' ' ' || true)"
+    fi
+    local doctor_out="" dry_out="" log_out="" vr_out=""
+    doctor_out="$(SAP_NO_CACHE=1 "$self_bin" --doctor 2>&1 || true)"
+    if [[ -n "$appid" ]]; then
+        dry_out="$(SAP_NO_CACHE=1 "$self_bin" --dry-run "$appid" 2>&1 || true)"
+        local log_file="${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/last-${appid}.log"
+        if [[ -f "$log_file" ]]; then
+            log_out="$(cat "$log_file" 2>/dev/null || true)"
+        fi
+    fi
+    if [[ "$include_vr" -eq 1 && -x "$SCRIPT_DIR/vr-run" ]]; then
+        vr_out="$("$SCRIPT_DIR/vr-run" --dry-run 2>&1 || true)"
+    fi
+    raw_report="$(cat <<EOF
+# Steam Auto-Profiler Diagnostic Report
+timestamp_utc: $(date -u +%Y-%m-%dT%H:%M:%SZ)
+version: ${sap_ver}
+appid: ${appid:-N/A}
+distro: ${distro:-unknown}
+desktop: ${XDG_CURRENT_DESKTOP:-unknown} (${XDG_SESSION_TYPE:-unknown})
+kernel: $(uname -r 2>/dev/null || echo unknown)
+gpu: ${gpu_line:-unknown}
+
+## steam-auto-run --doctor
+${doctor_out}
+
+## steam-auto-run --dry-run ${appid:-N/A}
+${dry_out:-N/A}
+
+## last-log
+${log_out:-N/A}
+$(if [[ "$include_vr" -eq 1 ]]; then printf '\n## vr-run --dry-run\n%s\n' "${vr_out:-N/A}"; fi)
+EOF
+)"
+    local scrubbed=""
+    if command -v python3 >/dev/null 2>&1; then
+        local _diag_raw_tmp=""
+        _diag_raw_tmp="$(mktemp 2>/dev/null || true)"
+        if [[ -n "$_diag_raw_tmp" ]]; then
+            printf '%s\n' "$raw_report" > "$_diag_raw_tmp"
+            scrubbed="$(run_host_cmd python3 - "$_diag_raw_tmp" "${HOME:-}" "${USER:-}" "${LOGNAME:-}" "${SUDO_USER:-}" "$(hostname 2>/dev/null || true)" <<'PYREDACT'
+import pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+home, user, logname, sudo_user, host = sys.argv[2:7]
+if home and home != "/":
+    text = text.replace(home, "~")
+text = re.sub(r"/home/[A-Za-z0-9._-]+", "~", text)
+text = re.sub(r"\buserdata/\d+\b", "userdata/<redacted>", text)
+text = re.sub(r"\b7656119\d{10}\b", "<steamid64>", text)
+text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "<email>", text)
+text = re.sub(r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[0-1]))\.\d{1,3}\.\d{1,3}\b", "<redacted-ip>", text)
+text = re.sub(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b", "<redacted-mac>", text)
+# Redact personal PipeWire sink & hardware parent names while preserving generic classification
+text = re.sub(r"(sink=)[^\s,;)]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(parent=)[^\s,;)]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(PipeWire default sink: )[^\s(]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(PipeWire sink:\s+)[^\s]+", r"\1<redacted-sink>", text)
+text = re.sub(r"(Virtual filter-chain sink ')[^']+'", r"\1<redacted-sink>'", text)
+for u in {user, logname, sudo_user}:
+    if u and len(u) >= 3 and u not in ("root", "user", "none", "auto", "off", "amd"):
+        text = re.sub(rf"\b{re.escape(u)}\b", "<user>", text)
+if host and len(host) >= 3 and host not in ("localhost", "arch", "linux"):
+    text = re.sub(rf"\b{re.escape(host)}\b", "<host>", text)
+sys.stdout.write(text)
+PYREDACT
+)"
+            rm -f "$_diag_raw_tmp" 2>/dev/null || true
+        else
+            scrubbed="$raw_report"
+        fi
+    else
+        scrubbed="$raw_report"
+    fi
+    if [[ -n "$out_path" ]]; then
+        local out_dir tmp_out
+        out_dir="$(dirname "$out_path")"
+        mkdir -p "$out_dir"
+        tmp_out="$(mktemp "$out_dir/.sap-diag.XXXXXX")"
+        printf '%s\n' "$scrubbed" > "$tmp_out"
+        chmod 600 "$tmp_out"
+        mv -f "$tmp_out" "$out_path"
+        echo "Sanitized diagnostic report written to: $out_path"
+    else
+        printf '%s\n' "$scrubbed"
     fi
 }
 
@@ -1314,6 +1864,7 @@ fi
 
 CONFIGURE_ONLY=0
 DRY_RUN=0
+DRY_RUN_JSON=0
 CONFIGURE_FALLBACK=0
 case "${1:-}" in
     -h|--help)
@@ -1321,14 +1872,28 @@ case "${1:-}" in
         exit 0
         ;;
     --inspect|-i)
+        shift
         if [[ -n "$DETECT_BIN" ]]; then
-            exec "$DETECT_BIN" --inspect "${2:-}"
+            exec "$DETECT_BIN" --inspect "$@"
         fi
         echo "Error: steam-auto-detect not found." >&2
         exit 1
         ;;
     --doctor|--check-system)
         run_doctor
+        if [[ "${2:-}" == "--clean-stale" ]]; then
+            clean_stale_user_state
+        fi
+        exit 0
+        ;;
+    --export-diag)
+        shift
+        export_diag_bundle "$@"
+        exit 0
+        ;;
+    --explain)
+        shift
+        run_explain "${1:-}"
         exit 0
         ;;
     --reapply-input)
@@ -1458,11 +2023,21 @@ case "${1:-}" in
     --dry-run)
         DRY_RUN=1
         shift
-        if [[ -n "${1:-}" && "${1:-}" != "--" && "${1:-}" != -* && "${1:-}" != *=* ]]; then
-            export SteamAppId="$1"
-            shift
-        fi
-        [[ "${1:-}" == "--" ]] && shift
+        while (($#)); do
+            if [[ "$1" == "--json" ]]; then
+                DRY_RUN_JSON=1
+                shift
+            elif [[ "$1" == "--" ]]; then
+                shift
+                break
+            elif [[ "$1" != -* && "$1" != *=* && -z "${_DRY_RUN_APPID_SET:-}" ]]; then
+                export SteamAppId="$1"
+                _DRY_RUN_APPID_SET=1
+                shift
+            else
+                break
+            fi
+        done
         ;;
 esac
 
@@ -1541,16 +2116,21 @@ get_kscreen_output() {
     local can_cache=0 cache_file=""
     if [[ "${SAP_NO_CACHE:-0}" != "1" && "$ks_bin" == "/usr/bin/kscreen-doctor" ]]; then
         can_cache=1
-        local rt_base="${XDG_RUNTIME_DIR:-/tmp}"
-        local cache_dir="$rt_base/steam-auto-profiler-${UID}"
+        local rt_base="${XDG_RUNTIME_DIR:-}"
+        if [[ -z "$rt_base" || ! -d "$rt_base" ]]; then
+            rt_base="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+        fi
+        local disp_tag="${WAYLAND_DISPLAY:-${DISPLAY:-default}}"
+        disp_tag="${disp_tag//[^A-Za-z0-9_.-]/_}"
+        local cache_dir="$rt_base/steam-auto-profiler-kscreen"
         mkdir -p "$cache_dir" 2>/dev/null && chmod 700 "$cache_dir" 2>/dev/null || true
-        cache_file="$cache_dir/kscreen.cache"
+        cache_file="$cache_dir/kscreen-${disp_tag}.cache"
         if [[ -f "$cache_file" ]]; then
             local now mtime
-            now="$(date +%s)"
+            now="${EPOCHSECONDS:-$(date +%s)}"
             mtime="$(stat -c %Y "$cache_file" 2>/dev/null || echo 0)"
             if [[ "$mtime" =~ ^[0-9]+$ ]] && (( now - mtime < 15 )); then
-                KSCREEN_MEMO="$(cat "$cache_file" 2>/dev/null || true)"
+                KSCREEN_MEMO="$(<"$cache_file")" 2>/dev/null || KSCREEN_MEMO=""
                 if [[ -n "$KSCREEN_MEMO" ]]; then
                     KSCREEN_MEMO_SET=1
                     printf '%s' "$KSCREEN_MEMO"
@@ -1563,8 +2143,12 @@ get_kscreen_output() {
     KSCREEN_MEMO="$(LC_ALL=C.UTF-8 run_host_cmd "$ks_bin" -o 2>/dev/null || true)"
     KSCREEN_MEMO_SET=1
     if [[ "$can_cache" -eq 1 && -n "$cache_file" && -n "$KSCREEN_MEMO" ]]; then
-        printf '%s' "$KSCREEN_MEMO" > "${cache_file}.tmp.$$" 2>/dev/null && \
-            mv -f "${cache_file}.tmp.$$" "$cache_file" 2>/dev/null || rm -f "${cache_file}.tmp.$$" 2>/dev/null || true
+        local _ks_tmp=""
+        _ks_tmp="$(mktemp "${cache_file}.XXXXXX" 2>/dev/null || true)"
+        if [[ -n "$_ks_tmp" ]]; then
+            printf '%s' "$KSCREEN_MEMO" > "$_ks_tmp" 2>/dev/null && \
+                mv -f "$_ks_tmp" "$cache_file" 2>/dev/null || rm -f "$_ks_tmp" 2>/dev/null || true
+        fi
     fi
     printf '%s' "$KSCREEN_MEMO"
 }
@@ -1693,16 +2277,18 @@ detect_primary_hdr_output() {
 }
 
 detect_rdna3() {
-    local modalias
-    for modalias in "$DRM_SYSFS_DIR"/card*/device/uevent; do
-        [[ -r "$modalias" ]] || continue
-        if grep -qiE 'PCI_ID=1002:(744C|745E|747E|7480|740F)' "$modalias"; then
+    local uevent_file uevent_txt saw_uevent=0
+    for uevent_file in "$DRM_SYSFS_DIR"/card[0-9]*/device/uevent; do
+        [[ -r "$uevent_file" ]] || continue
+        saw_uevent=1
+        uevent_txt="$(<"$uevent_file")" 2>/dev/null || continue
+        if [[ "${uevent_txt^^}" =~ $SAP_RULE_RDNA3_RE ]]; then
             echo 1
             return
         fi
     done
-    if [[ -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
-        grep -qiE '1002:(744c|745e|747e|7480|740f)' < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
+    if [[ "$saw_uevent" -eq 0 && -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
+        grep -qiE "$SAP_RULE_RDNA3_LSPCI_RE" < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
         echo 1
         return
     fi
@@ -1710,16 +2296,18 @@ detect_rdna3() {
 }
 
 detect_rdna4() {
-    local uevent
-    for uevent in "$DRM_SYSFS_DIR"/card*/device/uevent; do
-        [[ -r "$uevent" ]] || continue
-        if grep -qiE 'PCI_ID=1002:(7550|7590)' "$uevent"; then
+    local uevent_file uevent_txt saw_uevent=0
+    for uevent_file in "$DRM_SYSFS_DIR"/card[0-9]*/device/uevent; do
+        [[ -r "$uevent_file" ]] || continue
+        saw_uevent=1
+        uevent_txt="$(<"$uevent_file")" 2>/dev/null || continue
+        if [[ "${uevent_txt^^}" =~ $SAP_RULE_RDNA4_RE ]]; then
             echo 1
             return
         fi
     done
-    if [[ -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
-        grep -qiE '1002:(7550|7590)' < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
+    if [[ "$saw_uevent" -eq 0 && -z "${SAP_DRM_DIR:-}" ]] && command -v lspci >/dev/null 2>&1 &&
+        grep -qiE "$SAP_RULE_RDNA4_LSPCI_RE" < <(run_host_cmd lspci -nn </dev/null 2>/dev/null || true); then
         echo 1
         return
     fi
@@ -1804,7 +2392,8 @@ for _exp_k in \
     PROTON_USE_PIPEWIRE PROTON_USE_NTSYNC PROTON_NO_NTSYNC PROTON_DISCORD_BRIDGE \
     PROTON_ENABLE_MEDIACONV \
     PROTON_FSR4_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND \
-    SPATIAL_SOUND USE_SPATIAL_SOUND WINE_AUDIO_DRIVER \
+    WINE_SPATIAL_SOUND SPATIAL_SOUND USE_SPATIAL_SOUND OPENAL_HRTF USE_OPENAL_HRTF \
+    ALSOFT_CONF WINE_AUDIO_DRIVER WINEALSA_CHANNELS WINEALSA_SPATIAL \
     PROTON_DXVK_SAREK DXVK_SHADER_COMPILATION_METHOD DXVK_ALL_CORES \
     PROTON_MLFG_UPGRADE MLFG_UPGRADE DXVK_CONFIG DXVK_LOW_LATENCY_OFFSET \
     DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP VKD3D_LOW_LATENCY_OFFSET \
@@ -1841,6 +2430,22 @@ ORIG_PROTON_DISCORD_BRIDGE_SET=0; ORIG_PROTON_DISCORD_BRIDGE=""
 if [[ "${IS_CALLER_EXPLICIT[PROTON_DISCORD_BRIDGE]:-0}" -eq 1 ]]; then ORIG_PROTON_DISCORD_BRIDGE_SET=1; ORIG_PROTON_DISCORD_BRIDGE="${CALLER_EXPLICIT_VAL[PROTON_DISCORD_BRIDGE]}"; fi
 ORIG_PROTON_SPATIAL_SOUND_SET=0; ORIG_PROTON_SPATIAL_SOUND=""
 if [[ "${IS_CALLER_EXPLICIT[PROTON_SPATIAL_SOUND]:-0}" -eq 1 ]]; then ORIG_PROTON_SPATIAL_SOUND_SET=1; ORIG_PROTON_SPATIAL_SOUND="${CALLER_EXPLICIT_VAL[PROTON_SPATIAL_SOUND]}"; fi
+ORIG_WINE_SPATIAL_SOUND_SET=0; ORIG_WINE_SPATIAL_SOUND=""
+if [[ "${IS_CALLER_EXPLICIT[WINE_SPATIAL_SOUND]:-0}" -eq 1 ]]; then ORIG_WINE_SPATIAL_SOUND_SET=1; ORIG_WINE_SPATIAL_SOUND="${CALLER_EXPLICIT_VAL[WINE_SPATIAL_SOUND]}"; fi
+ORIG_SPATIAL_SOUND_SET=0; ORIG_SPATIAL_SOUND=""
+if [[ "${IS_CALLER_EXPLICIT[SPATIAL_SOUND]:-0}" -eq 1 ]]; then ORIG_SPATIAL_SOUND_SET=1; ORIG_SPATIAL_SOUND="${CALLER_EXPLICIT_VAL[SPATIAL_SOUND]}"; fi
+ORIG_USE_SPATIAL_SOUND_SET=0; ORIG_USE_SPATIAL_SOUND=""
+if [[ "${IS_CALLER_EXPLICIT[USE_SPATIAL_SOUND]:-0}" -eq 1 ]]; then ORIG_USE_SPATIAL_SOUND_SET=1; ORIG_USE_SPATIAL_SOUND="${CALLER_EXPLICIT_VAL[USE_SPATIAL_SOUND]}"; fi
+ORIG_OPENAL_HRTF_SET=0; ORIG_OPENAL_HRTF=""
+if [[ "${IS_CALLER_EXPLICIT[OPENAL_HRTF]:-0}" -eq 1 ]]; then ORIG_OPENAL_HRTF_SET=1; ORIG_OPENAL_HRTF="${CALLER_EXPLICIT_VAL[OPENAL_HRTF]}"; fi
+ORIG_USE_OPENAL_HRTF_SET=0; ORIG_USE_OPENAL_HRTF=""
+if [[ "${IS_CALLER_EXPLICIT[USE_OPENAL_HRTF]:-0}" -eq 1 ]]; then ORIG_USE_OPENAL_HRTF_SET=1; ORIG_USE_OPENAL_HRTF="${CALLER_EXPLICIT_VAL[USE_OPENAL_HRTF]}"; fi
+ORIG_ALSOFT_CONF_SET=0; ORIG_ALSOFT_CONF=""
+if [[ "${IS_CALLER_EXPLICIT[ALSOFT_CONF]:-0}" -eq 1 ]]; then ORIG_ALSOFT_CONF_SET=1; ORIG_ALSOFT_CONF="${CALLER_EXPLICIT_VAL[ALSOFT_CONF]}"; fi
+ORIG_WINEALSA_CHANNELS_SET=0; ORIG_WINEALSA_CHANNELS=""
+if [[ "${IS_CALLER_EXPLICIT[WINEALSA_CHANNELS]:-0}" -eq 1 ]]; then ORIG_WINEALSA_CHANNELS_SET=1; ORIG_WINEALSA_CHANNELS="${CALLER_EXPLICIT_VAL[WINEALSA_CHANNELS]}"; fi
+ORIG_WINEALSA_SPATIAL_SET=0; ORIG_WINEALSA_SPATIAL=""
+if [[ "${IS_CALLER_EXPLICIT[WINEALSA_SPATIAL]:-0}" -eq 1 ]]; then ORIG_WINEALSA_SPATIAL_SET=1; ORIG_WINEALSA_SPATIAL="${CALLER_EXPLICIT_VAL[WINEALSA_SPATIAL]}"; fi
 ORIG_PROTON_FSR4_MODEL_SET=0; ORIG_PROTON_FSR4_MODEL=""
 if [[ "${IS_CALLER_EXPLICIT[PROTON_FSR4_MODEL]:-0}" -eq 1 ]]; then ORIG_PROTON_FSR4_MODEL_SET=1; ORIG_PROTON_FSR4_MODEL="${CALLER_EXPLICIT_VAL[PROTON_FSR4_MODEL]}"; fi
 ORIG_FSR4_MODEL_SET=0; ORIG_FSR4_MODEL=""
@@ -2070,6 +2675,13 @@ AUTO_NATIVE_ANTILAG=0
 AUTO_REFLEX_LAYER=0
 AUTO_VK_VIDEO_DECODE=0
 AUTO_BLEEDING_EDGE=1
+AUTO_DEFAULT_AUDIO_SINK=""
+AUTO_HEADPHONE_SINK=0
+AUTO_SPATIAL_REASON="none"
+AUTO_AUDIO_SINK_PARENT=""
+AUTO_AUDIO_SINK_VIRTUAL=0
+AUTO_AUDIO_SINK_FORM_FACTOR=""
+AUTO_BUILTIN_BINAURAL=0
 AUTO_REASON=""
 
 NTSYNC_AVAILABLE="$(detect_ntsync_available)"
@@ -2087,7 +2699,7 @@ fi
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     AUTO_NATIVE_ANTILAG=1
     AUTO_VK_VIDEO_DECODE=1
-    if [[ "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ]]; then
+    if [[ "$AUTO_RDNA3" -eq 1 && "$AUTO_RDNA4" -ne 1 ]]; then
         AUTO_TRANSFER_QUEUE=1
     fi
 fi
@@ -2102,19 +2714,82 @@ if [[ -n "$DETECT_BIN" ]]; then
 fi
 [[ "$ENVD_PROTON_ENABLE_WAYLAND" == "0" ]] && AUTO_XWAYLAND=1
 
+detect_mesa_version_short() {
+    if [[ -n "${SAP_MESA_VERSION:-}" ]]; then
+        printf '%s' "$SAP_MESA_VERSION"
+        return 0
+    fi
+    local ver=""
+    if command -v pacman >/dev/null 2>&1; then
+        ver="$(run_host_cmd pacman -Q mesa-git 2>/dev/null || run_host_cmd pacman -Q mesa 2>/dev/null || true)"
+        ver="${ver#* }"
+        ver="${ver%%$'\n'*}"
+    fi
+    if [[ -z "$ver" && -r /usr/lib/libvulkan_radeon.so ]]; then
+        ver="so-$(stat -c '%Y:%s' /usr/lib/libvulkan_radeon.so 2>/dev/null || true)"
+    fi
+    printf '%s' "$ver"
+}
+
+RECOVERY_EXPIRED_ARCHIVED=0
 EARLY_RECOVERY_STAGE=0
 EARLY_CRASH_COUNT=0
 if [[ -n "$RECOVERY_STATE_FILE" && -f "$RECOVERY_STATE_FILE" ]]; then
-    EARLY_RECOVERY_STAGE="$(read_recovery_stage "$RECOVERY_STATE_FILE")"
-    EARLY_CRASH_COUNT="$(read_consecutive_crashes "$RECOVERY_STATE_FILE")"
-    if (( EARLY_RECOVERY_STAGE > 0 )); then
-        AUTO_RECOVERY_STAGE="$EARLY_RECOVERY_STAGE"
-        AUTO_CRASH_COUNT="$EARLY_CRASH_COUNT"
-        case "$EARLY_RECOVERY_STAGE" in
-            1) AUTO_RECOVERY_MODE="SAFE_LAYERS" ;;
-            2) AUTO_RECOVERY_MODE="CONSERVATIVE_XWAYLAND" ;;
-            *) AUTO_RECOVERY_MODE="SAFE_BASELINE" ;;
-        esac
+    _rec_proton="$(sed -n 's/^RECORDED_PROTON_VERSION=//p' "$RECOVERY_STATE_FILE" 2>/dev/null | head -n1 || true)"
+    _rec_mesa="$(sed -n 's/^RECORDED_MESA_VERSION=//p' "$RECOVERY_STATE_FILE" 2>/dev/null | head -n1 || true)"
+    _rec_epoch="$(sed -n 's/^RECORDED_EPOCH=\([0-9][0-9]*\)$/\1/p' "$RECOVERY_STATE_FILE" 2>/dev/null | head -n1 || true)"
+    _rec_expired_reason=""
+    _rec_cur_proton="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
+    if [[ -n "$_rec_proton" && -n "$_rec_cur_proton" && "$_rec_proton" != "$_rec_cur_proton" ]]; then
+        _rec_expired_reason="Proton updated (${_rec_proton} -> ${_rec_cur_proton})"
+    elif [[ -n "$_rec_mesa" ]]; then
+        _cur_mesa="$(detect_mesa_version_short)"
+        if [[ -n "$_cur_mesa" && "$_rec_mesa" != "$_cur_mesa" ]]; then
+            _rec_expired_reason="Mesa updated (${_rec_mesa} -> ${_cur_mesa})"
+        fi
+    fi
+    _rec_max_age_days="${SAP_RECOVERY_MAX_AGE_DAYS:-30}"
+    [[ "$_rec_max_age_days" =~ ^[0-9]+$ ]] || _rec_max_age_days=30
+    _rec_now="${EPOCHSECONDS:-$(date +%s)}"
+    if [[ -z "$_rec_expired_reason" ]]; then
+        if [[ -n "$_rec_epoch" && "$_rec_epoch" =~ ^[0-9]+$ ]]; then
+            if (( _rec_now - _rec_epoch > _rec_max_age_days * 86400 )); then
+                _rec_expired_reason="older than ${_rec_max_age_days} days"
+            fi
+        elif [[ -z "$_rec_proton" && -z "$_rec_mesa" ]]; then
+            _rec_mtime="$(stat -c %Y "$RECOVERY_STATE_FILE" 2>/dev/null || echo "$_rec_now")"
+            if [[ "$_rec_mtime" =~ ^[0-9]+$ ]] && (( _rec_now - _rec_mtime > _rec_max_age_days * 86400 )); then
+                _rec_expired_reason="mtime older than ${_rec_max_age_days} days"
+            fi
+        fi
+    fi
+    if [[ -n "$_rec_expired_reason" ]]; then
+        _rec_arch_dir="$LAST_LOG_DIR/recovery-archive"
+        if mkdir -p "$_rec_arch_dir" 2>/dev/null; then
+            mv -f "$RECOVERY_STATE_FILE" "$_rec_arch_dir/recovery-${APPID}-${_rec_now}.state" 2>/dev/null || true
+        else
+            rm -f "$RECOVERY_STATE_FILE" 2>/dev/null || true
+        fi
+        RECOVERY_EXPIRED_ARCHIVED=1
+        AUTO_RECOVERY_STAGE=0
+        AUTO_RECOVERY_MODE="none"
+        AUTO_CRASH_COUNT=0
+        add_guard_note "Recovery state expired & archived (${_rec_expired_reason})"
+        if [[ "$DRY_RUN" -eq 0 && "${ORIG_NO_GUI:-1}" != "1" ]] && command -v notify-send >/dev/null 2>&1; then
+            run_host_cmd notify-send "Steam Auto-Profiler" "Cleared stale recovery state for AppID ${APPID}: ${_rec_expired_reason}" </dev/null >/dev/null 2>&1 &
+        fi
+    else
+        EARLY_RECOVERY_STAGE="$(read_recovery_stage "$RECOVERY_STATE_FILE")"
+        EARLY_CRASH_COUNT="$(read_consecutive_crashes "$RECOVERY_STATE_FILE")"
+        if (( EARLY_RECOVERY_STAGE > 0 )); then
+            AUTO_RECOVERY_STAGE="$EARLY_RECOVERY_STAGE"
+            AUTO_CRASH_COUNT="$EARLY_CRASH_COUNT"
+            case "$EARLY_RECOVERY_STAGE" in
+                1) AUTO_RECOVERY_MODE="SAFE_LAYERS" ;;
+                2) AUTO_RECOVERY_MODE="CONSERVATIVE_XWAYLAND" ;;
+                *) AUTO_RECOVERY_MODE="SAFE_BASELINE" ;;
+            esac
+        fi
     fi
 fi
 
@@ -2161,6 +2836,9 @@ if [[ $# -gt 0 ]]; then
             _proton_ver=""
             if [[ -r "$_proton_dir/version" ]]; then
                 IFS= read -r _proton_ver < "$_proton_dir/version" || true
+                if [[ -z "${SAP_PROTON_VERSION:-}" && -n "$_proton_ver" ]]; then
+                    AUTO_PROTON_VERSION="$_proton_ver"
+                fi
             fi
             _proton_probe="${_cmd_proton_arg,,} ${_proton_ver,,}"
             case "$_proton_probe" in
@@ -2219,9 +2897,7 @@ if [[ "${AUTO_ENGINE_GODOT:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; the
     fi
     add_guard_note "Godot Engine Windows Vulkan guard: XWayland default (no winewayland.drv/HDR/OPWR), native AGS/WoW64/FSR4/bleeding-edge/RADV experimental/Mesa Anti-Lag layer disabled (opt in via XWAYLAND=0)"
 fi
-USE_VIVID=0
-[[ "${AUTO_PRESET:-}" == "vivid" ]] && USE_VIVID=1
-export USE_OPTISCALER USE_SHARPEN USE_NET_OPT USE_CEF_FIX USE_VIVID
+export USE_OPTISCALER USE_SHARPEN USE_NET_OPT USE_CEF_FIX
 
 PROFILE_SOURCE="auto"
 GLOBAL_CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/steam-auto-profiler/config.env"
@@ -2297,6 +2973,10 @@ fi
 if [[ "$ORIG_USE_STEAM_CONTROLLER_SET" -eq 1 ]]; then
     USE_STEAM_CONTROLLER="$ORIG_USE_STEAM_CONTROLLER"
 fi
+# Pre-warm kscreen output in parent shell so $(...) subshells share it
+if [[ "$KSCREEN_MEMO_SET" -eq 0 ]] && command -v kscreen-doctor >/dev/null 2>&1; then
+    get_kscreen_output >/dev/null || true
+fi
 AUTO_VRR_CAP="$(detect_vrr_cap)"
 
 flag_kd() { [[ "${1:-0}" -eq 1 ]] && echo on || echo off; }
@@ -2318,7 +2998,7 @@ else
     NO_GUI=1
 fi
 
-if [[ "$SKIP_GUI" -eq 0 &&
+if [[ "$DRY_RUN" -eq 0 && "$SKIP_GUI" -eq 0 &&
       ( "$GAMESCOPE_SESSION" -eq 0 || "${FORCE_GUI:-0}" -eq 1 ) &&
       "${NO_GUI:-1}" -ne 1 &&
       (-n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}") ]]; then
@@ -2578,6 +3258,14 @@ fi
 [[ "$ORIG_PROTON_USE_NTSYNC_SET" -eq 1 ]] && export PROTON_USE_NTSYNC="$ORIG_PROTON_USE_NTSYNC"
 [[ "$ORIG_PROTON_DISCORD_BRIDGE_SET" -eq 1 ]] && export PROTON_DISCORD_BRIDGE="$ORIG_PROTON_DISCORD_BRIDGE"
 [[ "$ORIG_PROTON_SPATIAL_SOUND_SET" -eq 1 ]] && PROTON_SPATIAL_SOUND="$ORIG_PROTON_SPATIAL_SOUND"
+[[ "$ORIG_WINE_SPATIAL_SOUND_SET" -eq 1 ]] && WINE_SPATIAL_SOUND="$ORIG_WINE_SPATIAL_SOUND"
+[[ "$ORIG_SPATIAL_SOUND_SET" -eq 1 ]] && SPATIAL_SOUND="$ORIG_SPATIAL_SOUND"
+[[ "$ORIG_USE_SPATIAL_SOUND_SET" -eq 1 ]] && USE_SPATIAL_SOUND="$ORIG_USE_SPATIAL_SOUND"
+[[ "$ORIG_OPENAL_HRTF_SET" -eq 1 ]] && OPENAL_HRTF="$ORIG_OPENAL_HRTF"
+[[ "$ORIG_USE_OPENAL_HRTF_SET" -eq 1 ]] && USE_OPENAL_HRTF="$ORIG_USE_OPENAL_HRTF"
+[[ "$ORIG_ALSOFT_CONF_SET" -eq 1 ]] && ALSOFT_CONF="$ORIG_ALSOFT_CONF"
+[[ "$ORIG_WINEALSA_CHANNELS_SET" -eq 1 ]] && WINEALSA_CHANNELS="$ORIG_WINEALSA_CHANNELS"
+[[ "$ORIG_WINEALSA_SPATIAL_SET" -eq 1 ]] && WINEALSA_SPATIAL="$ORIG_WINEALSA_SPATIAL"
 [[ "$ORIG_PROTON_FSR4_MODEL_SET" -eq 1 ]] && PROTON_FSR4_MODEL="$ORIG_PROTON_FSR4_MODEL"
 [[ "$ORIG_FSR4_MODEL_SET" -eq 1 ]] && FSR4_MODEL="$ORIG_FSR4_MODEL"
 [[ "$ORIG_USE_SAFEDX12_SET" -eq 1 ]] && apply_bool_override USE_SAFEDX12 "$ORIG_USE_SAFEDX12"
@@ -2823,7 +3511,7 @@ fi
 # Version-aware THE FINALS (AppID 2073850) Wayland crash guard (CachyOS/proton-cachyos#369)
 if [[ "$APPID" == "2073850" && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$PROTON_FLAVOR" == proton-cachyos* ]]; then
     _finals_pver="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
-    if [[ "$_finals_pver" =~ 11\.0-2026120[34] ]]; then
+    if [[ "$_finals_pver" =~ $SAP_RULE_FINALS_RE ]]; then
         _finals_user_forced_wl=0
         if [[ "${IS_CALLER_EXPLICIT[XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[XWAYLAND]}" == "0" ]] ||
            [[ "${IS_CALLER_EXPLICIT[USE_XWAYLAND]:-0}" -eq 1 && "${CALLER_EXPLICIT_VAL[USE_XWAYLAND]}" == "0" ]] ||
@@ -3036,13 +3724,162 @@ if [[ "$GAMESCOPE_SESSION" -eq 1 && -z "${VRR_CAP:-}" ]]; then
     unset DXVK_FRAME_RATE VKD3D_FRAME_RATE
 fi
 
-if [[ "${PROTON_SPATIAL_SOUND:-}" == "1" || "${SPATIAL_SOUND:-}" == "1" || "${USE_SPATIAL_SOUND:-auto}" == "1" ]]; then
-    export PROTON_SPATIAL_SOUND=1
-elif [[ "${PROTON_SPATIAL_SOUND:-}" == "0" || "${SPATIAL_SOUND:-}" == "0" || "${USE_SPATIAL_SOUND:-auto}" == "0" ]]; then
-    export PROTON_SPATIAL_SOUND=0
-elif [[ "${AUTO_HEADPHONE_SINK:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "${PROTON_USE_PIPEWIRE:-1}" != "0" && "$PROTON_FLAVOR" == proton-cachyos* ]]; then
-    export PROTON_SPATIAL_SOUND=1
+SPATIAL_RESOLVED_REASON="${AUTO_SPATIAL_REASON:-none}"
+_spatial_explicit_mode=""
+if [[ "$ORIG_PROTON_SPATIAL_SOUND_SET" -eq 1 ]]; then
+    _spatial_explicit_mode="${ORIG_PROTON_SPATIAL_SOUND,,}"
+elif [[ "$ORIG_SPATIAL_SOUND_SET" -eq 1 ]]; then
+    _spatial_explicit_mode="${ORIG_SPATIAL_SOUND,,}"
+elif [[ "$ORIG_USE_SPATIAL_SOUND_SET" -eq 1 ]]; then
+    _spatial_explicit_mode="${ORIG_USE_SPATIAL_SOUND,,}"
 fi
+
+_spatial_profile_mode=""
+if [[ -n "$_spatial_explicit_mode" ]]; then
+    _spatial_profile_mode="$_spatial_explicit_mode"
+elif [[ -n "${PROTON_SPATIAL_SOUND:-}" ]]; then
+    _spatial_profile_mode="${PROTON_SPATIAL_SOUND,,}"
+elif [[ -n "${SPATIAL_SOUND:-}" ]]; then
+    _spatial_profile_mode="${SPATIAL_SOUND,,}"
+elif [[ -n "${USE_SPATIAL_SOUND:-}" ]]; then
+    _spatial_profile_mode="${USE_SPATIAL_SOUND,,}"
+else
+    _spatial_profile_mode="auto"
+fi
+
+SPATIAL_ACTIVE=0
+case "$_spatial_profile_mode" in
+    1|true|yes|on)
+        SPATIAL_ACTIVE=1
+        SPATIAL_RESOLVED_REASON="override"
+        ;;
+    0|false|no|off)
+        SPATIAL_ACTIVE=0
+        SPATIAL_RESOLVED_REASON="override"
+        ;;
+    *)
+        if [[ "${AUTO_BUILTIN_BINAURAL:-0}" -eq 1 || "$APPID" =~ ^($SAP_RULE_BUILTIN_BINAURAL_PIPE)$ ]]; then
+            SPATIAL_ACTIVE=0
+            SPATIAL_RESOLVED_REASON="builtin-binaural"
+            add_guard_note "AppID ${APPID} has built-in binaural audio (e.g., CrySpatial / Steam Audio): PROTON_SPATIAL_SOUND kept 0 to avoid double-HRTF stacking (override via USE_SPATIAL_SOUND=1 only if in-game binaural is disabled)"
+        elif [[ "${AUTO_HEADPHONE_SINK:-0}" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "${PROTON_USE_PIPEWIRE:-1}" != "0" && "$PROTON_FLAVOR" == proton-cachyos* ]]; then
+            SPATIAL_ACTIVE=1
+            SPATIAL_RESOLVED_REASON="${AUTO_SPATIAL_REASON:-form-factor}"
+        else
+            SPATIAL_ACTIVE=0
+            SPATIAL_RESOLVED_REASON="${AUTO_SPATIAL_REASON:-speaker}"
+        fi
+        ;;
+esac
+
+if [[ "$SPATIAL_ACTIVE" -eq 1 ]]; then
+    export PROTON_SPATIAL_SOUND=1
+    if [[ "$ORIG_WINE_SPATIAL_SOUND_SET" -eq 1 ]]; then
+        export WINE_SPATIAL_SOUND="$ORIG_WINE_SPATIAL_SOUND"
+    else
+        export WINE_SPATIAL_SOUND=1
+    fi
+    if [[ "${AUTO_BUILTIN_BINAURAL:-0}" -eq 1 || "$APPID" =~ ^($SAP_RULE_BUILTIN_BINAURAL_PIPE)$ ]]; then
+        add_guard_note "Double-HRTF warning: PROTON_SPATIAL_SOUND=1 forced on built-in binaural title (AppID ${APPID}); disable in-game binaural/HRTF to avoid double-3D distortion"
+    fi
+else
+    export PROTON_SPATIAL_SOUND=0
+    export WINE_SPATIAL_SOUND=0
+fi
+
+# Gated winealsa spatial downmix fallback (ONLY when caller explicitly uses WINE_AUDIO_DRIVER=alsa + WINEALSA_CHANNELS>=2)
+_is_binaural_title=0
+if [[ "${AUTO_BUILTIN_BINAURAL:-0}" -eq 1 || "$APPID" =~ ^($SAP_RULE_BUILTIN_BINAURAL_PIPE)$ ]]; then
+    _is_binaural_title=1
+fi
+_wine_audio_drv_low="${WINE_AUDIO_DRIVER:-}"
+_wine_audio_drv_low="${_wine_audio_drv_low,,}"
+if [[ "${AUTO_NATIVE_LINUX:-0}" -eq 0 && "$_wine_audio_drv_low" == "alsa" && "${WINEALSA_CHANNELS:-}" =~ ^[0-9]+$ ]] && (( WINEALSA_CHANNELS >= 2 )); then
+    export WINEALSA_CHANNELS
+    if [[ "$ORIG_WINEALSA_SPATIAL_SET" -eq 1 ]]; then
+        export WINEALSA_SPATIAL="$ORIG_WINEALSA_SPATIAL"
+    elif [[ "$SPATIAL_ACTIVE" -eq 1 ]] || { [[ "${AUTO_HEADPHONE_SINK:-0}" -eq 1 && "$_is_binaural_title" -eq 0 ]]; } || (( WINEALSA_CHANNELS > 2 )); then
+        export WINEALSA_SPATIAL=1
+        add_guard_note "winealsa spatial fallback: WINEALSA_SPATIAL=1 (WINE_AUDIO_DRIVER=alsa, WINEALSA_CHANNELS=${WINEALSA_CHANNELS})"
+    else
+        unset WINEALSA_SPATIAL
+    fi
+fi
+
+# Non-clobbering OpenAL Soft 1.25 stereo-mode/stereo-encoding orchestration (default: auto)
+_write_alsoft_cache_conf() {
+    local fname="$1" content="$2"
+    local cdir="${XDG_CACHE_HOME:-$HOME/.cache}/steam-auto-profiler"
+    local cfile="${cdir}/${fname}" cur="" tmp=""
+    if [[ -f "$cfile" && -r "$cfile" ]]; then
+        cur="$(cat "$cfile" 2>/dev/null || true)"
+        cur+=$'\n'
+    fi
+    if [[ "$cur" == "$content" ]]; then
+        export ALSOFT_CONF="$cfile"
+        return 0
+    fi
+    if mkdir -p "$cdir" 2>/dev/null; then
+        tmp="$(mktemp "${cfile}.XXXXXX" 2>/dev/null || true)"
+    fi
+    if [[ -n "$tmp" ]] && printf '%s' "$content" > "$tmp" 2>/dev/null; then
+        chmod 644 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$cfile" 2>/dev/null || rm -f "$tmp" 2>/dev/null || true
+        export ALSOFT_CONF="$cfile"
+        return 0
+    elif [[ -n "$tmp" ]]; then
+        rm -f "$tmp" 2>/dev/null || true
+    fi
+    return 1
+}
+
+_openal_mode="${OPENAL_HRTF:-${USE_OPENAL_HRTF:-auto}}"
+_openal_mode="${_openal_mode,,}"
+OPENAL_RESOLVED_MODE="off"
+_xdg_cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+_alsoft_hp_content=$'[general]\ndrivers = pipewire\nstereo-mode = headphones\nstereo-encoding = hrtf\n'
+_alsoft_spk_content=$'[general]\ndrivers = pipewire\nstereo-mode = speakers\nstereo-encoding = basic\n'
+case "$_openal_mode" in
+    0|false|no|off)
+        if [[ -n "${ALSOFT_CONF:-}" ]]; then
+            export ALSOFT_CONF
+            OPENAL_RESOLVED_MODE="caller-conf"
+        fi
+        ;;
+    1|true|yes|on)
+        if [[ "$ORIG_ALSOFT_CONF_SET" -eq 1 && -n "${ORIG_ALSOFT_CONF:-}" ]]; then
+            export ALSOFT_CONF="$ORIG_ALSOFT_CONF"
+            OPENAL_RESOLVED_MODE="caller-conf"
+            add_guard_note "OpenAL Soft HRTF: preserving caller ALSOFT_CONF=${ALSOFT_CONF}"
+        elif [[ -n "${ALSOFT_CONF:-}" ]]; then
+            export ALSOFT_CONF
+            OPENAL_RESOLVED_MODE="caller-conf"
+            add_guard_note "OpenAL Soft HRTF: preserving caller ALSOFT_CONF=${ALSOFT_CONF}"
+        else
+            if _write_alsoft_cache_conf "alsoft-headphones.conf" "$_alsoft_hp_content"; then
+                OPENAL_RESOLVED_MODE="headphones-hrtf"
+            fi
+        fi
+        ;;
+    *)
+        if [[ -n "${ALSOFT_CONF:-}" ]]; then
+            export ALSOFT_CONF
+            OPENAL_RESOLVED_MODE="caller-conf"
+            add_guard_note "OpenAL Soft HRTF: preserving caller ALSOFT_CONF=${ALSOFT_CONF}"
+        elif [[ -f "$HOME/.alsoftrc" || -f "${_xdg_cfg}/alsoft.conf" ]]; then
+            OPENAL_RESOLVED_MODE="user-config"
+            add_guard_note "OpenAL Soft HRTF: preserving existing user ~/.alsoftrc / alsoft.conf"
+        elif [[ "${AUTO_HEADPHONE_SINK:-0}" -eq 1 && "$_is_binaural_title" -eq 0 ]]; then
+            if _write_alsoft_cache_conf "alsoft-headphones.conf" "$_alsoft_hp_content"; then
+                OPENAL_RESOLVED_MODE="headphones-hrtf"
+            fi
+        else
+            if _write_alsoft_cache_conf "alsoft-speakers.conf" "$_alsoft_spk_content"; then
+                OPENAL_RESOLVED_MODE="speakers-basic"
+            fi
+        fi
+        ;;
+esac
 
 if [[ "$GPU_VENDOR" == "nvidia" ]]; then
     export __GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1
@@ -3416,7 +4253,7 @@ if [[ -n "${PROTON_ADD_CONFIG:-}" || -n "${STEAM_COMPAT_CONFIG:-}" || ${#COMPAT_
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "pipewire")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "pipewire")"
     fi
-    if [[ "${PROTON_SPATIAL_SOUND:-}" == "0" ]]; then
+    if [[ "${PROTON_SPATIAL_SOUND:-0}" != "1" ]]; then
         PROTON_ADD_CONFIG="$(strip_csv_token "${PROTON_ADD_CONFIG:-}" "spatialsound")"
         STEAM_COMPAT_CONFIG="$(strip_csv_token "${STEAM_COMPAT_CONFIG:-}" "spatialsound")"
     fi
@@ -3482,7 +4319,7 @@ if [[ "$USE_SAFE_BASELINE" -eq 1 && "${AUTO_NATIVE_LINUX:-0}" -eq 0 ]]; then
     unset PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_NATIVE_AGS PROTON_DISCORD_BRIDGE
     unset PROTON_ENABLE_MEDIACONV PROTON_MEDIA_FORCE_GST PROTON_LOCAL_SHADER_CACHE PROTON_USE_PIPEWIRE
     unset PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE
-    unset PROTON_USE_WAYLAND PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND PROTON_MLFG_UPGRADE MLFG_UPGRADE
+    unset PROTON_USE_WAYLAND PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND WINE_SPATIAL_SOUND WINEALSA_SPATIAL WINEALSA_CHANNELS PROTON_MLFG_UPGRADE MLFG_UPGRADE
     unset DXVK_HDR DXVK_FRAME_PACE DXVK_FRAME_RATE DXVK_NVAPI_VKREFLEX
     unset VKD3D_CONFIG VKD3D_FEATURE_LEVEL VKD3D_SHADER_MODEL VKD3D_FRAME_RATE VKD3D_LOW_LATENCY_OFFSET
     unset DXVK_LOW_LATENCY_OFFSET DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP
@@ -3525,12 +4362,12 @@ if [[ "$AUTO_NATIVE_LINUX" -eq 1 && "${NATIVE_RUNTIME:-0}" -eq 1 ]]; then
     RUNTIME_TARGET="native"
     PROTON_FLAVOR="native"
     unset PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG PROTON_MLFG_UPGRADE MLFG_UPGRADE
-    unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND PROTON_USE_OPTISCALER
+    unset PROTON_FSR4_UPGRADE PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND WINE_SPATIAL_SOUND PROTON_USE_OPTISCALER
     unset PROTON_ENABLE_MEDIACONV PROTON_MEDIA_FORCE_GST
     unset LOW_LATENCY_LAYER LOW_LATENCY_LAYER_REFLEX
     while IFS='=' read -r env_name _; do
         case "$env_name" in
-            PROTON_*|WINE_*|DXVK_*|VKD3D_*|WAYLANDDRV_*)
+            PROTON_*|WINE_*|WINEALSA_*|DXVK_*|VKD3D_*|WAYLANDDRV_*)
                 unset "$env_name"
                 ;;
         esac
@@ -3540,7 +4377,7 @@ elif [[ "$PROTON_FLAVOR" == "valve-proton" || "$PROTON_FLAVOR" == "ge-proton" ]]
     # Valve Proton and GE-Proton do not consume CachyOS proton_add_config/steam_compat_config or CachyOS mediaconv/upscaler/async/discord wrappers.
     for _cachy_var in PROTON_ADD_CONFIG STEAM_COMPAT_CONFIG PROTON_NATIVE_AGS PROTON_ENABLE_MEDIACONV \
                       PROTON_MEDIA_FORCE_GST PROTON_LOCAL_SHADER_CACHE PROTON_FSR4_UPGRADE \
-                      PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND \
+                      PROTON_FSR4_RDNA3_UPGRADE PROTON_FSR4_MODEL FSR4_MODEL PROTON_SPATIAL_SOUND WINE_SPATIAL_SOUND \
                       PROTON_FSR4_INDICATOR PROTON_DLSS_INDICATOR \
                       PROTON_MLFG_UPGRADE MLFG_UPGRADE PROTON_FFX3_UPGRADE PROTON_FFX4_UPGRADE \
                       PROTON_DLSS_UPGRADE PROTON_XESS_UPGRADE \
@@ -3629,12 +4466,145 @@ else
 fi
 
 if [[ "$DRY_RUN" -eq 1 ]]; then
+    if [[ "$DRY_RUN_JSON" -eq 1 ]]; then
+        _guards_joined=""
+        for _note in "${GUARD_NOTES[@]}"; do
+            _guards_joined+="${_note}"$'\n'
+        done
+        _env_dump="$(env | LC_ALL=C sort | awk -F= '
+            $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|WINEALSA_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_|DXIL_SPIRV_CONFIG|VR_PATHREG_OVERRIDE|__GL_SHADER_DISK_CACHE_SKIP_CLEANUP)/ ||
+            $1 == "STEAM_COMPAT_CONFIG" ||
+            $1 == "ALSOFT_DRIVERS" ||
+            $1 == "ALSOFT_CONF" ||
+            $1 == "LIBVA_DRIVER_NAME" ||
+            $1 == "VDPAU_DRIVER" ||
+            $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
+            $1 == "radv_enable_transfer_queue" ||
+            $1 == "LD_PRELOAD" ||
+            $1 == "VK_ADD_IMPLICIT_LAYER_PATH" {
+                print
+            }')"
+        run_host_cmd python3 - \
+            "${APPID:-unknown}" \
+            "${GAME_NAME:-}" \
+            "${RUNTIME_TARGET:-proton}" \
+            "${PROTON_FLAVOR:-unknown}" \
+            "${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}" \
+            "${AUTO_PROTON_TOOLCHAIN:-}" \
+            "$(is_wayland_session && echo wayland || echo x11)" \
+            "${DXVK_HDR:-0}" \
+            "${HDR_AUTO_STATE:-unknown}" \
+            "${NTSYNC_AVAILABLE:-0}" \
+            "${AUTO_SCHED_EXT:-inactive}" \
+            "${USE_GAME_PERFORMANCE:-1}" \
+            "${ANTICHEAT_DETECTED:-0}" \
+            "${PROFILE_SOURCE:-auto}" \
+            "${LAUNCHER_CLIENT}" \
+            "${OVERLAY_MODE}" \
+            "${AUTO_CLASS}" \
+            "${GPU_VENDOR}" \
+            "${AUTO_RDNA3:-0}" \
+            "${AUTO_RDNA4:-0}" \
+            "${AUTO_VRR_CAP:-0}" \
+            "${AFMF_VRR_CAP:-0}" \
+            "${PROTON_ADD_CONFIG:-}" \
+            "${AUTO_CACHE_STATUS:-bypass}" \
+            "${AUTO_ENGINE_UE:-0}" \
+            "${AUTO_ENGINE_GODOT:-0}" \
+            "${AUTO_RECOVERY_STAGE:-0}" \
+            "${AUTO_RECOVERY_MODE:-none}" \
+            "${AUTO_CRASH_COUNT:-0}" \
+            "${RECOVERY_EXPIRED_ARCHIVED:-0}" \
+            "${PROTON_SPATIAL_SOUND:-}" \
+            "${SPATIAL_RESOLVED_REASON:-none}" \
+            "${AUTO_DEFAULT_AUDIO_SINK:-}" \
+            "${AUTO_AUDIO_SINK_PARENT:-}" \
+            "${AUTO_BUILTIN_BINAURAL:-0}" \
+            "${OPENAL_RESOLVED_MODE:-off}" \
+            "${ALSOFT_CONF:-}" \
+            "${USE_BLEEDING_EDGE:-0}" \
+            "${USE_AFMF:-0}" \
+            "${USE_MLFG:-0}" \
+            "${USE_OPTISCALER:-0}" \
+            "${USE_SAFE_BASELINE:-0}" \
+            "${USE_CONSERVATIVE:-0}" \
+            "${STEAM_CONTROLLER_MODE:-off}" \
+            "$_guards_joined" \
+            "$_env_dump" <<'PYJSON'
+import json, sys
+a = sys.argv[1:]
+def bi(s):
+    try: return int(s)
+    except ValueError: return 0
+env_map = {}
+for ln in a[45].splitlines():
+    if "=" in ln:
+        k, v = ln.split("=", 1)
+        env_map[k] = v
+payload = {
+    "schema_version": 1,
+    "appid": a[0],
+    "game_name": a[1],
+    "runtime_target": a[2],
+    "proton_flavor": a[3],
+    "proton_version": a[4],
+    "proton_toolchain": a[5],
+    "session": a[6],
+    "hdr": bi(a[7]),
+    "hdr_state": a[8],
+    "ntsync": bi(a[9]),
+    "sched_ext": a[10],
+    "game_performance": bi(a[11]),
+    "anticheat": bi(a[12]),
+    "profile_source": a[13],
+    "launcher_client": a[14],
+    "overlay_mode": a[15],
+    "class": a[16],
+    "gpu": a[17],
+    "rdna3": bool(bi(a[18])),
+    "rdna4": bool(bi(a[19])),
+    "vrr_cap": bi(a[20]),
+    "afmf_vrr_cap": bi(a[21]),
+    "compat_tokens": [t for t in a[22].split(",") if t],
+    "cache_status": a[23],
+    "engines": {"unreal": bool(bi(a[24])), "godot": bool(bi(a[25]))},
+    "recovery": {
+        "stage": bi(a[26]),
+        "mode": a[27],
+        "crashes": bi(a[28]),
+        "expired_archived": bool(bi(a[29])),
+    },
+    "spatial_audio": {
+        "enabled": bi(a[30]) if a[30] in ("0", "1") else 0,
+        "reason": a[31],
+        "sink": a[32],
+        "parent": a[33],
+        "builtin_binaural": bool(bi(a[34])),
+        "openal_mode": a[35],
+        "openal_conf": a[36],
+    },
+    "features": {
+        "bleeding_edge": bool(bi(a[37])),
+        "afmf": bool(bi(a[38])),
+        "mlfg": bool(bi(a[39])),
+        "optiscaler": bool(bi(a[40])),
+        "safe_baseline": bool(bi(a[41])),
+        "conservative": bool(bi(a[42])),
+        "steam_controller_mode": a[43],
+    },
+    "guards": [ln for ln in a[44].splitlines() if ln],
+    "env": env_map,
+}
+print(json.dumps(payload, indent=2))
+PYJSON
+        exit 0
+    fi
     echo "Steam Auto-Profiler dry run"
     echo "AppID: ${APPID:-unknown}"
     echo "Runtime target: ${RUNTIME_TARGET:-proton}"
     echo "Proton flavor: ${PROTON_FLAVOR:-unknown}"
     echo "Session: $(is_wayland_session && echo wayland || echo x11)"
-    echo "HDR: ${AUTO_HDR_STATE:-${DXVK_HDR:-0}}"
+    echo "HDR: ${DXVK_HDR:-0}"
     echo "NTSync: ${NTSYNC_AVAILABLE:-0}"
     echo "sched-ext: ${AUTO_SCHED_EXT:-inactive}"
     echo "game-performance: ${USE_GAME_PERFORMANCE:-1}"
@@ -3702,11 +4672,19 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     if [[ "$BENCH_ACTIVE" -eq 1 ]]; then
         echo "Benchmark mode: enabled (duration=${BENCH_DURATION}s)"
     fi
+    _sa_note=""
+    if [[ "${PROTON_SPATIAL_SOUND:-0}" == "1" ]]; then
+        _sa_note=" [note: do not stack external PipeWire SOFA spatializers; PEQ OK]"
+    elif [[ "${AUTO_BUILTIN_BINAURAL:-0}" -eq 1 || "$APPID" =~ ^($SAP_RULE_BUILTIN_BINAURAL_PIPE)$ ]]; then
+        _sa_note=" [note: built-in binaural title; keep USE_SPATIAL_SOUND=0]"
+    fi
+    echo "Spatial audio: ${PROTON_SPATIAL_SOUND:-unset} (reason=${SPATIAL_RESOLVED_REASON:-none}, openal=${OPENAL_RESOLVED_MODE:-off}, sink=${AUTO_DEFAULT_AUDIO_SINK:-none}${AUTO_AUDIO_SINK_PARENT:+, parent=$AUTO_AUDIO_SINK_PARENT})${_sa_note}"
     echo "Exported launch variables:"
     env | LC_ALL=C sort | awk -F= '
-        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
+        $1 ~ /^(PROTON_|DXVK_|VKD3D_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|WINE_|WINEALSA_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_|DXIL_SPIRV_CONFIG|VR_PATHREG_OVERRIDE|__GL_SHADER_DISK_CACHE_SKIP_CLEANUP)/ ||
         $1 == "STEAM_COMPAT_CONFIG" ||
         $1 == "ALSOFT_DRIVERS" ||
+        $1 == "ALSOFT_CONF" ||
         $1 == "LIBVA_DRIVER_NAME" ||
         $1 == "VDPAU_DRIVER" ||
         $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
@@ -3723,20 +4701,35 @@ CRASH_HINT=""
 CRASH_RECOVERY=""
 
 write_recovery_state() {
-    local state_file="$1" stage="$2" mode="$3" crashes="$4" reason="${5:-}" tmp_file
+    local state_file="$1" stage="$2" mode="$3" crashes="$4" reason="${5:-}" tmp_file state_dir rec_pver rec_mesa rec_epoch
     [[ -n "$state_file" ]] || return 0
-    mkdir -p "$(dirname "$state_file")" 2>/dev/null || return 0
-    tmp_file="${state_file}.tmp.$$"
+    state_dir="$(dirname "$state_file")"
+    mkdir -p "$state_dir" 2>/dev/null || return 0
+    rec_pver="${SAP_PROTON_VERSION:-${AUTO_PROTON_VERSION:-}}"
+    rec_mesa="$(detect_mesa_version_short)"
+    rec_epoch="${EPOCHSECONDS:-$(date +%s)}"
+    tmp_file="$(mktemp "${state_file}.XXXXXX" 2>/dev/null || true)"
+    [[ -n "$tmp_file" ]] || return 0
     if {
         printf 'RECOVERY_STAGE=%s\n' "$stage"
         printf 'RECOVERY_MODE=%s\n' "$mode"
         printf 'CONSECUTIVE_CRASHES=%s\n' "$crashes"
+        printf 'RECORDED_EPOCH=%s\n' "$rec_epoch"
+        [[ -n "$rec_pver" ]] && printf 'RECORDED_PROTON_VERSION=%s\n' "$rec_pver"
+        [[ -n "$rec_mesa" ]] && printf 'RECORDED_MESA_VERSION=%s\n' "$rec_mesa"
         if [[ -n "$reason" ]]; then
             printf 'LAST_CRASH_REASON=%s\n' "$reason"
         fi
     } > "$tmp_file" 2>/dev/null; then
         chmod 0644 "$tmp_file" 2>/dev/null || true
-        mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+        if command -v flock >/dev/null 2>&1; then
+            (
+                flock -x 9
+                mv -f "$tmp_file" "$state_file"
+            ) 9>"$state_dir/.recovery.lock" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+        else
+            mv -f "$tmp_file" "$state_file" 2>/dev/null || rm -f "$tmp_file" 2>/dev/null || true
+        fi
     else
         rm -f "$tmp_file" 2>/dev/null || true
     fi
@@ -4246,17 +5239,19 @@ notify_recovery() {
 
 write_last_log() {
     local app_log="$LAST_LOG_DIR/last-${APPID:-launch}.log"
-    local tmp_log="${app_log}.tmp.$$"
+    local tmp_log="" tmp_final="" tmp_latest=""
     local exit_code="${1:-0}"
     shift || true
     mkdir -p "$LAST_LOG_DIR" 2>/dev/null || return 0
+    tmp_log="$(mktemp "${app_log}.XXXXXX" 2>/dev/null || true)"
+    [[ -n "$tmp_log" ]] || return 0
     if {
         printf 'timestamp=%s\n' "$(date -Is)"
         printf 'appid=%s\n' "${APPID:-unknown}"
         printf 'runtime_target=%s\n' "${RUNTIME_TARGET:-proton}"
         printf 'proton_flavor=%s\n' "${PROTON_FLAVOR:-unknown}"
         printf 'session_type=%s\n' "$(is_wayland_session && echo wayland || echo x11)"
-        printf 'hdr_state=%s\n' "${AUTO_HDR_STATE:-${DXVK_HDR:-0}}"
+        printf 'hdr_state=%s\n' "${HDR_AUTO_STATE:-${DXVK_HDR:-0}}"
         printf 'ntsync_available=%s\n' "${NTSYNC_AVAILABLE:-0}"
         printf 'sched_ext=%s\n' "${AUTO_SCHED_EXT:-inactive}"
         printf 'game_performance=%s\n' "${USE_GAME_PERFORMANCE:-1}"
@@ -4274,13 +5269,16 @@ write_last_log() {
         printf '\n'
         printf 'exported_variables:\n'
         env | LC_ALL=C sort | awk -F= '
-            $1 ~ /^(PROTON_|DXVK_|VKD3D_|WINE_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|FSR_|MLFG_|AMD_|RADV_|VKBASALT_|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_)/ ||
+            $1 ~ /^(PROTON_|DXVK_|VKD3D_|WINE_|MESA_|ENABLE_|SDL_|WAYLANDDRV_|FSR_|FSR4_|MLFG_|AMD_|RADV_|VKBASALT_|MANGOHUD|LOW_LATENCY_LAYER|AFMF_|DISABLE_AFMF|DISABLE_VK_LAYER_VALVE_|DXIL_SPIRV_CONFIG|VR_PATHREG_OVERRIDE|__GL_SHADER_DISK_CACHE_SKIP_CLEANUP)/ ||
             $1 == "STEAM_COMPAT_CONFIG" ||
             $1 == "LIBVA_DRIVER_NAME" ||
             $1 == "VDPAU_DRIVER" ||
             $1 == "__EGL_VENDOR_LIBRARY_FILENAMES" ||
             $1 == "radv_enable_transfer_queue" ||
-            $1 == "ALSOFT_DRIVERS" {
+            $1 == "ALSOFT_DRIVERS" ||
+            $1 == "ALSOFT_CONF" ||
+            $1 == "LD_PRELOAD" ||
+            $1 == "VK_ADD_IMPLICIT_LAYER_PATH" {
                 print
             }
         '
@@ -4292,9 +5290,17 @@ write_last_log() {
             printf 'crash_recovery=%s\n' "$CRASH_RECOVERY"
         fi
     } > "$tmp_log" 2>/dev/null; then
-        tail -n 200 "$tmp_log" > "$app_log" 2>/dev/null || true
+        tmp_final="$(mktemp "${app_log}.XXXXXX" 2>/dev/null || true)"
+        if [[ -n "$tmp_final" ]]; then
+            tail -n 200 "$tmp_log" > "$tmp_final" 2>/dev/null || true
+            chmod 0644 "$tmp_final" 2>/dev/null || true
+            tmp_latest="$(mktemp "$LAST_LOG_DIR/.last-launch.XXXXXX" 2>/dev/null || true)"
+            if [[ -n "$tmp_latest" ]]; then
+                cp -f "$tmp_final" "$tmp_latest" 2>/dev/null && mv -f "$tmp_latest" "$LAST_LOG_DIR/last-launch.log" 2>/dev/null || rm -f "$tmp_latest" 2>/dev/null || true
+            fi
+            mv -f "$tmp_final" "$app_log" 2>/dev/null || rm -f "$tmp_final" 2>/dev/null || true
+        fi
         rm -f "$tmp_log" 2>/dev/null || true
-        cp "$app_log" "$LAST_LOG_DIR/last-launch.log" 2>/dev/null || true
     else
         rm -f "$tmp_log" 2>/dev/null || true
     fi
@@ -4352,7 +5358,7 @@ run_with_scheduler() {
             fi
             return $?
         elif [[ "$_sched_ext_active" -eq 0 ]] &&
-             ! (command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet ananicy-cpp.service 2>/dev/null) &&
+             ! (command -v systemctl >/dev/null 2>&1 && run_host_cmd systemctl is-active --quiet ananicy-cpp.service 2>/dev/null) &&
              command -v gamemoderun >/dev/null 2>&1; then
             if [[ "${PRIME:-0}" -eq 1 ]] && command -v prime-run >/dev/null 2>&1; then
                 prime-run gamemoderun "$@"
@@ -4474,7 +5480,7 @@ cleanup_launch_hooks() {
         send_steam_force_input_appid 0 || true
     fi
     if [[ "$NET_BOOST_ACTIVE" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
-        sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
+        run_host_cmd sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
     fi
     if [[ -n "$HDR_RESTORE_OUTPUT" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
         LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor "output.${HDR_RESTORE_OUTPUT}.hdr.disable" >/dev/null 2>&1 || true
@@ -4482,7 +5488,7 @@ cleanup_launch_hooks() {
 }
 
 if [[ "$USE_NET_OPT" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
-    if sudo -n "$NET_BOOST_BIN" on --pid "$$" >/dev/null 2>&1; then
+    if run_host_cmd sudo -n "$NET_BOOST_BIN" on --pid "$$" >/dev/null 2>&1; then
         NET_BOOST_ACTIVE=1
         trap cleanup_launch_hooks EXIT INT TERM
     fi
@@ -4610,15 +5616,28 @@ if out_file.is_file():
             existing = loaded
     except (OSError, json.JSONDecodeError):
         existing = []
+import os, tempfile
 existing.append(record)
-out_file.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+_fd, _tmp = tempfile.mkstemp(prefix=".bench-", dir=str(bench_dir))
+try:
+    with os.fdopen(_fd, "w", encoding="utf-8") as _fh:
+        _fh.write(json.dumps(existing, indent=2) + "\n")
+        _fh.flush()
+        os.fsync(_fh.fileno())
+    os.chmod(_tmp, 0o644)
+    os.replace(_tmp, out_file)
+except Exception:
+    try: os.unlink(_tmp)
+    except OSError: pass
+    raise
 PY
     rm -rf "$BENCH_CSV_DIR" 2>/dev/null || true
 }
 
 LAUNCH_HAD_STAGE1_EXPERIMENTAL=0
 if [[ "${USE_AFMF:-0}" -eq 1 || "${USE_OPTISCALER:-0}" -eq 1 || "${USE_BLEEDING_EDGE:-0}" -eq 1 ||
-      "${USE_REFLEX_LAYER:-0}" -eq 1 || "${USE_TRANSFER_QUEUE:-0}" -eq 1 || "${USE_VK_VIDEO_DECODE:-0}" -eq 1 ]]; then
+      "${USE_REFLEX_LAYER:-0}" -eq 1 || "${USE_TRANSFER_QUEUE:-0}" -eq 1 || "${USE_VK_VIDEO_DECODE:-0}" -eq 1 ||
+      "${USE_RADV_EXPERIMENTAL_COMPUTE:-0}" -eq 1 ]]; then
     LAUNCH_HAD_STAGE1_EXPERIMENTAL=1
 fi
 

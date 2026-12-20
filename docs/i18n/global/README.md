@@ -1,6 +1,6 @@
 # Major Global Languages Documentation
 
-Complete, practical Steam Auto-Profiler v2.0 guides in major world languages.
+Complete, practical Steam Auto-Profiler v2.7.0 guides in major world languages (8 tools, `share/rules.json`, 3-layer cache, Low-Latency-First defaults, headphones-only 3D audio, RDNA 4 guards, and Proton `-llvm` toolchain support).
 
 - [Español — Spanish (`es`)](USER_GUIDE.es.md)
 - [Deutsch — German (`de`)](USER_GUIDE.de.md)

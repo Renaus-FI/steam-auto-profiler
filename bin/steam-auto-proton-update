@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -37,6 +40,121 @@ ASSET_VERSION_RE = re.compile(
 )
 REQUIRE_TOOL_APPID_RE = re.compile(r'"require_tool_appid"\s+"(\d+)"', re.IGNORECASE)
 MANAGED_META_FILE = ".sap-managed.json"
+PROTON_VAR_RE = re.compile(r"\bPROTON_[A-Z0-9_]+\b")
+
+
+def _load_rules_registry() -> dict[str, Any]:
+    script_dir = Path(__file__).resolve().parent
+    env_rules = os.environ.get("SAP_RULES_FILE", "").strip()
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_base = Path(xdg_data) if xdg_data else Path.home() / ".local" / "share"
+    candidates: list[Path] = []
+    if env_rules:
+        candidates.append(Path(env_rules))
+    candidates.extend([
+        script_dir.parent / "share" / "rules.json",
+        data_base / "steam-auto-profiler" / "rules.json",
+        Path("/usr/local/share/steam-auto-profiler/rules.json"),
+        Path("/usr/share/steam-auto-profiler/rules.json"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("schema_version") == 1:
+                    return data
+        except (OSError, json.JSONDecodeError):
+            continue
+    return {}
+
+
+RULES_REGISTRY = _load_rules_registry()
+MANAGED_PROTON_VARS: set[str] = set(
+    RULES_REGISTRY.get("managed_proton_vars")
+    or (
+        "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "PROTON_USE_PIPEWIRE",
+        "PROTON_USE_NTSYNC", "PROTON_NO_NTSYNC", "PROTON_SPATIAL_SOUND",
+        "PROTON_FSR4_UPGRADE", "PROTON_FSR4_RDNA3_UPGRADE", "PROTON_FSR4_INDICATOR",
+        "PROTON_FFX4_UPGRADE", "PROTON_XESS_UPGRADE", "PROTON_MLFG_UPGRADE",
+        "PROTON_USE_OPTISCALER", "PROTON_NATIVE_AGS", "PROTON_USE_WOW64",
+        "PROTON_LOCAL_SHADER_CACHE", "PROTON_DXVK_LOWLATENCY", "PROTON_VKD3D_LOWLATENCY",
+        "PROTON_DXVK_SAREK", "PROTON_PREFER_SDL", "PROTON_USE_SDL",
+        "PROTON_NO_STEAMINPUT", "PROTON_NO_WM_DECORATION", "PROTON_DISCORD_BRIDGE",
+        "PROTON_ADD_CONFIG",
+    )
+)
+RETIRED_PROTON_VARS: set[str] = set(
+    RULES_REGISTRY.get("retired_proton_vars")
+    or (
+        "PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST",
+        "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV",
+        "PROTON_FSR3_UPGRADE", "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING",
+    )
+)
+
+
+@contextlib.contextmanager
+def _updater_lock(store_dir: Path):
+    store_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = store_dir / ".updater.lock"
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def audit_proton_contract(
+    build_dir: Path,
+    managed_vars: set[str] | None = None,
+    retired_vars: set[str] | None = None,
+) -> dict[str, Any]:
+    proton_script = build_dir / "proton"
+    try:
+        st = proton_script.stat()
+    except OSError:
+        return {"checked": False, "reason": "missing_proton_script"}
+    if not proton_script.is_file() or st.st_size < 200:
+        return {"checked": False, "reason": "stub_proton_script"}
+    try:
+        found: set[str] = set(PROTON_VAR_RE.findall(proton_script.read_text(encoding="utf-8", errors="ignore")))
+    except OSError:
+        return {"checked": False, "reason": "unreadable_proton_script"}
+    pf_dir = build_dir / "protonfixes"
+    if pf_dir.is_dir():
+        for py_file in pf_dir.rglob("*.py"):
+            try:
+                if py_file.stat().st_size <= 2_000_000:
+                    found.update(PROTON_VAR_RE.findall(py_file.read_text(encoding="utf-8", errors="ignore")))
+            except OSError:
+                continue
+    managed = managed_vars if managed_vars is not None else MANAGED_PROTON_VARS
+    retired = retired_vars if retired_vars is not None else RETIRED_PROTON_VARS
+    # Exclude meta/wrapper vars that are handled by steam-auto-run or Steam itself
+    always_external = {"PROTON_ADD_CONFIG", "PROTON_DISCORD_BRIDGE", "PROTON_NO_NTSYNC", "PROTON_USE_NTSYNC", "PROTON_FSR4_RDNA3_UPGRADE"}
+    check_set = managed - always_external
+    missing_managed = sorted(check_set - found)
+    retired_present = sorted(retired & found)
+    known_all = managed | retired
+    new_upstream = sorted(v for v in found if v not in known_all and not v.startswith(("PROTON_LOG", "PROTON_CRASH_", "PROTON_REMOTE_", "PROTON_AUDIO_", "PROTON_VIDEO_", "PROTON_NVIDIA_", "PROTON_HIDE_", "PROTON_NO_", "PROTON_HEAP_", "PROTON_MEDIACONV_")))
+    return {
+        "checked": True,
+        "supported_count": len(found),
+        "missing_managed": missing_managed,
+        "retired_present": retired_present,
+        "new_upstream_vars": new_upstream[:40],
+        "drift_detected": bool(missing_managed or retired_present),
+    }
+
+
+def _steam_data_root() -> Path:
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data:
+        cand = Path(xdg_data) / "Steam"
+        if cand.exists():
+            return cand
+    return Path.home() / ".local" / "share" / "Steam"
 
 
 def default_config_path() -> Path:
@@ -46,7 +164,7 @@ def default_config_path() -> Path:
 
 
 def default_compat_dir() -> Path:
-    return Path.home() / ".local" / "share" / "Steam" / "compatibilitytools.d"
+    return _steam_data_root() / "compatibilitytools.d"
 
 
 def default_steam_config_vdf(compat_dir: Path | None = None) -> Path:
@@ -55,12 +173,13 @@ def default_steam_config_vdf(compat_dir: Path | None = None) -> Path:
         if candidate.exists():
             return candidate
     for cand in (
+        _steam_data_root() / "config" / "config.vdf",
         Path.home() / ".local" / "share" / "Steam" / "config" / "config.vdf",
         Path.home() / ".steam" / "steam" / "config" / "config.vdf",
     ):
         if cand.exists():
             return cand
-    return (compat_dir.parent if compat_dir is not None else Path.home() / ".local" / "share" / "Steam") / "config" / "config.vdf"
+    return (compat_dir.parent if compat_dir is not None else _steam_data_root()) / "config" / "config.vdf"
 
 
 def load_config(path: Path) -> dict[str, str]:
@@ -114,6 +233,9 @@ def save_config(path: Path, cfg: dict[str, str]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, 0o644)
         os.replace(tmp_name, path)
     except Exception:
         try:
@@ -470,8 +592,8 @@ def is_game_running() -> tuple[bool, str]:
     ]
     for args, label in checks:
         try:
-            res = subprocess.run([pgrep_bin, *args], capture_output=True, text=True, check=False)
-        except OSError:
+            res = subprocess.run([pgrep_bin, *args], capture_output=True, text=True, check=False, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
             continue
         if res.returncode != 0:
             continue
@@ -675,13 +797,14 @@ def safe_extract_tar_xz(tar_path: Path, extract_root: Path) -> Path:
                 link = member.linkname
                 if link.startswith(("/", "\\")):
                     raise ValueError(f"Unsafe absolute link target in tar: {raw_name} -> {link}")
-                base_dir = target if member.islnk() else target.parent
-                link_base = extract_root_resolved if member.islnk() else base_dir
+                link_base = extract_root_resolved if member.islnk() else target.parent
                 resolved_link = (link_base / link).resolve()
                 if resolved_link != extract_root_resolved and extract_root_resolved not in resolved_link.parents:
                     raise ValueError(f"Tar link escapes extraction root: {raw_name} -> {link}")
             if member.isdev() or member.isfifo():
                 raise ValueError(f"Unsupported special file in tar: {raw_name}")
+            if member.mode & (stat.S_ISUID | stat.S_ISGID):
+                member.mode &= ~(stat.S_ISUID | stat.S_ISGID)
         tf.extractall(extract_root_resolved, filter="fully_trusted")
 
     top_dirs = [p for p in extract_root_resolved.iterdir() if p.is_dir()]
@@ -728,10 +851,18 @@ def atomic_swap_slot_symlink(compat_dir: Path, slot_name: str, target_build_dir:
         raise RuntimeError(f"Refusing to replace non-symlink directory at {slot_path}")
     rel_target = os.path.relpath(target_build_dir.resolve(), compat_dir.resolve())
     fd, tmp_name = tempfile.mkstemp(prefix=f".{slot_name}-", dir=str(compat_dir))
-    os.close(fd)
-    os.unlink(tmp_name)
-    os.symlink(rel_target, tmp_name)
-    os.replace(tmp_name, slot_path)
+    try:
+        os.close(fd)
+        os.unlink(tmp_name)
+        os.symlink(rel_target, tmp_name)
+        os.replace(tmp_name, slot_path)
+    except Exception:
+        try:
+            if os.path.lexists(tmp_name):
+                os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def prune_managed_builds(
@@ -845,6 +976,7 @@ def stage_and_install_release(
         display_name = f"Proton-CachyOS Auto{tag_str} ({short_ver} {release['arch']})"
         rewrite_compatibilitytool_vdf(extracted_proton, slot_name, display_name)
 
+        contract = audit_proton_contract(extracted_proton)
         meta = {
             "channel": channel,
             "tag_name": release["tag_name"],
@@ -855,13 +987,27 @@ def stage_and_install_release(
             "sha512": actual_digest,
             "installed_at": datetime.now(timezone.utc).isoformat(),
             "slot_name": slot_name,
+            "contract": contract,
         }
         (extracted_proton / MANAGED_META_FILE).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
+        backup_old: Path | None = None
         if final_build_dir.exists():
-            backup_old = stage_dir / "old-replaced"
+            backup_old = builds_dir / f".{build_dir_name}.bak-{os.getpid()}"
+            if backup_old.exists():
+                shutil.rmtree(backup_old, ignore_errors=True)
             os.replace(final_build_dir, backup_old)
-        os.replace(extracted_proton, final_build_dir)
+        try:
+            os.replace(extracted_proton, final_build_dir)
+        except Exception:
+            if backup_old is not None and backup_old.exists() and not final_build_dir.exists():
+                try:
+                    os.replace(backup_old, final_build_dir)
+                except OSError:
+                    pass
+            raise
+        if backup_old is not None and backup_old.exists():
+            shutil.rmtree(backup_old, ignore_errors=True)
         return final_build_dir
     finally:
         shutil.rmtree(stage_dir, ignore_errors=True)
@@ -952,8 +1098,42 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     system_compat_dir = Path(args.system_compat_dir) if args.system_compat_dir else Path("/usr/share/steam/compatibilitytools.d")
     steam_cfg_vdf = Path(args.steam_config_vdf) if args.steam_config_vdf else default_steam_config_vdf(compat_dir)
 
+    if getattr(args, "audit_contract", False):
+        target_build = resolve_active_managed_build(compat_dir, builds_dir, slot_name)
+        if target_build is None:
+            cand_slot = compat_dir / slot_name
+            if cand_slot.is_dir():
+                target_build = cand_slot.resolve()
+        if target_build is None:
+            return 1, {
+                "status": "error",
+                "action": "audit_contract_missing_build",
+                "toolchain": toolchain,
+                "message": f"No active Proton build found at {compat_dir / slot_name}.",
+            }
+        contract = audit_proton_contract(target_build)
+        return 0, {
+            "status": "ok" if not contract.get("drift_detected") else "warn",
+            "action": "audit_contract",
+            "toolchain": toolchain,
+            "path": str(target_build),
+            "contract": contract,
+            "message": (
+                f"Contract audit for {target_build.name}: "
+                + (
+                    f"{contract['supported_count']} PROTON_* vars, "
+                    f"missing_managed={len(contract['missing_managed'])}, "
+                    f"retired_present={len(contract['retired_present'])}, "
+                    f"new_upstream={len(contract['new_upstream_vars'])}."
+                    if contract.get("checked")
+                    else f"skipped ({contract.get('reason')})."
+                )
+            ),
+        }
+
     if args.rollback:
-        res = run_rollback(compat_dir, store_dir, slot_name, args.ignore_running, args.check or args.dry_run)
+        with _updater_lock(store_dir):
+            res = run_rollback(compat_dir, store_dir, slot_name, args.ignore_running, args.check or args.dry_run)
         return (1 if res["status"] == "error" else 0), res
 
     referenced_tools = read_compat_tool_mapping(steam_cfg_vdf)
@@ -1118,6 +1298,7 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "status": "ok",
             "action": "update_available",
             "channel": channel,
+            "toolchain": toolchain,
             "arch": arch,
             "upstream": up_ver["canonical"],
             "tag_name": upstream["tag_name"],
@@ -1130,34 +1311,67 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             ),
         }
 
-    installed_dir = stage_and_install_release(upstream, store_dir, slot_name, channel)
-    running, proc_info = (False, "") if args.ignore_running else is_game_running()
-    if running:
-        return 0, {
-            "status": "deferred",
-            "action": "staged_deferred_running_game",
-            "channel": channel,
-            "arch": arch,
-            "upstream": up_ver["canonical"],
-            "staged_path": str(installed_dir),
-            "message": (
-                f"Staged {up_ver['canonical']} at {installed_dir}; symlink activation & cleanup "
-                f"deferred while game is running ({proc_info})."
-            ),
-        }
+    with _updater_lock(store_dir):
+        tar_name = str(upstream["tar_asset"]["name"])
+        existing_build_dir = builds_dir / tar_name[: -len(".tar.xz")]
+        running, proc_info = (False, "") if args.ignore_running else is_game_running()
+        if running and existing_build_dir.exists() and args.force:
+            return 0, {
+                "status": "deferred",
+                "action": "forced_replace_deferred_running_game",
+                "channel": channel,
+                "toolchain": toolchain,
+                "arch": arch,
+                "upstream": up_ver["canonical"],
+                "message": (
+                    f"Deferred forced replacement of {existing_build_dir.name} while game is running ({proc_info})."
+                ),
+            }
+        installed_dir = stage_and_install_release(upstream, store_dir, slot_name, channel)
+        contract_summary = {}
+        try:
+            meta_json = json.loads((installed_dir / MANAGED_META_FILE).read_text(encoding="utf-8"))
+            if isinstance(meta_json.get("contract"), dict):
+                contract_summary = meta_json["contract"]
+        except (OSError, json.JSONDecodeError):
+            pass
+        running, proc_info = (False, "") if args.ignore_running else is_game_running()
+        if running:
+            return 0, {
+                "status": "deferred",
+                "action": "staged_deferred_running_game",
+                "channel": channel,
+                "toolchain": toolchain,
+                "arch": arch,
+                "upstream": up_ver["canonical"],
+                "staged_path": str(installed_dir),
+                "contract": contract_summary,
+                "message": (
+                    f"Staged {up_ver['canonical']} at {installed_dir}; symlink activation & cleanup "
+                    f"deferred while game is running ({proc_info})."
+                ),
+            }
 
-    atomic_swap_slot_symlink(compat_dir, slot_name, installed_dir)
-    removed = prune_managed_builds(builds_dir, installed_dir, keep_fallbacks, referenced_tools, slot_name)
+        atomic_swap_slot_symlink(compat_dir, slot_name, installed_dir)
+        removed = prune_managed_builds(builds_dir, installed_dir, keep_fallbacks, referenced_tools, slot_name)
+    drift_note = ""
+    if contract_summary.get("drift_detected"):
+        drift_note = (
+            f" [contract drift: missing={','.join(contract_summary.get('missing_managed', [])) or 'none'}, "
+            f"retired={','.join(contract_summary.get('retired_present', [])) or 'none'}]"
+        )
     return 0, {
         "status": "ok",
         "action": "updated",
         "channel": channel,
+        "toolchain": toolchain,
         "arch": arch,
         "upstream": up_ver["canonical"],
         "slot": str(compat_dir / slot_name),
         "target": str(installed_dir),
         "removed": removed,
-        "message": f"Updated '{slot_name}' -> {installed_dir.name} ({up_ver['canonical']}).",
+        "contract": contract_summary,
+        "message": f"Updated '{slot_name}' -> {installed_dir.name} ({up_ver['canonical']}).{drift_note}",
     }
 
 
@@ -1186,6 +1400,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--releases-file", help="Read GitHub releases JSON from local file (offline/testing)")
     parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Override GitHub Releases API URL")
     parser.add_argument("--ignore-running", action="store_true", help="Skip active Wine/Steam game process guard")
+    parser.add_argument("--audit-contract", action="store_true", help="Audit active Proton script PROTON_* vars against managed rules")
     return parser
 
 

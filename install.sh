@@ -5,7 +5,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-TARGET_HOME="${HOME}"
+TARGET_HOME="${HOME:-}"
 if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
     RESOLVED_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
     if [[ -n "$RESOLVED_HOME" && -d "$RESOLVED_HOME" && ( -z "${TARGET_HOME:-}" || "$TARGET_HOME" == "/root" ) ]]; then
@@ -17,15 +17,31 @@ DATA_HOME="${XDG_DATA_HOME:-$TARGET_HOME/.local/share}"
 TARGET_DIR="${TARGET_HOME}/.local/bin"
 APPLICATIONS_DIR="${DATA_HOME}/applications"
 SYSTEM_BIN_DIR="${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-/usr/local/bin}"
+SYSTEM_SHARE_DIR="${STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR:-/usr/local/share/steam-auto-profiler}"
+SYSTEM_USR_SHARE_DIR="${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-/usr/share}"
 SUDOERS_DIR="${STEAM_AUTO_PROFILER_SUDOERS_DIR:-/etc/sudoers.d}"
 UDEV_RULES_DIR="${STEAM_AUTO_PROFILER_UDEV_DIR:-/etc/udev/rules.d}"
 PACMAN_HOOKS_DIR="${STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR:-/etc/pacman.d/hooks}"
+CLI_COMMANDS=(
+    steam-auto-run
+    steam-auto-detect
+    steam-auto-sync
+    steam-auto-proton-update
+    steam-auto-ui
+    steam-auto-clean-shaders
+    steam-auto-bench
+    vr-run
+    steam-net-boost
+)
 WITH_NET_BOOST=0
 COMPAT_CACHY_RUN=0
 WITH_AUTO_SYNC=0
 WITH_STEAM_CONTROLLER=0
 WITH_MESA_HOOK=0
 WITH_PROTON_UPDATER=0
+WITH_COMPLETIONS=0
+WITH_MAN=0
+SYSTEM_MODE=0
 VKBASALT_TOGGLE_KEY="${VKBASALT_TOGGLE_KEY:-Pause}"
 if [[ ! "$VKBASALT_TOGGLE_KEY" =~ ^[A-Za-z0-9_]+$ ]]; then
     VKBASALT_TOGGLE_KEY="Pause"
@@ -52,12 +68,22 @@ for arg in "$@"; do
         --with-proton-updater)
             WITH_PROTON_UPDATER=1
             ;;
+        --with-completions)
+            WITH_COMPLETIONS=1
+            ;;
+        --with-man)
+            WITH_MAN=1
+            ;;
+        --system)
+            SYSTEM_MODE=1
+            ;;
         --uninstall)
             UNINSTALL=1
             ;;
         --help|-h)
-            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-proton-updater] [--uninstall]"
+            echo "Usage: ./install.sh [--with-net-boost] [--compat-cachy-run] [--with-auto-sync] [--with-steam-controller] [--with-mesa-hook] [--with-proton-updater] [--with-completions] [--with-man] [--system] [--uninstall]"
             echo "Env:   VKBASALT_TOGGLE_KEY=<Key>  vkBasalt toggleKey for newly installed stock presets (default: Pause)"
+            echo "       STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR=<dir>  Override /usr/share for system completions/man pages"
             exit 0
             ;;
         *)
@@ -80,7 +106,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi
-    for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
         rm -f "$TARGET_DIR/$script"
         echo "Removed $TARGET_DIR/$script"
     done
@@ -95,6 +121,20 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ -d "$GUI_VENV_DIR" ]]; then
         rm -rf "$GUI_VENV_DIR"
         echo "Removed $GUI_VENV_DIR"
+    fi
+    if [[ -f "$DATA_HOME/steam-auto-profiler/rules.json" ]]; then
+        rm -f "$DATA_HOME/steam-auto-profiler/rules.json"
+        echo "Removed $DATA_HOME/steam-auto-profiler/rules.json"
+    fi
+    rmdir "$DATA_HOME/steam-auto-profiler" 2>/dev/null || true
+    if [[ -f "$SYSTEM_SHARE_DIR/rules.json" ]]; then
+        if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR:-}" || -w "$SYSTEM_SHARE_DIR" || "$(id -u)" -eq 0 ]]; then
+            rm -f "$SYSTEM_SHARE_DIR/rules.json"
+        else
+            sudo rm -f "$SYSTEM_SHARE_DIR/rules.json"
+        fi
+        echo "Removed $SYSTEM_SHARE_DIR/rules.json"
+        rmdir "$SYSTEM_SHARE_DIR" 2>/dev/null || true
     fi
     if [[ -e "$SYSTEM_BIN_DIR/cachy-run" || -L "$SYSTEM_BIN_DIR/cachy-run" ]]; then
         if grep -Fq 'steam-auto-run' "$SYSTEM_BIN_DIR/cachy-run" 2>/dev/null; then
@@ -149,7 +189,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         fi
         echo "Removed $PACMAN_HOOKS_DIR/95-steam-auto-profiler-mesa-shaders.hook"
     fi
-    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
         if [[ -e "$SYSTEM_BIN_DIR/$script" || -L "$SYSTEM_BIN_DIR/$script" ]]; then
             if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]]; then
                 rm -f "$SYSTEM_BIN_DIR/$script"
@@ -159,6 +199,36 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             echo "Removed $SYSTEM_BIN_DIR/$script"
         fi
     done
+    # Remove user shell completions and man pages
+    for cmd in "${CLI_COMMANDS[@]}"; do
+        for target in \
+            "$DATA_HOME/bash-completion/completions/$cmd" \
+            "$DATA_HOME/zsh/site-functions/_$cmd" \
+            "$CONFIG_HOME/fish/completions/$cmd.fish" \
+            "$DATA_HOME/man/man1/$cmd.1"; do
+            if [[ -e "$target" || -L "$target" ]]; then
+                rm -f "$target"
+                echo "Removed $target"
+            fi
+        done
+    done
+    # Remove system shell completions and man pages if present
+    for cmd in "${CLI_COMMANDS[@]}"; do
+        for target in \
+            "$SYSTEM_USR_SHARE_DIR/bash-completion/completions/$cmd" \
+            "$SYSTEM_USR_SHARE_DIR/zsh/site-functions/_$cmd" \
+            "$SYSTEM_USR_SHARE_DIR/fish/vendor_completions.d/$cmd.fish" \
+            "$SYSTEM_USR_SHARE_DIR/man/man1/$cmd.1"; do
+            if [[ -e "$target" || -L "$target" ]]; then
+                if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-}" || "$(id -u)" -eq 0 ]]; then
+                    rm -f "$target"
+                else
+                    sudo rm -f "$target"
+                fi
+                echo "Removed $target"
+            fi
+        done
+    done
     echo "Steam Auto-Profiler uninstalled."
     exit 0
 fi
@@ -166,6 +236,14 @@ fi
 mkdir -p "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler/profiles"
 VK_BASALT_PRESET_DIR="$CONFIG_HOME/vkBasalt/presets"
 mkdir -p "$VK_BASALT_PRESET_DIR"
+
+fix_user_owner() {
+    if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+        local _grp=""
+        _grp="$(id -gn "$SUDO_USER" 2>/dev/null || echo "$SUDO_USER")"
+        chown -R "${SUDO_USER}:${_grp}" "$@" 2>/dev/null || true
+    fi
+}
 
 install_vkbasalt_preset() {
     local target="$1" legacy_marker="$2" content="$3" alt_marker="${4:-}"
@@ -255,10 +333,16 @@ toggleKey = ${VKBASALT_TOGGLE_KEY}
 EOF
 fi
 
-for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
     install -m 755 "$REPO_DIR/bin/$script" "$TARGET_DIR/$script"
     echo "Installed $TARGET_DIR/$script"
 done
+
+if [[ -f "$REPO_DIR/share/rules.json" ]]; then
+    mkdir -p "$DATA_HOME/steam-auto-profiler"
+    install -m 644 "$REPO_DIR/share/rules.json" "$DATA_HOME/steam-auto-profiler/rules.json"
+    echo "Installed $DATA_HOME/steam-auto-profiler/rules.json"
+fi
 
 mkdir -p "$APPLICATIONS_DIR"
 cat >"$APPLICATIONS_DIR/steam-auto-profiler.desktop" <<EOF
@@ -271,7 +355,7 @@ Exec=$TARGET_DIR/steam-auto-ui --gui
 TryExec=$TARGET_DIR/steam-auto-ui
 Icon=steam
 Terminal=false
-Categories=Game;Settings;System;Utility;
+Categories=Game;
 Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;
 StartupNotify=true
 StartupWMClass=steam-auto-profiler
@@ -291,6 +375,7 @@ if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" && "${SAP_SKIP_GUI_VENV:-0}" 
                "$GUI_VENV_DIR/bin/pip" install --quiet --upgrade PyQt6 2>/dev/null; then
                 echo "Installed PyQt6 GUI runtime in $GUI_VENV_DIR"
             else
+                rm -rf "$GUI_VENV_DIR"
                 echo "Warning: Could not install PyQt6 into $GUI_VENV_DIR; --tui remains available." >&2
             fi
         fi
@@ -303,30 +388,53 @@ if [[ "$WITH_NET_BOOST" -eq 1 ]]; then
         echo "Error: Refusing to generate $SUDOERS_DIR/steam-net-boost for root; run ./install.sh --with-net-boost as your regular user (without sudo)." >&2
         exit 1
     fi
+    if [[ ! "$USER_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        echo "Error: Invalid username '$USER_NAME' for sudoers rule." >&2
+        exit 1
+    fi
+    _sudoers_tmp="$(mktemp)"
+    chmod 440 "$_sudoers_tmp"
+    printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" >"$_sudoers_tmp"
     if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" && -n "${STEAM_AUTO_PROFILER_SUDOERS_DIR:-}" ]]; then
-        mkdir -p "$SYSTEM_BIN_DIR" "$SUDOERS_DIR"
+        if command -v visudo >/dev/null 2>&1; then
+            if ! visudo -cf "$_sudoers_tmp"; then
+                rm -f "$_sudoers_tmp"
+                exit 1
+            fi
+        fi
+        mkdir -p "$SYSTEM_BIN_DIR" "$SUDOERS_DIR" "$SYSTEM_SHARE_DIR"
         rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
-        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
             install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
             echo "Installed $SYSTEM_BIN_DIR/$script"
         done
-        install -m 755 "$REPO_DIR/bin/steam-net-boost" "$SYSTEM_BIN_DIR/steam-net-boost"
-        printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" >"$SUDOERS_DIR/steam-net-boost"
-        chmod 440 "$SUDOERS_DIR/steam-net-boost"
-        if command -v visudo >/dev/null 2>&1; then
-            visudo -cf "$SUDOERS_DIR/steam-net-boost"
+        if [[ -f "$REPO_DIR/share/rules.json" ]]; then
+            install -m 644 "$REPO_DIR/share/rules.json" "$SYSTEM_SHARE_DIR/rules.json"
+            echo "Installed $SYSTEM_SHARE_DIR/rules.json"
         fi
+        install -m 755 "$REPO_DIR/bin/steam-net-boost" "$SYSTEM_BIN_DIR/steam-net-boost"
+        install -m 440 "$_sudoers_tmp" "$SUDOERS_DIR/steam-net-boost"
+        rm -f "$_sudoers_tmp"
     else
+        if command -v visudo >/dev/null 2>&1; then
+            if ! sudo visudo -cf "$_sudoers_tmp"; then
+                rm -f "$_sudoers_tmp"
+                exit 1
+            fi
+        fi
         sudo rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
-        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+        sudo mkdir -p "$SYSTEM_BIN_DIR" "$SUDOERS_DIR" "$SYSTEM_SHARE_DIR"
+        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
             sudo install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
             echo "Installed $SYSTEM_BIN_DIR/$script"
         done
+        if [[ -f "$REPO_DIR/share/rules.json" ]]; then
+            sudo install -m 644 "$REPO_DIR/share/rules.json" "$SYSTEM_SHARE_DIR/rules.json"
+            echo "Installed $SYSTEM_SHARE_DIR/rules.json"
+        fi
         sudo install -m 755 "$REPO_DIR/bin/steam-net-boost" "$SYSTEM_BIN_DIR/steam-net-boost"
-        printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" |
-            sudo tee "$SUDOERS_DIR/steam-net-boost" >/dev/null
-        sudo chmod 440 "$SUDOERS_DIR/steam-net-boost"
-        sudo visudo -cf "$SUDOERS_DIR/steam-net-boost"
+        sudo install -o root -g root -m 440 "$_sudoers_tmp" "$SUDOERS_DIR/steam-net-boost"
+        rm -f "$_sudoers_tmp"
     fi
     echo "Installed optional network helper and sudoers rule"
 fi
@@ -493,4 +601,69 @@ EOF
     fi
 fi
 
+if [[ "$WITH_COMPLETIONS" -eq 1 ]]; then
+    if [[ "$SYSTEM_MODE" -eq 1 ]]; then
+        BASH_COMP_DIR="$SYSTEM_USR_SHARE_DIR/bash-completion/completions"
+        ZSH_COMP_DIR="$SYSTEM_USR_SHARE_DIR/zsh/site-functions"
+        FISH_COMP_DIR="$SYSTEM_USR_SHARE_DIR/fish/vendor_completions.d"
+        if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-}" || "$(id -u)" -eq 0 ]]; then
+            mkdir -p "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+            for cmd in "${CLI_COMMANDS[@]}"; do
+                [[ -f "$REPO_DIR/completions/bash/$cmd" ]] && install -m 644 "$REPO_DIR/completions/bash/$cmd" "$BASH_COMP_DIR/$cmd"
+                [[ -f "$REPO_DIR/completions/zsh/_$cmd" ]] && install -m 644 "$REPO_DIR/completions/zsh/_$cmd" "$ZSH_COMP_DIR/_$cmd"
+                [[ -f "$REPO_DIR/completions/fish/$cmd.fish" ]] && install -m 644 "$REPO_DIR/completions/fish/$cmd.fish" "$FISH_COMP_DIR/$cmd.fish"
+            done
+        else
+            sudo mkdir -p "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+            for cmd in "${CLI_COMMANDS[@]}"; do
+                [[ -f "$REPO_DIR/completions/bash/$cmd" ]] && sudo install -m 644 "$REPO_DIR/completions/bash/$cmd" "$BASH_COMP_DIR/$cmd"
+                [[ -f "$REPO_DIR/completions/zsh/_$cmd" ]] && sudo install -m 644 "$REPO_DIR/completions/zsh/_$cmd" "$ZSH_COMP_DIR/_$cmd"
+                [[ -f "$REPO_DIR/completions/fish/$cmd.fish" ]] && sudo install -m 644 "$REPO_DIR/completions/fish/$cmd.fish" "$FISH_COMP_DIR/$cmd.fish"
+            done
+        fi
+    else
+        BASH_COMP_DIR="$DATA_HOME/bash-completion/completions"
+        ZSH_COMP_DIR="$DATA_HOME/zsh/site-functions"
+        FISH_COMP_DIR="$CONFIG_HOME/fish/completions"
+        mkdir -p "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+        for cmd in "${CLI_COMMANDS[@]}"; do
+            [[ -f "$REPO_DIR/completions/bash/$cmd" ]] && install -m 644 "$REPO_DIR/completions/bash/$cmd" "$BASH_COMP_DIR/$cmd"
+            [[ -f "$REPO_DIR/completions/zsh/_$cmd" ]] && install -m 644 "$REPO_DIR/completions/zsh/_$cmd" "$ZSH_COMP_DIR/_$cmd"
+            [[ -f "$REPO_DIR/completions/fish/$cmd.fish" ]] && install -m 644 "$REPO_DIR/completions/fish/$cmd.fish" "$FISH_COMP_DIR/$cmd.fish"
+        done
+    fi
+    echo "Installed shell completions ($BASH_COMP_DIR, $ZSH_COMP_DIR, $FISH_COMP_DIR)"
+    if [[ "$SYSTEM_MODE" -eq 0 ]]; then
+        fix_user_owner "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+    fi
+fi
+
+if [[ "$WITH_MAN" -eq 1 ]]; then
+    if [[ "$SYSTEM_MODE" -eq 1 ]]; then
+        MAN1_DIR="$SYSTEM_USR_SHARE_DIR/man/man1"
+        if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR:-}" || "$(id -u)" -eq 0 ]]; then
+            mkdir -p "$MAN1_DIR"
+            for manpage in "$REPO_DIR"/docs/man/*.1; do
+                [[ -f "$manpage" ]] && install -m 644 "$manpage" "$MAN1_DIR/$(basename "$manpage")"
+            done
+        else
+            sudo mkdir -p "$MAN1_DIR"
+            for manpage in "$REPO_DIR"/docs/man/*.1; do
+                [[ -f "$manpage" ]] && sudo install -m 644 "$manpage" "$MAN1_DIR/$(basename "$manpage")"
+            done
+        fi
+    else
+        MAN1_DIR="$DATA_HOME/man/man1"
+        mkdir -p "$MAN1_DIR"
+        for manpage in "$REPO_DIR"/docs/man/*.1; do
+            [[ -f "$manpage" ]] && install -m 644 "$manpage" "$MAN1_DIR/$(basename "$manpage")"
+        done
+    fi
+    echo "Installed man pages to $MAN1_DIR"
+    if [[ "$SYSTEM_MODE" -eq 0 ]]; then
+        fix_user_owner "$MAN1_DIR"
+    fi
+fi
+
+fix_user_owner "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler" "$VK_BASALT_PRESET_DIR" "$DATA_HOME/steam-auto-profiler" "$APPLICATIONS_DIR/steam-auto-profiler.desktop"
 echo "Done! Test with: $TARGET_DIR/steam-auto-run --help"

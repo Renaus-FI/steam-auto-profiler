@@ -1,0 +1,11 @@
+#compdef vr-run
+
+_vr_run() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '--dry-run[Resolve and print VR launch environment without launching]' \
+        '1:command:_command_names' \
+        '*::args:_normal'
+}
+
+_vr_run "$@"

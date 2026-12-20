@@ -1,0 +1,89 @@
+.TH STEAM\-AUTO\-SYNC 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-sync \- batch-sync Steam launch options for Steam Auto-Profiler
+.SH SYNOPSIS
+.B steam-auto-sync
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B steam-auto-sync
+scans installed Steam libraries and non-Steam shortcuts, then batch-injects,
+sanitizes, migrates, or removes
+.BR steam-auto-run (1)
+launch options in Steam's
+.I localconfig.vdf
+file with automatic backups.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.BR \-n ", " \-\-dry\-run
+Preview changes without modifying
+.IR localconfig.vdf .
+.TP
+.B \-\-remove
+Remove managed launch options from
+.IR localconfig.vdf .
+.TP
+.BR \-\-report ", " \-\-status
+Report the current sync status across discovered libraries.
+.TP
+.BI \-\-wrapper " WRAPPER"
+Override the wrapper command injected into launch options.
+.TP
+.BR \-\-sanitize ", " \-\-clean
+Remove stale or conflicting launch options while syncing.
+.TP
+.B \-\-migrate\-cachy\-run
+Migrate legacy
+.I cachy\-run
+wrappers to
+.BR steam-auto-run (1).
+.TP
+.B \-\-install\-systemd
+Install systemd user auto-sync watcher units.
+.TP
+.BI \-\-keep\-backups " N"
+Keep
+.I N
+backups of
+.I localconfig.vdf
+(0 keeps all; default: 10).
+.TP
+.B \-\-print\-library\-paths
+Print discovered Steam library paths and exit.
+.TP
+.B \-\-wait\-for\-steam\-exit
+Wait for running Steam processes to exit before modifying
+.IR localconfig.vdf .
+.TP
+.BI \-\-steam\-exit\-timeout " SECONDS"
+Maximum time in seconds to wait for Steam to exit (default: 300).
+.SH FILES
+.TP
+.I $XDG_DATA_HOME/Steam/userdata/*/config/localconfig.vdf
+Steam per-user launch option configuration.
+.TP
+.I $XDG_CONFIG_HOME/systemd/user/steam\-auto\-profiler\-sync.path
+Optional systemd user watcher unit.
+.SH EXAMPLES
+.PP
+Preview library sync changes without modifying files:
+.PP
+.RS
+.nf
+steam\-auto\-sync \-\-dry\-run \-\-report
+.fi
+.RE
+.PP
+Sanitize launch options once Steam exits:
+.PP
+.RS
+.nf
+steam\-auto\-sync \-\-sanitize \-\-wait\-for\-steam\-exit
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-detect (1),
+.BR steam-auto-ui (1)

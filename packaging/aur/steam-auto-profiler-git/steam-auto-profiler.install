@@ -1,0 +1,35 @@
+post_install() {
+    cat <<'EOF'
+==> steam-auto-profiler-git installed.
+    Verify your environment with:
+      steam-auto-run --doctor
+
+    Optional user-space systemd units (auto-sync and Proton updater) can be
+    created under ~/.config/systemd/user/ and enabled with systemctl --user.
+
+    Optional system integrations (configure manually if desired):
+      - Sudoers helper for /usr/bin/steam-net-boost:
+        add a validated rule via visudo -f /etc/sudoers.d/steam-net-boost
+        granting your user NOPASSWD access to /usr/bin/steam-net-boost.
+      - Steam Controller (2026) udev rules:
+        install /etc/udev/rules.d/61-steam-controller-2026.rules and reload
+        udev rules with udevadm control --reload-rules.
+      - Mesa shader-cache pacman hook:
+        install /etc/pacman.d/hooks/95-steam-auto-profiler-mesa-shaders.hook
+        calling /usr/bin/steam-auto-clean-shaders --hook on mesa upgrades.
+
+    See /usr/share/doc/steam-auto-profiler-git/USER_GUIDE.md for details.
+EOF
+}
+
+post_upgrade() {
+    cat <<'EOF'
+==> steam-auto-profiler-git upgraded.
+    Re-check your environment and launch profiles with:
+      steam-auto-run --doctor
+    If you configured optional systemd user units, sudoers rules, udev rules,
+    or the Mesa pacman hook, review them against:
+      /usr/share/doc/steam-auto-profiler-git/USER_GUIDE.md
+      /usr/share/doc/steam-auto-profiler-git/CHANGELOG.md
+EOF
+}

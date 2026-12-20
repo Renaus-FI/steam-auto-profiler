@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import curses
+import fcntl
 import importlib
 import json
 import os
@@ -29,11 +31,87 @@ SKIP_TITLE_RE = re.compile(
     r"Wallpaper Engine|Lossless Scaling|SteamVR\b)",
     re.I,
 )
-IGNORED_APPIDS = {
-    "228980", "250820", "4690330",
-    "1070560", "1391110", "1628350", "4183110",
-    "1161040", "1826330", "3086180",
-}
+def _load_rules_registry() -> dict[str, Any]:
+    script_dir = Path(__file__).resolve().parent
+    env_rules = os.environ.get("SAP_RULES_FILE", "").strip()
+    xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
+    data_base = Path(xdg_data) if xdg_data else Path.home() / ".local/share"
+    candidates: list[Path] = []
+    if env_rules:
+        candidates.append(Path(env_rules))
+    candidates.extend([
+        script_dir.parent / "share" / "rules.json",
+        data_base / "steam-auto-profiler" / "rules.json",
+        Path("/usr/local/share/steam-auto-profiler/rules.json"),
+        Path("/usr/share/steam-auto-profiler/rules.json"),
+    ])
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                data = json.loads(cand.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("schema_version") == 1:
+                    return data
+        except (OSError, json.JSONDecodeError):
+            continue
+    return {}
+
+
+RULES_REGISTRY = _load_rules_registry()
+_GPU_PCI = RULES_REGISTRY.get("gpu_pci") if isinstance(RULES_REGISTRY.get("gpu_pci"), dict) else {}
+_PER_APPID_RULES = RULES_REGISTRY.get("per_appid_rules") if isinstance(RULES_REGISTRY.get("per_appid_rules"), dict) else {}
+
+_RDNA3_IDS = [str(x) for x in (_GPU_PCI.get("rdna3_ids") or ["744C", "745E", "747E", "7480", "740F"])]
+_RDNA4_IDS = [str(x) for x in (_GPU_PCI.get("rdna4_ids") or ["7550", "7590"])]
+RDNA3_PCI_RE = re.compile(r"PCI_ID=1002:(" + "|".join(re.escape(x) for x in _RDNA3_IDS) + r")", re.I)
+RDNA4_PCI_RE = re.compile(r"PCI_ID=1002:(" + "|".join(re.escape(x) for x in _RDNA4_IDS) + r")", re.I)
+
+IGNORED_APPIDS = set(
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("ignored_appids")
+        or (
+            "228980", "250820", "4690330",
+            "1070560", "1391110", "1628350", "4183110",
+            "1161040", "1826330", "3086180",
+        )
+    )
+)
+ANTICHEAT_APPIDS = set(
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("anticheat_appids")
+        or (
+            "594650", "730", "570", "252490", "304390", "393380", "553850",
+            "581320", "1085660", "1172470", "1172620", "1874880", "1938090",
+            "2051620", "2073850", "2100280", "2357570", "2479810", "2767030", "2887580",
+        )
+    )
+)
+LOCK_AFMF_APPIDS = {
+    str(aid)
+    for aid, cfg in _PER_APPID_RULES.items()
+    if isinstance(cfg, dict) and cfg.get("lock_afmf")
+} or {"594650", "2483190", "548430", "2668510", "1174180"}
+RETIRED_PROTON_VARS = set(
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("retired_proton_vars")
+        or (
+            "PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST",
+            "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV",
+            "PROTON_FSR3_UPGRADE", "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING",
+        )
+    )
+)
+_PREVIEW_ENV_ALLOW_RE = re.compile(
+    r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|AUTO_PRESET|SHARPEN_PRESET|VRR_CAP|PROTON_[A-Z0-9_]+|"
+    r"WINE_SPATIAL_SOUND|WINE_AUDIO_DRIVER|FSR4_MODEL|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|"
+    r"DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|"
+    r"DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_CONFIG|VKD3D_LOW_LATENCY_OFFSET|RADV_PERFTEST|"
+    r"MLFG_UPGRADE|CONSERVATIVE|SAFE_BASELINE|KEEP_OVERLAY|NO_OVERLAY|GAME_PERFORMANCE|"
+    r"WAYLANDDRV_SHORTCUT_INHIBIT)"
+)
+_FORMAT_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 VENDOR_NAMES = {
     "0x1002": "AMD",
@@ -71,6 +149,7 @@ PROFILE_TOGGLES = (
     ("USE_STEAM_CONTROLLER", "Steam Controller 2026 / Puck Routing"),
     ("USE_GAME_PERFORMANCE", "CachyOS game-performance Wrapper"),
     ("USE_SPATIAL_SOUND", "Spatial Sound (PROTON_SPATIAL_SOUND)"),
+    ("USE_OPENAL_HRTF", "OpenAL Soft HRTF (ALSOFT_CONF)"),
 )
 
 SUPPORTED_LANGUAGES: tuple[tuple[str, str], ...] = (
@@ -140,7 +219,7 @@ _I18N_KEYS: tuple[str, ...] = (
     "sys_profile_banner", "preset_auto", "preset_wayland_hdr",
     "preset_safe_ac", "preset_conservative",
     "preset_balanced", "preview_label", "preview_placeholder",
-    "toggle_USE_SPATIAL_SOUND",
+    "toggle_USE_SPATIAL_SOUND", "toggle_USE_OPENAL_HRTF",
 )
 
 _I18N_PACKS: dict[str, tuple[str, ...]] = {
@@ -182,6 +261,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "System Profile: {info}", "Bleeding-Edge Experimental (Default)", "Wayland + HDR", "Safe Anti-Cheat", "Conservative",
         "Balanced Modern", "Resolved Effective Env (live dry-run, nothing is saved)", "Select a game to preview the resolved launch environment and active guards...",
             "Spatial Sound (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "fi": (
         "Steam Auto-Profiler -hallintakeskus", "Kieli:", "Valmis", "Ladataan kirjastoa ja telemetriaa...",
@@ -221,6 +301,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Järjestelmäprofiili: {info}", "Bleeding-Edge Kokeellinen (Oletus)", "Wayland + HDR", "Turvallinen Anti-Cheat", "Konservatiivinen",
         "Tasapainoinen moderni", "Ratkaistu ympäristö (live dry-run, mitään ei tallenneta)", "Valitse peli nähdäksesi käynnistysympäristön ja aktiiviset suojaukset...",
             "Tilaääni (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "ru": (
         "Центр управления Steam Auto-Profiler", "Язык:", "Готово", "Загрузка библиотеки и телеметрии...",
@@ -260,6 +341,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Профиль системы: {info}", "Bleeding-Edge Экспериментальный (По умолчанию)", "Wayland + HDR", "Безопасный Anti-Cheat", "Консервативный",
         "Сбалансированный современный", "Итоговое окружение (живой dry-run, без записи на диск)", "Выберите игру для предпросмотра итогового окружения и активных защит...",
             "Пространственный звук (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "uk": (
         "Центр керування Steam Auto-Profiler", "Мова:", "Готово", "Завантаження бібліотеки та телеметрії...",
@@ -299,6 +381,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Профіль системи: {info}", "Bleeding-Edge Експериментальний (За замовчуванням)", "Wayland + HDR", "Безпечний Anti-Cheat", "Консервативний",
         "Збалансований сучасний", "Підсумкове середовище (живий dry-run, без запису на диск)", "Виберіть гру для попереднього перегляду середовища запуску та активних захистів...",
             "Просторовий звук (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "be": (
         "Цэнтр кіравання Steam Auto-Profiler", "Мова:", "Гатова", "Загрузка бібліятэкі і тэлеметрыі...",
@@ -338,6 +421,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Профіль сістэмы: {info}", "Bleeding-Edge Эксперыментальны (Па змаўчанні)", "Wayland + HDR", "Бяспечны Anti-Cheat", "Кансерватыўны",
         "Збалансаваны сучасны", "Выніковае асяроддзе (жывы dry-run, без запісу на дыск)", "Выберыце гульню для прадпрагляду асяроддзя запуску і актыўных абарон...",
             "Прасторавы гук (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "kk": (
         "Steam Auto-Profiler басқару орталығы", "Тіл:", "Дайын", "Кітапхана мен телеметрия жүктелуде...",
@@ -377,6 +461,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Жүйе профилі: {info}", "Bleeding-Edge Эксперименттік (Әдепкі)", "Wayland + HDR", "Қауіпсіз Anti-Cheat", "Консервативті",
         "Теңдестірілген заманауи", "Қорытынды орта (тікелей dry-run, дискіге жазылмайды)", "Іске қосу ортасы мен белсенді қорғаныстарды көру үшін ойынды таңдаңыз...",
             "Кеңістіктік дыбыс (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "uz": (
         "Steam Auto-Profiler boshqaruv markazi", "Til:", "Tayyor", "Kutubxona va telemetriya yuklanmoqda...",
@@ -416,6 +501,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Tizim profili: {info}", "Bleeding-Edge Eksperimental (Standart)", "Wayland + HDR", "Xavfsiz Anti-Cheat", "Konservativ",
         "Muvozanatli zamonaviy", "Yakuniy muhit (jonli dry-run, diskka saqlanmaydi)", "Ishga tushirish muhiti va faol himoyalarni ko'rish uchun o'yinni tanlang...",
             "Fazoviy ovoz (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "hy": (
         "Steam Auto-Profiler կառավարման կենտրոն", "Լեզու՝", "Պատրաստ է", "Բեռնվում են գրադարանը և տելեմետրիան...",
@@ -455,6 +541,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Համակարգի պրոֆիլ՝ {info}", "Bleeding-Edge Փորձարարական (Լռելյայն)", "Wayland + HDR", "Անվտանգ Anti-Cheat", "Պահպանողական",
         "Հավասարակշռված ժամանակակից", "Վերջնական միջավայր (ուղիղ dry-run, սկավառակում չի պահպանվում)", "Ընտրեք խաղը՝ գործարկման միջավայրը և ակտիվ պաշտպանությունները դիտելու համար...",
             "Տարածական ձայն (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "az": (
         "Steam Auto-Profiler İdarəetmə Mərkəzi", "Dil:", "Hazırdır", "Kitabxana və telemetriya yüklənir...",
@@ -494,6 +581,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Sistem profili: {info}", "Bleeding-Edge Eksperimental (Standart)", "Wayland + HDR", "Təhlükəsiz Anti-Cheat", "Konservativ",
         "Balanslı müasir", "Yekun mühit (canlı dry-run, diskə yazılmır)", "Başlatma mühitini və aktiv qorumaları görmək üçün oyun seçin...",
             "Fəza səsi (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "ky": (
         "Steam Auto-Profiler башкаруу борбору", "Тил:", "Даяр", "Китепкана жана телеметрия жүктөлүүдө...",
@@ -533,6 +621,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Тутум профили: {info}", "Bleeding-Edge Эксперименттик (Демейки)", "Wayland + HDR", "Коопсуз Anti-Cheat", "Консервативдик",
         "Тең салмактуу заманбап", "Жыйынтык чөйрө (жандуу dry-run, дискке сакталбайт)", "Иштетүү чөйрөсүн жана активдүү коргоолорду көрүү үчүн оюнду тандаңыз...",
             "Мейкиндик үнү (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "tg": (
         "Маркази идоракунии Steam Auto-Profiler", "Забон:", "Омода", "Китобхона ва телеметрия бор мешавад...",
@@ -572,6 +661,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Профили система: {info}", "Bleeding-Edge Таҷрибавӣ (Пешфарз)", "Wayland + HDR", "Anti-Cheat-и бехатар", "Консервативӣ",
         "Мувозини муосир", "Муҳити ниҳоӣ (dry-run-и зинда, ба диск сабт намешавад)", "Барои пешнамоиши муҳити оғоз ва муҳофизатҳои фаъол бозиро интихоб кунед...",
             "Садои фазоӣ (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "pl": (
         "Centrum sterowania Steam Auto-Profiler", "Język:", "Gotowe", "Wczytywanie biblioteki i telemetrii...",
@@ -611,6 +701,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profil systemu: {info}", "Bleeding-Edge Eksperymentalny (Domyślny)", "Wayland + HDR", "Bezpieczny Anti-Cheat", "Konserwatywny",
         "Zrównoważony nowoczesny", "Wynikowe środowisko (dry-run na żywo, bez zapisu na dysk)", "Wybierz grę, aby podejrzeć środowisko uruchomieniowe i aktywne zabezpieczenia...",
             "Dźwięk przestrzenny (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "cs": (
         "Ovládací centrum Steam Auto-Profiler", "Jazyk:", "Připraveno", "Načítání knihovny a telemetrie...",
@@ -650,6 +741,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profil systému: {info}", "Bleeding-Edge Experimentální (Výchozí)", "Wayland + HDR", "Bezpečný Anti-Cheat", "Konzervativní",
         "Vyvážený moderní", "Výsledné prostředí (živý dry-run, nic se neukládá)", "Vyberte hru pro náhled výsledného prostředí spuštění a aktivních ochran...",
             "Prostorový zvuk (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "sk": (
         "Ovládacie centrum Steam Auto-Profiler", "Jazyk:", "Pripravené", "Načítavam knižnicu a telemetriu...",
@@ -689,6 +781,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profil systému: {info}", "Bleeding-Edge Experimentálny (Predvolený)", "Wayland + HDR", "Bezpečný Anti-Cheat", "Konzervatívny",
         "Vyvážený moderný", "Výsledné prostredie (živý dry-run, nič sa neukladá)", "Vyberte hru na náhľad výsledného prostredia spustenia a aktívnych ochrán...",
             "Priestorový zvuk (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "bg": (
         "Контролен център на Steam Auto-Profiler", "Език:", "Готово", "Зареждане на библиотеката и телеметрията...",
@@ -728,6 +821,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Системен профил: {info}", "Bleeding-Edge Експериментален (По подразбиране)", "Wayland + HDR", "Сигурен Anti-Cheat", "Консервативен",
         "Балансиран модерен", "Резултатна среда (dry-run на живо, без запис на диска)", "Изберете игра за преглед на средата за стартиране и активните защити...",
             "Пространствен звук (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "sr": (
         "Контролни центар Steam Auto-Profiler", "Језик:", "Спремно", "Учитавање библиотеке и телеметрије...",
@@ -767,6 +861,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Профил система: {info}", "Bleeding-Edge Експериментални (Подразумевано)", "Wayland + HDR", "Безбедни Anti-Cheat", "Конзервативни",
         "Уравнотежени савремени", "Резултујуће окружење (уживо dry-run, ништа се не чува)", "Изаберите игру за преглед окружења покретања и активних заштита...",
             "Просторни звук (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "hr": (
         "Kontrolni centar Steam Auto-Profiler", "Jezik:", "Spremno", "Učitavanje biblioteke i telemetrije...",
@@ -806,6 +901,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profil sustava: {info}", "Bleeding-Edge Eksperimentalni (Zadano)", "Wayland + HDR", "Siguran Anti-Cheat", "Konzervativni",
         "Uravnoteženi moderni", "Rezultirajuće okruženje (uživo dry-run, ništa se ne sprema)", "Odaberite igru za pregled okruženja pokretanja i aktivnih zaštita...",
             "Prostorni zvuk (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "sl": (
         "Nadzorni center Steam Auto-Profiler", "Jezik:", "Pripravljeno", "Nalaganje knjižnice in telemetrije...",
@@ -845,6 +941,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profil sistema: {info}", "Bleeding-Edge Eksperimentalni (Privzeto)", "Wayland + HDR", "Varni Anti-Cheat", "Konservativni",
         "Uravnoteženi sodobni", "Končno okolje (dry-run v živo, nič se ne shrani)", "Izberite igro za predogled zagonskega okolja in aktivnih zaščit...",
             "Prostorski zvok (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "de": (
         "Steam Auto-Profiler Kontrollzentrum", "Sprache:", "Bereit", "Bibliothek und Telemetrie werden geladen...",
@@ -884,6 +981,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Systemprofil: {info}", "Bleeding-Edge Experimentell (Standard)", "Wayland + HDR", "Sicherer Anti-Cheat", "Konservativ",
         "Ausgewogen Modern", "Aufgelöste Umgebung (Live-Dry-Run, nichts wird gespeichert)", "Spiel auswählen, um die aufgelöste Startumgebung und aktive Schutzregeln anzuzeigen...",
             "Raumklang (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "fr": (
         "Centre de contrôle Steam Auto-Profiler", "Langue :", "Prêt", "Chargement de la bibliothèque et de la télémétrie...",
@@ -923,6 +1021,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profil système : {info}", "Bleeding-Edge Expérimental (Par défaut)", "Wayland + HDR", "Anti-triche sûr", "Conservateur",
         "Équilibré moderne", "Environnement résolu (dry-run en direct, rien n'est enregistré)", "Sélectionnez un jeu pour prévisualiser l'environnement de lancement et les protections actives...",
             "Son spatial (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "es": (
         "Centro de control de Steam Auto-Profiler", "Idioma:", "Listo", "Cargando biblioteca y telemetría...",
@@ -962,6 +1061,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Perfil del sistema: {info}", "Bleeding-Edge Experimental (Predeterminado)", "Wayland + HDR", "Anti-Cheat seguro", "Conservador",
         "Equilibrado moderno", "Entorno efectivo resuelto (dry-run en vivo, no se guarda nada)", "Selecciona un juego para previsualizar el entorno de lanzamiento y las protecciones activas...",
             "Sonido espacial (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "pt": (
         "Central de Controle Steam Auto-Profiler", "Idioma:", "Pronto", "Carregando biblioteca e telemetria...",
@@ -1001,6 +1101,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Perfil do sistema: {info}", "Bleeding-Edge Experimental (Padrão)", "Wayland + HDR", "Anti-Cheat seguro", "Conservador",
         "Equilibrado moderno", "Ambiente efetivo resolvido (dry-run ao vivo, nada é salvo)", "Selecione um jogo para visualizar o ambiente de execução e as proteções ativas...",
             "Som espacial (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "it": (
         "Centro di controllo Steam Auto-Profiler", "Lingua:", "Pronto", "Caricamento libreria e telemetria...",
@@ -1040,6 +1141,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Profilo di sistema: {info}", "Bleeding-Edge Sperimentale (Predefinito)", "Wayland + HDR", "Anti-Cheat sicuro", "Conservativo",
         "Bilanciato moderno", "Ambiente effettivo risolto (dry-run live, nulla viene salvato)", "Seleziona un gioco per visualizzare l'ambiente di avvio risolto e le protezioni attive...",
             "Audio spaziale (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "ja": (
         "Steam Auto-Profiler コントロールセンター", "言語:", "準備完了", "ライブラリとテレメトリを読み込み中...",
@@ -1079,6 +1181,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "システムプロファイル: {info}", "Bleeding-Edge 実験的 (デフォルト)", "Wayland + HDR", "安全アンチチート", "保守的",
         "バランス最新", "解決済み環境変数 (ライブ dry-run、ディスクには保存されません)", "ゲームを選択して、解決済み起動環境と有効なガードをプレビュー...",
             "空間オーディオ (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "ko": (
         "Steam Auto-Profiler 제어 센터", "언어:", "준비됨", "라이브러리 및 텔레메트리 불러오는 중...",
@@ -1118,6 +1221,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "시스템 프로필: {info}", "Bleeding-Edge 실험적 (기본값)", "Wayland + HDR", "안전 안티치트", "보수적",
         "균형 최신", "적용될 환경 변수 (실시간 dry-run, 저장되지 않음)", "게임을 선택하여 최종 실행 환경과 활성 가드를 미리 보세요...",
             "공간 음향 (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "zh-CN": (
         "Steam Auto-Profiler 控制中心", "语言：", "就绪", "正在加载游戏库与遥测数据...",
@@ -1157,6 +1261,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "系统配置档: {info}", "Bleeding-Edge 实验性 (默认)", "Wayland + HDR", "安全反作弊", "保守模式",
         "均衡现代", "解析后的有效环境 (实时 dry-run，不写入磁盘)", "选择游戏以预览解析后的启动环境和生效的保护规则...",
             "空间音频 (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
     "tr": (
         "Steam Auto-Profiler Kontrol Merkezi", "Dil:", "Hazır", "Kütüphane ve telemetri yükleniyor...",
@@ -1196,6 +1301,7 @@ _I18N_PACKS: dict[str, tuple[str, ...]] = {
         "Sistem Profili: {info}", "Bleeding-Edge Deneysel (Varsayılan)", "Wayland + HDR", "Güvenli Anti-Cheat", "Muhafazakar",
         "Dengeli Modern", "Çözümlenen Etkin Ortam (canlı dry-run, diske kaydedilmez)", "Çözümlenen başlatma ortamını ve etkin korumaları önizlemek için bir oyun seçin...",
             "Uzamsal Ses (PROTON_SPATIAL_SOUND)",
+            "OpenAL Soft HRTF (ALSOFT_CONF)",
     ),
 }
 
@@ -1479,12 +1585,30 @@ def validate_profile(
             else:
                 norm[key] = "auto"
             continue
+        if key == "USE_SPATIAL_SOUND":
+            raw_sp = str(norm.get(key, "auto")).strip().lower()
+            if raw_sp in ("1", "true", "yes", "on"):
+                norm[key] = "1"
+            elif raw_sp in ("0", "false", "no", "off"):
+                norm[key] = "0"
+            else:
+                norm[key] = "auto"
+            continue
+        if key == "USE_OPENAL_HRTF":
+            raw_oa = str(norm.get(key, "auto")).strip().lower()
+            if raw_oa in ("1", "true", "yes", "on"):
+                norm[key] = "1"
+            elif raw_oa in ("0", "false", "no", "off"):
+                norm[key] = "0"
+            else:
+                norm[key] = "auto"
+            continue
         default = "1" if key in ("USE_FSR4", "USE_GAME_PERFORMANCE") else "0"
         val = str(norm.get(key, default)).strip()
         norm[key] = "1" if val in ("1", "true", "TRUE", "yes") else "0"
 
     vrr_raw = str(norm.get("VRR_CAP", "")).strip()
-    if vrr_raw and not vrr_raw.isdigit():
+    if vrr_raw and not (vrr_raw.isascii() and vrr_raw.isdigit()):
         warnings.append(f"Invalid VRR_CAP '{vrr_raw}'; cleared to Auto.")
         vrr_raw = ""
     norm["VRR_CAP"] = vrr_raw
@@ -1508,6 +1632,10 @@ def validate_profile(
         if hunt_adjusted:
             warnings.append(
                 "Hunt: Showdown 1896 (AppID 594650) enforces XWayland, Safe DX12, Session Network QoS, and disables experimental RADV transfer_queue/video_decode for CryEngine/EAC stability."
+            )
+        if norm.get("USE_SPATIAL_SOUND") == "1":
+            warnings.append(
+                "Hunt: Showdown 1896 (AppID 594650) has built-in CrySpatial binaural audio; keep USE_SPATIAL_SOUND=0 (or disable in-game CrySpatial) to avoid double-HRTF stacking."
             )
 
     if str(appid).strip() == "2483190":
@@ -2032,9 +2160,9 @@ class ProfilerBackend:
                     found_amd = True
                     uevent = dev / "uevent"
                     utext = uevent.read_text(encoding="utf-8", errors="ignore") if uevent.is_file() else ""
-                    if re.search(r"PCI_ID=1002:(744C|745E|747E|7480|740F)", utext, re.I):
+                    if RDNA3_PCI_RE.search(utext):
                         is_rdna3 = True
-                    if re.search(r"PCI_ID=1002:(7550|7590)", utext, re.I):
+                    if RDNA4_PCI_RE.search(utext):
                         is_rdna4 = True
                 elif v == "0x10de":
                     found_nvidia = True
@@ -2127,7 +2255,7 @@ class ProfilerBackend:
                 continue
             try:
                 entries = list(root.iterdir())
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 continue
             for entry in entries:
                 if self._is_proton_cachyos_slr_dir(entry):
@@ -2199,7 +2327,7 @@ class ProfilerBackend:
         for key, _ in PROFILE_TOGGLES:
             if key in ("USE_FSR4", "USE_GAME_PERFORMANCE"):
                 profile[key] = "1"
-            elif key == "USE_STEAM_CONTROLLER":
+            elif key in ("USE_STEAM_CONTROLLER", "USE_SPATIAL_SOUND"):
                 profile[key] = "auto"
             else:
                 profile[key] = "0"
@@ -2255,11 +2383,7 @@ class ProfilerBackend:
                     except json.JSONDecodeError:
                         pass
 
-        known_anticheat = {
-            "594650", "730", "570", "252490", "304390", "393380", "553850",
-            "581320", "1085660", "1172470", "1172620", "1874880", "1938090",
-            "2051620", "2073850", "2100280", "2357570", "2479810", "2767030", "2887580",
-        }
+        known_anticheat = ANTICHEAT_APPIDS
         is_hunt = aid == "594650"
         is_fh6 = aid == "2483190"
         is_drg = aid == "548430"
@@ -2353,6 +2477,24 @@ class ProfilerBackend:
                     value = "off"
                 else:
                     value = "auto"
+            elif key in ("USE_SPATIAL_SOUND", "SPATIAL_SOUND"):
+                key = "USE_SPATIAL_SOUND"
+                low_sp = value.strip().lower()
+                if low_sp in ("1", "true", "yes", "on"):
+                    value = "1"
+                elif low_sp in ("0", "false", "no", "off"):
+                    value = "0"
+                else:
+                    value = "auto"
+            elif key in ("USE_OPENAL_HRTF", "OPENAL_HRTF"):
+                key = "USE_OPENAL_HRTF"
+                low_oa = value.strip().lower()
+                if low_oa in ("1", "true", "yes", "on"):
+                    value = "1"
+                elif low_oa in ("0", "false", "no", "off"):
+                    value = "0"
+                else:
+                    value = "auto"
             parsed[key] = value
             file_keys.add(key)
         return parsed, file_keys
@@ -2361,22 +2503,46 @@ class ProfilerBackend:
         parsed, _ = self._parse_env_file(self.global_config_path)
         return parsed
 
+    @contextlib.contextmanager
+    def _profiles_lock(self):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        lock_path = self.state_dir / "profiles.lock"
+        with lock_path.open("a+", encoding="utf-8") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    @staticmethod
+    def _sanitize_env_value(key: str, value: str) -> str:
+        clean = str(value).replace("\r", "").replace("\n", "").strip()
+        if "$(" in clean or "`" in clean:
+            return ""
+        if ";" in clean and key not in ("DXVK_CONFIG", "PROTON_OPTISCALER_CONFIG"):
+            clean = clean.replace(";", "")
+        return clean
+
     def save_global_config(self, profile: dict[str, str]) -> tuple[Path, list[str]]:
         norm, warnings = validate_profile(profile, "standard")
         self.config_dir.mkdir(parents=True, exist_ok=True)
-        lines = [f"{key}={norm[key]}" for key, _ in PROFILE_TOGGLES]
-        lines.append(f"VRR_CAP={norm.get('VRR_CAP', '')}")
+        lines = [f"{key}={self._sanitize_env_value(key, norm[key])}" for key, _ in PROFILE_TOGGLES]
+        lines.append(f"VRR_CAP={self._sanitize_env_value('VRR_CAP', norm.get('VRR_CAP', ''))}")
         managed = {key for key, _ in PROFILE_TOGGLES} | {"VRR_CAP", "PARTIAL_PROFILE"}
         for key, value in sorted(norm.items()):
-            if key not in managed and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-                lines.append(f"{key}={value}")
-        self._atomic_write_text(self.global_config_path, "\n".join(lines) + "\n", mode=0o644)
+            if key not in managed and key not in RETIRED_PROTON_VARS and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                sval = self._sanitize_env_value(key, value)
+                if sval != "" or value == "":
+                    lines.append(f"{key}={sval}")
+        with self._profiles_lock():
+            self._atomic_write_text(self.global_config_path, "\n".join(lines) + "\n", mode=0o644)
         return self.global_config_path, warnings
 
     def reset_global_config(self) -> str:
-        if self.global_config_path.exists():
-            self.global_config_path.unlink()
-            return f"Removed global config {self.global_config_path}"
+        with self._profiles_lock():
+            if self.global_config_path.exists():
+                self.global_config_path.unlink()
+                return f"Removed global config {self.global_config_path}"
         return "No saved global config"
 
     def load_profile(self, appid: str, game: dict[str, Any] | None = None) -> dict[str, str]:
@@ -2438,13 +2604,16 @@ class ProfilerBackend:
         norm, warnings = validate_profile(profile, game_class, appid=appid)
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         path = self.profile_dir / f"{appid}.env"
-        lines = [f"{key}={norm[key]}" for key, _ in PROFILE_TOGGLES]
-        lines.append(f"VRR_CAP={norm.get('VRR_CAP', '')}")
+        lines = [f"{key}={self._sanitize_env_value(key, norm[key])}" for key, _ in PROFILE_TOGGLES]
+        lines.append(f"VRR_CAP={self._sanitize_env_value('VRR_CAP', norm.get('VRR_CAP', ''))}")
         managed = {key for key, _ in PROFILE_TOGGLES} | {"VRR_CAP", "PARTIAL_PROFILE"}
         for key, value in sorted(norm.items()):
-            if key not in managed and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
-                lines.append(f"{key}={value}")
-        self._atomic_write_text(path, "\n".join(lines) + "\n", mode=0o644)
+            if key not in managed and key not in RETIRED_PROTON_VARS and re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+                sval = self._sanitize_env_value(key, value)
+                if sval != "" or value == "":
+                    lines.append(f"{key}={sval}")
+        with self._profiles_lock():
+            self._atomic_write_text(path, "\n".join(lines) + "\n", mode=0o644)
         return path, warnings
 
     def _read_compat_tool_mapping(self, config_vdf: Path | str | None = None) -> tuple[bool, dict[str, str]]:
@@ -2553,7 +2722,7 @@ class ProfilerBackend:
                 continue
             try:
                 entries = sorted(root.iterdir())
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 continue
             for entry in entries:
                 if not entry.is_dir():
@@ -2697,13 +2866,59 @@ class ProfilerBackend:
         _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env)
         return out
 
-    def preview_env(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> str:
+    @staticmethod
+    def _format_preview_json(data: dict[str, Any]) -> str:
+        guards = data.get("guards") or []
+        tokens = data.get("compat_tokens") or []
+        sa = data.get("spatial_audio") or {}
+        rec = data.get("recovery") or {}
+        lines = [
+            "Steam Auto-Profiler dry run",
+            f"AppID: {data.get('appid', 'unknown')}",
+            f"Runtime target: {data.get('runtime_target', 'proton')}",
+            f"Proton flavor: {data.get('proton_flavor', 'unknown')}",
+            f"Session: {data.get('session', 'wayland')}",
+            f"HDR: {data.get('hdr', 0)}",
+            f"NTSync: {data.get('ntsync', 0)}",
+            f"sched-ext: {data.get('sched_ext', 'inactive')}",
+            f"game-performance: {data.get('game_performance', 1)}",
+            f"Anti-cheat: {data.get('anticheat', 0)}",
+            f"Profile source: {data.get('profile_source', 'auto')}",
+            f"Launcher client: {data.get('launcher_client', 'steam')}",
+            f"Overlay mode: {data.get('overlay_mode', 'disabled')}",
+            f"Class: {data.get('class', 'standard')}",
+            f"GPU: {data.get('gpu', 'unknown')}",
+            f"VRR cap: {data.get('vrr_cap', 0)}",
+            f"Compat tokens: {','.join(tokens) if tokens else 'none'}",
+        ]
+        if data.get("cache_status"):
+            lines.append(f"Cache: {data['cache_status']}")
+        if rec.get("stage", 0):
+            lines.append(f"Recovery state: Stage {rec.get('stage')} ({rec.get('mode', 'none')}; crashes={rec.get('crashes', 0)})")
+        if rec.get("expired_archived"):
+            lines.append("Recovery notice: stale recovery state expired & archived")
+        for g in guards:
+            lines.append(f"Guard: {g}")
+        if sa:
+            lines.append(
+                f"Spatial audio: {sa.get('enabled', 0)} "
+                f"(reason={sa.get('reason', 'none')}, sink={sa.get('sink') or 'none'})"
+            )
+        lines.append("Exported launch variables:")
+        env_map = data.get("env") if isinstance(data.get("env"), dict) else {}
+        for k in sorted(env_map):
+            lines.append(f"{k}={env_map[k]}")
+        return "\n".join(lines) + "\n"
+
+    def preview_env_structured(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> dict[str, Any]:
         if is_vr:
-            return self.dry_run(appid, is_vr=True)
+            raw = self.dry_run(appid, is_vr=True)
+            return {"format": "text", "ok": True, "data": None, "stderr": "", "raw": raw}
         run_bin = self.find_tool("steam-auto-run")
         if not run_bin:
-            return "steam-auto-run not found."
+            return {"format": "text", "ok": False, "data": None, "stderr": "", "raw": "steam-auto-run not found."}
         env = os.environ.copy()
+        env["HOME"] = str(self.home)
         env["NO_GUI"] = "1"
         for key, value in profile.items():
             if not isinstance(key, str):
@@ -2711,10 +2926,28 @@ class ProfilerBackend:
             val = "" if value is None else str(value).strip()
             if not val:
                 continue
-            if re.fullmatch(r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|VRR_CAP|PROTON_[A-Z0-9_]+|FSR4_MODEL|SPATIAL_SOUND|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|MLFG_UPGRADE)", key):
+            if _PREVIEW_ENV_ALLOW_RE.fullmatch(key):
                 env[key] = val
-        _, out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
-        return out
+        rc, stdout, stderr, err = self._run_proc([run_bin, "--dry-run", "--json", appid], env=env, timeout=10)
+        if err is None and rc == 0 and stdout.strip():
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict) and isinstance(parsed.get("env"), dict) and "appid" in parsed:
+                    return {
+                        "format": "json",
+                        "ok": True,
+                        "data": parsed,
+                        "stderr": stderr.strip(),
+                        "raw": self._format_preview_json(parsed),
+                    }
+            except json.JSONDecodeError:
+                pass
+        # Safe fallback for older steam-auto-run or plain-text test mocks
+        fb_rc, fb_out = self._run_cmd([run_bin, "--dry-run", appid], env=env, timeout=10)
+        return {"format": "text", "ok": fb_rc == 0, "data": None, "stderr": "", "raw": fb_out}
+
+    def preview_env(self, appid: str, profile: dict[str, str], is_vr: bool = False) -> str:
+        return str(self.preview_env_structured(appid, profile, is_vr=is_vr).get("raw", ""))
 
     def list_benchmarks(self, appid: str | None = None) -> list[dict[str, Any]]:
         if not self.benchmark_dir.is_dir():
@@ -3026,7 +3259,14 @@ class ProfilerBackend:
     def list_logs(self) -> list[Path]:
         if not self.state_dir.is_dir():
             return []
-        return sorted(self.state_dir.glob("last-*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+        entries: list[tuple[float, Path]] = []
+        for p in self.state_dir.glob("last-*.log"):
+            try:
+                entries.append((p.stat().st_mtime, p))
+            except OSError:
+                continue
+        entries.sort(key=lambda item: item[0], reverse=True)
+        return [p for _, p in entries]
 
     def read_log(self, path: Path) -> dict[str, Any]:
         text = path.read_text(encoding="utf-8", errors="ignore") if path.is_file() else ""
@@ -3163,7 +3403,7 @@ def _notify_gui_launch_error(message: str) -> None:
             try:
                 subprocess.run([exe, *cmd[1:]], env=clean_env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
                 return
-            except OSError:
+            except (OSError, subprocess.TimeoutExpired):
                 continue
 
 
@@ -3235,8 +3475,8 @@ def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
     assert validate_profile({"USE_STEAM_CONTROLLER": "1"}, "standard")[0]["USE_STEAM_CONTROLLER"] == "wayland-hdr"
     assert validate_profile({"USE_STEAM_CONTROLLER": "0"}, "standard")[0]["USE_STEAM_CONTROLLER"] == "off"
 
-    hunt_norm, _ = validate_profile(
-        {"USE_XWAYLAND": "0", "USE_SAFEDX12": "0", "USE_BLEEDING_EDGE": "1", "USE_MLFG": "1"},
+    hunt_norm, hunt_warns = validate_profile(
+        {"USE_XWAYLAND": "0", "USE_SAFEDX12": "0", "USE_BLEEDING_EDGE": "1", "USE_MLFG": "1", "USE_SPATIAL_SOUND": "1"},
         "standard",
         appid="594650",
     )
@@ -3245,11 +3485,25 @@ def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
     assert hunt_norm["USE_BLEEDING_EDGE"] == "0"
     assert hunt_norm["USE_MLFG"] == "0"
     assert hunt_norm["USE_NET_OPT"] == "1"
+    assert any("CrySpatial" in w for w in hunt_warns)
+    assert validate_profile({"USE_SPATIAL_SOUND": "auto"}, "standard")[0]["USE_SPATIAL_SOUND"] == "auto"
+    assert validate_profile({"USE_SPATIAL_SOUND": "1"}, "standard")[0]["USE_SPATIAL_SOUND"] == "1"
+    assert validate_profile({"USE_SPATIAL_SOUND": "0"}, "standard")[0]["USE_SPATIAL_SOUND"] == "0"
+    assert validate_profile({"USE_OPENAL_HRTF": "auto"}, "standard")[0]["USE_OPENAL_HRTF"] == "auto"
+    assert validate_profile({"USE_OPENAL_HRTF": "1"}, "standard")[0]["USE_OPENAL_HRTF"] == "1"
+    assert validate_profile({"USE_OPENAL_HRTF": "0"}, "standard")[0]["USE_OPENAL_HRTF"] == "0"
+    assert validate_profile({}, "standard")[0]["USE_OPENAL_HRTF"] == "auto"
 
     active_lang = normalize_lang(lang)
+    en_pack = TRANSLATIONS["en"]
+    en_placeholders = {k: set(_FORMAT_PLACEHOLDER_RE.findall(v)) for k, v in en_pack.items()}
     for code, _ in SUPPORTED_LANGUAGES:
         assert code in TRANSLATIONS
         assert len(TRANSLATIONS[code]) == len(_I18N_KEYS)
+        for k, val in TRANSLATIONS[code].items():
+            assert set(_FORMAT_PLACEHOLDER_RE.findall(val)) == en_placeholders[k], (
+                f"i18n placeholder mismatch in {code}.{k}"
+            )
 
     qt_name, _ = detect_qt_binding()
     tools = {
@@ -3434,6 +3688,10 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     checkboxes: dict[str, Any] = {}
     sc_label: Any = None
     sc_combo: Any = None
+    sp_label: Any = None
+    sp_combo: Any = None
+    oa_label: Any = None
+    oa_combo: Any = None
     for key, _label in PROFILE_TOGGLES:
         if key == "USE_STEAM_CONTROLLER":
             sc_row = QtWidgets.QHBoxLayout()
@@ -3446,6 +3704,28 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             sc_row.addWidget(sc_label)
             sc_row.addWidget(sc_combo)
             editor_layout.addLayout(sc_row)
+            continue
+        if key == "USE_SPATIAL_SOUND":
+            sp_row = QtWidgets.QHBoxLayout()
+            sp_label = QtWidgets.QLabel(t("toggle_USE_SPATIAL_SOUND"))
+            sp_combo = QtWidgets.QComboBox()
+            sp_combo.addItem(t("sc_mode_auto"), "auto")
+            sp_combo.addItem(t("val_on"), "1")
+            sp_combo.addItem(t("val_off"), "0")
+            sp_row.addWidget(sp_label)
+            sp_row.addWidget(sp_combo)
+            editor_layout.addLayout(sp_row)
+            continue
+        if key == "USE_OPENAL_HRTF":
+            oa_row = QtWidgets.QHBoxLayout()
+            oa_label = QtWidgets.QLabel(t("toggle_USE_OPENAL_HRTF"))
+            oa_combo = QtWidgets.QComboBox()
+            oa_combo.addItem(t("sc_mode_auto"), "auto")
+            oa_combo.addItem(t("val_on"), "1")
+            oa_combo.addItem(t("val_off"), "0")
+            oa_row.addWidget(oa_label)
+            oa_row.addWidget(oa_combo)
+            editor_layout.addLayout(oa_row)
             continue
         cb = QtWidgets.QCheckBox(t(f"toggle_{key}"))
         checkboxes[key] = cb
@@ -3502,6 +3782,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     games_cache: list[dict[str, Any]] = []
     filtered_games: list[dict[str, Any]] = []
     current_game: dict[str, Any] = {}
+    loaded_profile_base: dict[str, str] = {}
     updating_ui = False
     library_worker: Any = None
     library_in_flight = False
@@ -3556,9 +3837,15 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
     preview_timer.timeout.connect(start_preview)
 
     def collect_editor_profile() -> dict[str, str]:
-        prof = {key: ("1" if cb.isChecked() else "0") for key, cb in checkboxes.items()}
+        prof = dict(loaded_profile_base)
+        for key, cb in checkboxes.items():
+            prof[key] = "1" if cb.isChecked() else "0"
         if sc_combo is not None:
             prof["USE_STEAM_CONTROLLER"] = str(sc_combo.currentData() or "auto")
+        if sp_combo is not None:
+            prof["USE_SPATIAL_SOUND"] = str(sp_combo.currentData() or "auto")
+        if oa_combo is not None:
+            prof["USE_OPENAL_HRTF"] = str(oa_combo.currentData() or "auto")
         prof["VRR_CAP"] = vrr_edit.text().strip()
         return prof
 
@@ -3566,7 +3853,8 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         if not game:
             return False
         g_cls = str(game.get("class", "standard"))
-        return g_cls in ("competitive-anticheat", "vr") or bool(game.get("is_vr")) or str(game.get("appid", "")) == "594650"
+        aid = str(game.get("appid", ""))
+        return g_cls in ("competitive-anticheat", "vr") or bool(game.get("is_vr")) or aid in LOCK_AFMF_APPIDS
 
     def update_afmf_lock_state() -> None:
         afmf_cb = checkboxes.get("USE_AFMF")
@@ -3590,6 +3878,14 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
                 sc_val = prof.get("USE_STEAM_CONTROLLER", "auto")
                 sc_idx = sc_combo.findData(sc_val)
                 sc_combo.setCurrentIndex(sc_idx if sc_idx >= 0 else 0)
+            if sp_combo is not None:
+                sp_val = prof.get("USE_SPATIAL_SOUND", "auto")
+                sp_idx = sp_combo.findData(sp_val)
+                sp_combo.setCurrentIndex(sp_idx if sp_idx >= 0 else 0)
+            if oa_combo is not None:
+                oa_val = prof.get("USE_OPENAL_HRTF", "auto")
+                oa_idx = oa_combo.findData(oa_val)
+                oa_combo.setCurrentIndex(oa_idx if oa_idx >= 0 else 0)
             vrr_edit.setText(prof.get("VRR_CAP", ""))
             warning_label.setText("\n".join(warns))
         finally:
@@ -3618,6 +3914,10 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         cb.stateChanged.connect(lambda _state, k=key: on_toggle_changed(k))
     if sc_combo is not None:
         sc_combo.currentIndexChanged.connect(lambda _idx: on_toggle_changed())
+    if sp_combo is not None:
+        sp_combo.currentIndexChanged.connect(lambda _idx: on_toggle_changed())
+    if oa_combo is not None:
+        oa_combo.currentIndexChanged.connect(lambda _idx: on_toggle_changed())
     vrr_edit.editingFinished.connect(on_toggle_changed)
 
     def populate_table() -> None:
@@ -3709,6 +4009,8 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         else:
             upscaler_badge.setStyleSheet("color: #64748b;")
         prof = backend.load_profile(current_game["appid"], game=current_game)
+        loaded_profile_base.clear()
+        loaded_profile_base.update(prof)
         norm, warns = validate_profile(
             prof,
             current_game.get("class", "standard"),
@@ -3752,6 +4054,8 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         current_game["has_profile"] = False
         populate_table()
         prof = backend.load_profile(current_game["appid"], game=current_game)
+        loaded_profile_base.clear()
+        loaded_profile_base.update(prof)
         norm, warns = validate_profile(
             prof,
             current_game.get("class", "standard"),
@@ -4120,6 +4424,16 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             sc_combo.setItemText(1, t("sc_mode_wayland_hdr"))
             sc_combo.setItemText(2, t("sc_mode_xwayland"))
             sc_combo.setItemText(3, t("sc_mode_off"))
+        if sp_label is not None and sp_combo is not None:
+            sp_label.setText(t("toggle_USE_SPATIAL_SOUND"))
+            sp_combo.setItemText(0, t("sc_mode_auto"))
+            sp_combo.setItemText(1, t("val_on"))
+            sp_combo.setItemText(2, t("val_off"))
+        if oa_label is not None and oa_combo is not None:
+            oa_label.setText(t("toggle_USE_OPENAL_HRTF"))
+            oa_combo.setItemText(0, t("sc_mode_auto"))
+            oa_combo.setItemText(1, t("val_on"))
+            oa_combo.setItemText(2, t("val_off"))
         vrr_label.setText(t("vrr_cap_label"))
         vrr_edit.setPlaceholderText(t("vrr_cap_placeholder"))
         save_btn.setText(t("btn_save_profile"))
@@ -4334,7 +4648,7 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         f"SDK: {cur.get('upscaler_info', 'None detected')}",
                         max_x - split_x - 1,
                     )
-                    hotkeys = ("x", "f", "m", "g", "b", "d", "n", "l", "o", "u", "h", "t", "a", "r", "V", "e", "c", "P", "S")
+                    hotkeys = ("x", "f", "m", "g", "b", "d", "n", "l", "o", "u", "h", "t", "a", "r", "V", "e", "c", "P", "S", "H")
                     for i, ((k, _label), hk) in enumerate(zip(PROFILE_TOGGLES, hotkeys)):
                         if 4 + i >= max_y - 2:
                             break
@@ -4348,6 +4662,12 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                                 val = t("sc_mode_off")
                             else:
                                 val = t("sc_mode_auto")
+                        elif k == "USE_SPATIAL_SOUND":
+                            raw_sp = profile_cache.get(k, "auto")
+                            val = t("val_on") if raw_sp == "1" else (t("val_off") if raw_sp == "0" else t("sc_mode_auto"))
+                        elif k == "USE_OPENAL_HRTF":
+                            raw_oa = profile_cache.get(k, "auto")
+                            val = t("val_on") if raw_oa == "1" else (t("val_off") if raw_oa == "0" else t("sc_mode_auto"))
                         else:
                             val = t("val_on") if profile_cache.get(k, "0") == "1" else t("val_off")
                         stdscr.addnstr(4 + i, split_x, f"[{hk}] {val:<4} {t(f'toggle_{k}')}", max_x - split_x - 1)
@@ -4468,6 +4788,7 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         ord("c"): "USE_STEAM_CONTROLLER",
                         ord("P"): "USE_GAME_PERFORMANCE",
                         ord("S"): "USE_SPATIAL_SOUND",
+                        ord("H"): "USE_OPENAL_HRTF",
                     }
                     if ch in hk_map:
                         k = hk_map[ch]
@@ -4482,6 +4803,12 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                                 "0": "auto",
                             }.get(cur_sc, "auto")
                             profile_cache[k] = next_sc
+                        elif k == "USE_SPATIAL_SOUND":
+                            cur_sp = profile_cache.get(k, "auto")
+                            profile_cache[k] = {"auto": "1", "1": "0", "0": "auto"}.get(cur_sp, "auto")
+                        elif k == "USE_OPENAL_HRTF":
+                            cur_oa = profile_cache.get(k, "auto")
+                            profile_cache[k] = {"auto": "1", "1": "0", "0": "auto"}.get(cur_oa, "auto")
                         else:
                             new_val = "0" if profile_cache.get(k, "0") == "1" else "1"
                             profile_cache[k] = new_val
@@ -4504,8 +4831,8 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                         cur["has_profile"] = True
                         status_msg = f"Saved {path}" + (f" ({warns[0]})" if warns else "")
                     elif ch == ord("p"):
-                        output_lines = backend.dry_run(cur["appid"], is_vr=cur["is_vr"]).splitlines()
-                        status_msg = f"Dry-run refreshed for {cur['appid']}"
+                        output_lines = backend.preview_env(cur["appid"], profile_cache, is_vr=cur["is_vr"]).splitlines()
+                        status_msg = f"Preview refreshed for {cur['appid']}"
                     elif ch == ord("R"):
                         status_msg = backend.reset_profile(cur["appid"])
                         cur["has_profile"] = False

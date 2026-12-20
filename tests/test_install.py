@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,6 +30,7 @@ class InstallTests(unittest.TestCase):
             "steam-auto-ui",
             "steam-auto-clean-shaders",
             "steam-auto-proton-update",
+            "steam-auto-bench",
         )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -41,6 +43,8 @@ class InstallTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(data_home),
                 "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(tmp_path / "sys-bin"),
+                "STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR": str(tmp_path / "sys-share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR": str(tmp_path / "usr-share"),
                 "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
                 "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
                 "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
@@ -63,6 +67,12 @@ class InstallTests(unittest.TestCase):
             self.assertTrue(desktop.is_file(), "Missing desktop entry")
             desktop_text = desktop.read_text(encoding="utf-8")
             self.assertIn("steam-auto-ui --gui", desktop_text)
+            self.assertIn("Categories=Game;\n", desktop_text)
+            dfv = shutil.which("desktop-file-validate")
+            if dfv:
+                res_dfv = subprocess.run([dfv, str(desktop)], text=True, capture_output=True, check=False)
+                self.assertEqual(res_dfv.returncode, 0, res_dfv.stdout + res_dfv.stderr)
+                self.assertEqual((res_dfv.stdout + res_dfv.stderr).strip(), "")
 
             res_uninstall = subprocess.run(
                 [str(ROOT / "install.sh"), "--uninstall"],
@@ -88,6 +98,8 @@ class InstallTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(tmp_path / "sys-bin"),
+                "STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR": str(tmp_path / "sys-share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR": str(tmp_path / "usr-share"),
                 "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
                 "STEAM_AUTO_PROFILER_UDEV_DIR": str(udev_dir),
                 "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
@@ -149,6 +161,8 @@ class InstallTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(sys_bin),
+                "STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR": str(tmp_path / "sys-share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR": str(tmp_path / "usr-share"),
                 "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
                 "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
                 "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(hooks_dir),
@@ -209,6 +223,8 @@ class InstallTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(sys_bin),
+                "STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR": str(tmp_path / "sys-share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR": str(tmp_path / "usr-share"),
                 "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
                 "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
                 "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
@@ -238,6 +254,8 @@ class InstallTests(unittest.TestCase):
                 "XDG_CONFIG_HOME": str(home / ".config"),
                 "XDG_DATA_HOME": str(home / ".local" / "share"),
                 "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(tmp_path / "sys-bin"),
+                "STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR": str(tmp_path / "sys-share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR": str(tmp_path / "usr-share"),
                 "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
                 "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
                 "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
@@ -256,6 +274,83 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(res_un.returncode, 0, res_un.stderr)
             self.assertFalse(svc.exists())
             self.assertFalse(tmr.exists())
+
+    def test_with_completions_and_man_user_and_system_modes(self):
+        cmds = (
+            "steam-auto-run",
+            "steam-auto-detect",
+            "steam-auto-sync",
+            "steam-auto-proton-update",
+            "steam-auto-ui",
+            "steam-auto-clean-shaders",
+            "steam-auto-bench",
+            "vr-run",
+            "steam-net-boost",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            home.mkdir()
+            config_home = home / ".config"
+            data_home = home / ".local" / "share"
+            usr_share = tmp_path / "usr-share"
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(config_home),
+                "XDG_DATA_HOME": str(data_home),
+                "SAP_SKIP_GUI_VENV": "1",
+                "STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR": str(tmp_path / "sys-bin"),
+                "STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR": str(tmp_path / "sys-share"),
+                "STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR": str(usr_share),
+                "STEAM_AUTO_PROFILER_SUDOERS_DIR": str(tmp_path / "sudoers.d"),
+                "STEAM_AUTO_PROFILER_UDEV_DIR": str(tmp_path / "udev.d"),
+                "STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR": str(tmp_path / "pacman-hooks"),
+            }
+
+            res_user = subprocess.run(
+                [str(ROOT / "install.sh"), "--with-completions", "--with-man"],
+                env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_user.returncode, 0, res_user.stderr)
+            user_files = [
+                p
+                for cmd in cmds
+                for p in (
+                    data_home / "bash-completion" / "completions" / cmd,
+                    data_home / "zsh" / "site-functions" / f"_{cmd}",
+                    config_home / "fish" / "completions" / f"{cmd}.fish",
+                    data_home / "man" / "man1" / f"{cmd}.1",
+                )
+            ]
+            for path in user_files:
+                self.assertTrue(path.is_file(), f"Missing user file: {path}")
+
+            res_sys = subprocess.run(
+                [str(ROOT / "install.sh"), "--with-completions", "--with-man", "--system"],
+                env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_sys.returncode, 0, res_sys.stderr)
+            sys_files = [
+                p
+                for cmd in cmds
+                for p in (
+                    usr_share / "bash-completion" / "completions" / cmd,
+                    usr_share / "zsh" / "site-functions" / f"_{cmd}",
+                    usr_share / "fish" / "vendor_completions.d" / f"{cmd}.fish",
+                    usr_share / "man" / "man1" / f"{cmd}.1",
+                )
+            ]
+            for path in sys_files:
+                self.assertTrue(path.is_file(), f"Missing system file: {path}")
+
+            res_un = subprocess.run(
+                [str(ROOT / "install.sh"), "--uninstall"],
+                env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(res_un.returncode, 0, res_un.stderr)
+            for path in user_files + sys_files:
+                self.assertFalse(path.exists(), f"Failed to uninstall: {path}")
 
 
 if __name__ == "__main__":

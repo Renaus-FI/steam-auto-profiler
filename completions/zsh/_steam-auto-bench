@@ -1,0 +1,15 @@
+#compdef steam-auto-bench
+
+_steam_auto_bench() {
+    _arguments -s \
+        '(-h --help)'{-h,--help}'[Show help message]' \
+        '(--markdown)--json[Output structured JSON]' \
+        '(--json)--markdown[Output a GFM Markdown table]' \
+        '--baseline-label[Display label for baseline run]:label:' \
+        '--candidate-label[Display label for candidate run]:label:' \
+        '--stutter-factor[Spike threshold multiple of median ms]:factor:' \
+        '1:baseline CSV:_files -g "*.csv"' \
+        '2:candidate CSV:_files -g "*.csv"'
+}
+
+_steam_auto_bench "$@"

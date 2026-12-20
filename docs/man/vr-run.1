@@ -1,0 +1,79 @@
+.TH VR\-RUN 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+vr-run \- isolated VR launch orchestrator for WiVRn, xrizer, and SteamVR
+.SH SYNOPSIS
+.B vr-run
+.I %command%
+.RI [ args... ]
+.br
+.B vr-run
+.RB [ \-\-dry\-run ]
+.RB [ \-\- ]
+.I command
+.RI [ args... ]
+.SH DESCRIPTION
+.B vr-run
+prepares an isolated Linux VR launch environment for OpenXR and OpenVR
+applications using WiVRn, xrizer, or SteamVR.
+It manages optional VR mode ref-counting, AMD GPU VR DPM power profiles
+via LACT or sysfs, VR server readiness checks, and clean RADV video flags.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.B \-\-dry\-run
+Resolve and print the VR launch environment without launching.
+.SH ENVIRONMENT
+.TP
+.BR VR_AUTO_MODE=0|1
+Automatically call
+.I "vr\-mode on/off"
+with session ref-counting when installed (default:
+.BR 1 ).
+.TP
+.BR VR_AMD_POWER_PROFILE=0|1
+Switch discrete AMD GPUs to the VR DPM power profile via LACT or
+writable sysfs on launch and restore on exit (default:
+.BR 1 ).
+.TP
+.BR VR_KEEP_RADV_VIDEO_FLAGS=0|1
+Keep inherited
+.I RADV_EXPERIMENTAL
+and
+.I RADV_PERFTEST
+video flags on AMD GPUs (default:
+.BR 0 ).
+.TP
+.BR VR_BACKEND=auto|wivrn|steamvr
+Force a specific VR backend (default:
+.BR auto ).
+.TP
+.BR VR_READY_TIMEOUT= \fIseconds\fR
+Seconds to wait for the VR server IPC socket to become ready
+(default:
+.BR 3 ).
+.TP
+.BR VR_FORCE_LAUNCH=0|1
+Continue launching even if the VR server is unreachable (default:
+.BR 0 ).
+.TP
+.BR VR_NO_DIALOG=0|1
+Disable kdialog/zenity warning dialogs (default:
+.BR 0 ).
+.SH FILES
+.TP
+.I $XDG_RUNTIME_DIR/
+Runtime socket directory checked for WiVRn and VR IPC readiness.
+.SH EXAMPLES
+.PP
+Inspect the resolved VR launch environment without starting a game:
+.PP
+.RS
+.nf
+vr\-run \-\-dry\-run true
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-detect (1)

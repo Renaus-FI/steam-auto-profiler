@@ -63,6 +63,12 @@ class NetBoostTests(unittest.TestCase):
         env["STEAM_NET_BOOST_STATE_DIR"] = str(state_dir)
         return env, state_dir, log_file
 
+    def test_help_flag_exits_zero(self):
+        for flag in ("-h", "--help"):
+            result = subprocess.run([str(NET), flag], text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Usage: steam-net-boost", result.stdout)
+
     def test_rejects_unknown_subcommand(self):
         result = subprocess.run([str(NET), "bogus"], text=True, capture_output=True)
         self.assertEqual(result.returncode, 2)

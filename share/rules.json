@@ -1,0 +1,262 @@
+{
+  "schema_version": 1,
+  "gpu_pci": {
+    "vendors": {
+      "0x1002": "amd",
+      "0x10de": "nvidia",
+      "0x8086": "intel"
+    },
+    "rdna3_ids": [
+      "744C",
+      "745E",
+      "747E",
+      "7480",
+      "740F"
+    ],
+    "rdna4_ids": [
+      "7550",
+      "7590"
+    ],
+    "steam_controller_2026": {
+      "vendor": "28de",
+      "pids": [
+        "1304",
+        "1302",
+        "1303",
+        "1305",
+        "1005",
+        "1007"
+      ]
+    }
+  },
+  "ignored_appids": [
+    "480",
+    "228980",
+    "250820",
+    "1070560",
+    "1161040",
+    "1391110",
+    "1493710",
+    "1628350",
+    "1826330",
+    "2180100",
+    "2805730",
+    "3086180",
+    "4183110",
+    "4628710",
+    "4690330"
+  ],
+  "tool_or_2d_extra_appids": [
+    "975370",
+    "858210",
+    "961940",
+    "1054830",
+    "1113280",
+    "1245040",
+    "1420170",
+    "1580130",
+    "1887720",
+    "2348590"
+  ],
+  "anticheat_appids": [
+    "594650",
+    "730",
+    "570",
+    "252490",
+    "304390",
+    "393380",
+    "553850",
+    "581320",
+    "1085660",
+    "1172470",
+    "1172620",
+    "1874880",
+    "1938090",
+    "2051620",
+    "2073850",
+    "2100280",
+    "2357570",
+    "2479810",
+    "2767030",
+    "2887580"
+  ],
+  "retired_proton_vars": [
+    "PROTON_ENABLE_HDR",
+    "PROTON_VKREFLEX",
+    "PROTON_MEDIA_USE_GST",
+    "PROTON_MEDIA_FORCE_GST",
+    "PROTON_ENABLE_MEDIACONV",
+    "PROTON_FSR3_UPGRADE",
+    "PROTON_VKD3D_HEAP",
+    "WINEPULSE_FAST_POLLING"
+  ],
+  "managed_proton_vars": [
+    "PROTON_ENABLE_WAYLAND",
+    "PROTON_USE_WAYLAND",
+    "PROTON_USE_PIPEWIRE",
+    "PROTON_USE_NTSYNC",
+    "PROTON_NO_NTSYNC",
+    "PROTON_SPATIAL_SOUND",
+    "PROTON_FSR4_UPGRADE",
+    "PROTON_FSR4_RDNA3_UPGRADE",
+    "PROTON_FSR4_INDICATOR",
+    "PROTON_FFX4_UPGRADE",
+    "PROTON_XESS_UPGRADE",
+    "PROTON_MLFG_UPGRADE",
+    "PROTON_USE_OPTISCALER",
+    "PROTON_NATIVE_AGS",
+    "PROTON_USE_WOW64",
+    "PROTON_LOCAL_SHADER_CACHE",
+    "PROTON_DXVK_LOWLATENCY",
+    "PROTON_VKD3D_LOWLATENCY",
+    "PROTON_DXVK_SAREK",
+    "PROTON_PREFER_SDL",
+    "PROTON_USE_SDL",
+    "PROTON_NO_STEAMINPUT",
+    "PROTON_NO_WM_DECORATION",
+    "PROTON_DISCORD_BRIDGE",
+    "PROTON_ADD_CONFIG"
+  ],
+  "vkbasalt_presets": [
+    "sharp-taa",
+    "competitive",
+    "standard",
+    "vivid",
+    "shooter",
+    "oled-clean"
+  ],
+  "per_appid_rules": {
+    "594650": {
+      "name": "Hunt: Showdown 1896",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "CrySpatial",
+      "spatial_audio_source": "https://store.steampowered.com/app/594650",
+      "no_bleeding_edge": true,
+      "force_xwayland": true,
+      "force_safedx12": true,
+      "lock_afmf": true,
+      "default_sharpen_preset": "sharp-taa"
+    },
+    "730": {
+      "name": "Counter-Strike 2",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Steam Audio",
+      "spatial_audio_source": "https://valvesoftware.github.io/steam-audio/"
+    },
+    "546560": {
+      "name": "Half-Life: Alyx",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Steam Audio",
+      "spatial_audio_source": "https://valvesoftware.github.io/steam-audio/"
+    },
+    "414340": {
+      "name": "Hellblade: Senua's Sacrifice",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Binaural mix (Ninja Theory)",
+      "spatial_audio_source": "https://store.steampowered.com/app/414340"
+    },
+    "2461850": {
+      "name": "Senua's Saga: Hellblade II",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Binaural mix (Ninja Theory)",
+      "spatial_audio_source": "https://store.steampowered.com/app/2461850"
+    },
+    "1091500": {
+      "name": "Cyberpunk 2077",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "https://support.cdprojektred.com/ (verified binary: SpatialAudioClient)"
+    },
+    "2073850": {
+      "name": "THE FINALS",
+      "issue": "CachyOS/proton-cachyos#369",
+      "proton_flavor_prefix": "proton-cachyos",
+      "affected_version_regex": "11\\.0-2026120[34]",
+      "default_xwayland_when_affected": true
+    },
+    "1172620": {
+      "name": "Sea of Thieves",
+      "issue": "vkd3d-proton#3501",
+      "doctor_min_build_date": 20261120,
+      "no_bleeding_edge": true,
+      "force_xwayland": true,
+      "force_safedx12": true,
+      "force_cef_fix": true
+    },
+    "2483190": {
+      "name": "Forza Horizon 6",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: ISpatialAudioClient / ActivateSpatialAudioStream",
+      "no_bleeding_edge": true,
+      "force_safedx12": true,
+      "lock_afmf": true
+    },
+    "1551360": {
+      "name": "Forza Horizon 5",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "https://store.steampowered.com/app/1551360"
+    },
+    "2357570": {
+      "name": "Overwatch 2",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "https://us.battle.net/support/"
+    },
+    "2054970": {
+      "name": "Dragon's Dogma 2",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: SpatialAudioClient"
+    },
+    "668580": {
+      "name": "Atomic Heart",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: SpatialAudioClient"
+    },
+    "581320": {
+      "name": "Insurgency: Sandstorm",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: SpatialAudioClient"
+    },
+    "548430": {
+      "name": "Deep Rock Galactic",
+      "not_vr": true,
+      "engine": "ue",
+      "no_bleeding_edge": true,
+      "lock_afmf": true
+    },
+    "2668510": {
+      "name": "Red Dead Redemption",
+      "rockstar": true,
+      "target_exe": "RDR.exe",
+      "vkd3d_config": "no_upload_hvv,dxr12",
+      "auto_optiscaler_rdna34": true,
+      "optiscaler_dll": "dbghelp.dll",
+      "no_bleeding_edge": true,
+      "force_xwayland": true,
+      "force_safedx12": true,
+      "force_cef_fix": true,
+      "lock_afmf": true
+    },
+    "1174180": {
+      "name": "Red Dead Redemption 2",
+      "rockstar": true,
+      "target_exe": "RDR2.exe",
+      "vkd3d_config": "dxr12",
+      "auto_optiscaler_rdna34": true,
+      "optiscaler_dll": "dbghelp.dll",
+      "no_bleeding_edge": true,
+      "force_xwayland": true,
+      "force_safedx12": true,
+      "force_cef_fix": true,
+      "lock_afmf": true
+    },
+    "5246700": {
+      "name": "Defilade",
+      "engine": "godot",
+      "godot_windows_guard": true
+    },
+    "5592220": {
+      "name": "Defilade Demo",
+      "engine": "godot",
+      "godot_windows_guard": true
+    }
+  }
+}

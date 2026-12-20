@@ -1,6 +1,6 @@
 # CIS / СНГ Documentation
 
-Practical, up-to-date Linux gaming guides for users across the CIS / СНГ region covering all Steam Auto-Profiler v2.0 features.
+Practical, up-to-date Linux gaming guides for users across the CIS / СНГ region covering all Steam Auto-Profiler v2.7.0 features (8 tools, `share/rules.json`, 3-layer cache, Low-Latency-First defaults, headphones-only 3D audio, RDNA 4 guards, and Proton `-llvm` toolchain support).
 
 - [Русский — Russian (`ru`)](USER_GUIDE.ru.md)
 - [Українська — Ukrainian (`uk`)](USER_GUIDE.uk.md)

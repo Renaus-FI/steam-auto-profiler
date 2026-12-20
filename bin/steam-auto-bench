@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""Pure stdlib A/B MangoHud CSV frame-time comparator for Steam Auto-Profiler."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import statistics
+import sys
+from pathlib import Path
+from typing import Any
+
+FRAMETIME_HEADERS = ("frametime", "frametime_ms", "frame_time", "ms")
+FPS_HEADERS = ("fps",)
+
+
+def _is_number(value: str) -> bool:
+    try:
+        num = float(value)
+    except ValueError:
+        return False
+    return math.isfinite(num)
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if not sorted_vals:
+        return 0.0
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    rank = (pct / 100.0) * (len(sorted_vals) - 1)
+    lo = int(math.floor(rank))
+    hi = min(lo + 1, len(sorted_vals) - 1)
+    frac = rank - lo
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
+
+
+def parse_frametimes_ms(csv_path: Path) -> tuple[list[float], dict[str, str]]:
+    """Parse frame times in ms from a MangoHud CSV log or plain frame-time CSV."""
+    metadata: dict[str, str] = {}
+    if not csv_path.is_file():
+        raise FileNotFoundError(f"CSV file not found: {csv_path}")
+
+    raw_lines = csv_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    data_rows: list[list[str]] = []
+    for line in raw_lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        parsed = next(csv.reader([line]), [])
+        if parsed:
+            data_rows.append([cell.strip() for cell in parsed])
+
+    if not data_rows:
+        raise ValueError(f"No data rows found in {csv_path}")
+
+    # Find the actual data header row, skipping MangoHud preamble metadata lines
+    # (e.g. "os,cpu,gpu,ram,kernel,driver,cpuscheduler" followed by its values row).
+    header_idx = -1
+    col_idx = -1
+    col_kind = ""
+    for idx, row in enumerate(data_rows):
+        lowered = [c.lower() for c in row]
+        if any(h in lowered for h in ("os", "cpu", "gpu", "kernel", "driver")) and not any(
+            h in lowered for h in FRAMETIME_HEADERS
+        ):
+            if idx + 1 < len(data_rows) and len(data_rows[idx + 1]) == len(row):
+                metadata = {k: v for k, v in zip(row, data_rows[idx + 1]) if k}
+            continue
+        for hdr in FRAMETIME_HEADERS:
+            if hdr in lowered:
+                header_idx = idx
+                col_idx = lowered.index(hdr)
+                col_kind = "ms"
+                break
+        if header_idx >= 0:
+            break
+        for hdr in FPS_HEADERS:
+            if hdr in lowered:
+                header_idx = idx
+                col_idx = lowered.index(hdr)
+                col_kind = "fps"
+                break
+        if header_idx >= 0:
+            break
+
+    frametimes_ms: list[float] = []
+    if header_idx >= 0:
+        for row in data_rows[header_idx + 1 :]:
+            if col_idx >= len(row):
+                continue
+            cell = row[col_idx]
+            if not _is_number(cell):
+                continue
+            val = float(cell)
+            if val <= 0.0:
+                continue
+            frametimes_ms.append(val if col_kind == "ms" else 1000.0 / val)
+    else:
+        # Fallback: headerless single-column numeric frame times in ms.
+        for row in data_rows:
+            if len(row) == 1 and _is_number(row[0]):
+                val = float(row[0])
+                if val > 0.0:
+                    frametimes_ms.append(val)
+
+    if not frametimes_ms:
+        raise ValueError(
+            f"No valid positive frame-time or FPS samples found in {csv_path}"
+        )
+    return frametimes_ms, metadata
+
+
+def compute_metrics(
+    frametimes_ms: list[float],
+    stutter_factor: float = 2.0,
+) -> dict[str, Any]:
+    """Compute FPS, percentile frame-time, and stutter metrics from ms samples."""
+    n = len(frametimes_ms)
+    sorted_ms = sorted(frametimes_ms)
+    mean_ms = sum(frametimes_ms) / n
+    median_ms = statistics.median(sorted_ms)
+    # Slowest frames are at the tail of sorted_ms (largest frame times).
+    count_1pct = max(1, int(math.floor(0.01 * n)))
+    count_0_1pct = max(1, int(math.floor(0.001 * n)))
+    mean_slow_1pct = sum(sorted_ms[-count_1pct:]) / count_1pct
+    mean_slow_0_1pct = sum(sorted_ms[-count_0_1pct:]) / count_0_1pct
+
+    stutter_threshold = stutter_factor * median_ms
+    stutter_spikes = sum(1 for ft in frametimes_ms if ft > stutter_threshold)
+
+    return {
+        "samples": n,
+        "avg_fps": round(1000.0 / mean_ms, 2),
+        "median_fps": round(1000.0 / median_ms, 2),
+        "low_1pct_fps": round(1000.0 / mean_slow_1pct, 2),
+        "low_0_1pct_fps": round(1000.0 / mean_slow_0_1pct, 2),
+        "median_ms": round(median_ms, 3),
+        "p95_ms": round(_percentile(sorted_ms, 95.0), 3),
+        "p99_ms": round(_percentile(sorted_ms, 99.0), 3),
+        "stutter_spikes": stutter_spikes,
+        "stutter_pct": round((stutter_spikes / n) * 100.0, 2),
+        "stutter_threshold_ms": round(stutter_threshold, 3),
+    }
+
+
+METRICS_SPEC: tuple[tuple[str, str, str, str], ...] = (
+    ("samples", "Samples", "int", "neutral"),
+    ("avg_fps", "Avg FPS", "fps", "higher"),
+    ("median_fps", "Median FPS", "fps", "higher"),
+    ("low_1pct_fps", "1% Low FPS", "fps", "higher"),
+    ("low_0_1pct_fps", "0.1% Low FPS", "fps", "higher"),
+    ("median_ms", "Median (ms)", "ms", "lower"),
+    ("p95_ms", "P95 (ms)", "ms", "lower"),
+    ("p99_ms", "P99 (ms)", "ms", "lower"),
+    ("stutter_spikes", "Stutter spikes", "int", "lower"),
+    ("stutter_pct", "Stutter (%)", "pct", "lower"),
+)
+
+
+def compute_deltas(base: dict[str, Any], cand: dict[str, Any]) -> dict[str, float | None]:
+    deltas: dict[str, float | None] = {}
+    for key, _, _, _ in METRICS_SPEC:
+        b = float(base[key])
+        c = float(cand[key])
+        if b == 0.0:
+            deltas[key] = None
+        else:
+            deltas[key] = round(((c - b) / b) * 100.0, 2)
+    return deltas
+
+
+def _fmt_val(val: Any, kind: str) -> str:
+    if kind == "int":
+        return f"{int(val)}"
+    if kind == "fps":
+        return f"{float(val):.2f}"
+    if kind == "ms":
+        return f"{float(val):.3f}"
+    if kind == "pct":
+        return f"{float(val):.2f}%"
+    return str(val)
+
+
+def _fmt_delta(delta: float | None) -> str:
+    if delta is None:
+        return "N/A"
+    return f"{delta:+.2f}%"
+
+
+def render_table(
+    base_label: str,
+    base: dict[str, Any],
+    cand_label: str | None = None,
+    cand: dict[str, Any] | None = None,
+    deltas: dict[str, float | None] | None = None,
+) -> str:
+    if cand is None or cand_label is None or deltas is None:
+        rows = [(label, _fmt_val(base[key], kind)) for key, label, kind, _ in METRICS_SPEC]
+        w0 = max(len("Metric"), max(len(r[0]) for r in rows))
+        w1 = max(len(base_label), max(len(r[1]) for r in rows))
+        lines = [
+            f"{'Metric':<{w0}}  {base_label:>{w1}}",
+            f"{'-' * w0}  {'-' * w1}",
+        ]
+        for r0, r1 in rows:
+            lines.append(f"{r0:<{w0}}  {r1:>{w1}}")
+        return "\n".join(lines)
+
+    rows3 = [
+        (
+            label,
+            _fmt_val(base[key], kind),
+            _fmt_val(cand[key], kind),
+            _fmt_delta(deltas[key]),
+        )
+        for key, label, kind, _ in METRICS_SPEC
+    ]
+    w0 = max(len("Metric"), max(len(r[0]) for r in rows3))
+    w1 = max(len(base_label), max(len(r[1]) for r in rows3))
+    w2 = max(len(cand_label), max(len(r[2]) for r in rows3))
+    w3 = max(len("Delta"), max(len(r[3]) for r in rows3))
+    lines = [
+        f"{'Metric':<{w0}}  {base_label:>{w1}}  {cand_label:>{w2}}  {'Delta':>{w3}}",
+        f"{'-' * w0}  {'-' * w1}  {'-' * w2}  {'-' * w3}",
+    ]
+    for r0, r1, r2, r3 in rows3:
+        lines.append(f"{r0:<{w0}}  {r1:>{w1}}  {r2:>{w2}}  {r3:>{w3}}")
+    return "\n".join(lines)
+
+
+def render_markdown(
+    base_label: str,
+    base: dict[str, Any],
+    cand_label: str | None = None,
+    cand: dict[str, Any] | None = None,
+    deltas: dict[str, float | None] | None = None,
+) -> str:
+    if cand is None or cand_label is None or deltas is None:
+        lines = [
+            f"| Metric | {base_label} |",
+            "| --- | ---: |",
+        ]
+        for key, label, kind, _ in METRICS_SPEC:
+            lines.append(f"| {label} | {_fmt_val(base[key], kind)} |")
+        return "\n".join(lines)
+
+    lines = [
+        f"| Metric | {base_label} | {cand_label} | Delta |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    for key, label, kind, _ in METRICS_SPEC:
+        lines.append(
+            f"| {label} | {_fmt_val(base[key], kind)} | "
+            f"{_fmt_val(cand[key], kind)} | {_fmt_delta(deltas[key])} |"
+        )
+    return "\n".join(lines)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="steam-auto-bench",
+        description="Compare MangoHud or frame-time CSV benchmark runs (A/B).",
+    )
+    fmt = parser.add_mutually_exclusive_group()
+    fmt.add_argument("--json", action="store_true", help="Output structured JSON")
+    fmt.add_argument("--markdown", action="store_true", help="Output a GFM Markdown table")
+    parser.add_argument(
+        "--baseline-label",
+        default=None,
+        help="Display label for the baseline run",
+    )
+    parser.add_argument(
+        "--candidate-label",
+        default=None,
+        help="Display label for the candidate run",
+    )
+    parser.add_argument(
+        "--stutter-factor",
+        type=float,
+        default=2.0,
+        help="Frame-time spike threshold as a multiple of median ms (default: 2.0)",
+    )
+    parser.add_argument("baseline_csv", type=Path, help="Baseline MangoHud/frame-time CSV")
+    parser.add_argument(
+        "candidate_csv",
+        type=Path,
+        nargs="?",
+        help="Optional candidate CSV for A/B comparison",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.stutter_factor <= 1.0 or not math.isfinite(args.stutter_factor):
+        print("Error: --stutter-factor must be a finite number > 1.0", file=sys.stderr)
+        return 2
+
+    try:
+        base_ft, base_meta = parse_frametimes_ms(args.baseline_csv)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    base_label = args.baseline_label or args.baseline_csv.stem
+    base_metrics = compute_metrics(base_ft, args.stutter_factor)
+
+    cand_label: str | None = None
+    cand_metrics: dict[str, Any] | None = None
+    cand_meta: dict[str, str] = {}
+    deltas: dict[str, float | None] | None = None
+    if args.candidate_csv is not None:
+        try:
+            cand_ft, cand_meta = parse_frametimes_ms(args.candidate_csv)
+        except (OSError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        cand_label = args.candidate_label or args.candidate_csv.stem
+        cand_metrics = compute_metrics(cand_ft, args.stutter_factor)
+        deltas = compute_deltas(base_metrics, cand_metrics)
+
+    if args.json:
+        doc: dict[str, Any] = {
+            "schema_version": 1,
+            "stutter_factor": args.stutter_factor,
+            "baseline": {
+                "label": base_label,
+                "path": str(args.baseline_csv),
+                "metadata": base_meta,
+                "metrics": base_metrics,
+            },
+        }
+        if cand_metrics is not None and cand_label is not None:
+            doc["candidate"] = {
+                "label": cand_label,
+                "path": str(args.candidate_csv),
+                "metadata": cand_meta,
+                "metrics": cand_metrics,
+            }
+            doc["delta_pct"] = deltas
+        print(json.dumps(doc, indent=2))
+    elif args.markdown:
+        print(render_markdown(base_label, base_metrics, cand_label, cand_metrics, deltas))
+    else:
+        print(render_table(base_label, base_metrics, cand_label, cand_metrics, deltas))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

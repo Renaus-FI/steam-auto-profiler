@@ -15,28 +15,26 @@ Thanks for helping improve Steam on Linux. Bug reports, per-game rules, anti-che
 
 | Path | Purpose |
 | --- | --- |
-| `bin/steam-auto-run` | Pre-launch orchestrator (`--doctor`, `--inspect`, `--dry-run`) |
-| `bin/steam-auto-detect` | Heuristic game, upscaler, and anti-cheat classifier |
-| `bin/steam-auto-sync` | Batch library scanner and launch-option sync (`localconfig.vdf`, `shortcuts.vdf`) |
+| `bin/steam-auto-run` | Pre-launch orchestrator (`--doctor [--clean-stale]`, `--inspect`, `--dry-run [--json]`, `--export-diag`) |
+| `bin/steam-auto-detect` | Heuristic game, upscaler, and anti-cheat classifier (with 3-layer cache) |
+| `bin/steam-auto-sync` | Batch library scanner and atomic launch-option sync (`localconfig.vdf`, `shortcuts.vdf`) |
+| `bin/steam-auto-proton-update` | User-space Proton-CachyOS SLR updater (`--toolchain gcc\|llvm`, `--audit-contract`) |
 | `bin/steam-auto-ui` | Qt6 GUI and curses TUI control center |
 | `bin/vr-run` | Isolated VR launcher (WiVRn, xrizer, OpenXR) |
 | `bin/steam-net-boost` | Scoped session network QoS helper |
-| `bin/steam-auto-clean-shaders` | Mesa/RADV/Steam shader cache cleaner |
+| `bin/steam-auto-clean-shaders` | Privilege-dropping Mesa/RADV/Steam shader cache cleaner |
+| `share/rules.json` | Declarative single-source-of-truth rules registry |
+| `scripts/check.sh` | Unified local and CI verification entrypoint |
 | `install.sh` | System and user installer |
 | `tests/` | `unittest` suite |
 | `docs/` | Architecture, user guide, and 27-language i18n guides |
 
 ## Local quality gates
 
-Run all of these from the repository root before opening a pull request. They mirror [`ci.yml`](.github/workflows/ci.yml):
+Run the unified verification entrypoint from the repository root before opening a pull request (mirrors [`ci.yml`](.github/workflows/ci.yml)):
 
 ```bash
-mapfile -t shell_scripts < <(grep -lE '^#!(/(usr/)?bin/(env[[:space:]]+)?(ba|da)?sh)\b' bin/* install.sh)
-shellcheck "${shell_scripts[@]}"
-python3 -m py_compile bin/steam-auto-sync bin/steam-auto-ui tests/*.py
-python3 -m unittest discover -s tests -v
-./bin/steam-auto-ui --check
-./bin/steam-auto-run --doctor
+./scripts/check.sh
 ```
 
 ## Testing notes

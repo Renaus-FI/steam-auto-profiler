@@ -18,7 +18,10 @@ else
 fi
 
 DRY_RUN=0
+REPORT_MODE=0
+JSON_MODE=0
 HOOK_MODE=0
+USER_ONLY_MODE=0
 TARGET_USER=""
 
 usage() {
@@ -28,7 +31,9 @@ Usage:
 
 Options:
   --dry-run, -n        Preview shader caches that would be removed without deleting
-  --user, -u <USER>    Clean shader caches for a specific Linux user
+  --report             Read-only shader cache size report sorted largest-first
+  --json               Output --report results as structured JSON
+  --user, -u <USER>    Clean or report shader caches for a specific Linux user
   --hook               Run in automated pacman post-transaction hook mode
   --help, -h           Show this help message
 
@@ -49,8 +54,20 @@ while (($#)); do
             DRY_RUN=1
             shift
             ;;
+        --report)
+            REPORT_MODE=1
+            shift
+            ;;
+        --json)
+            JSON_MODE=1
+            shift
+            ;;
         --hook)
             HOOK_MODE=1
+            shift
+            ;;
+        --user-only)
+            USER_ONLY_MODE=1
             shift
             ;;
         --user|-u)
@@ -101,8 +118,12 @@ clean_target() {
     if [[ "$DRY_RUN" -eq 1 ]]; then
         echo "[DRY-RUN] Would remove ($label): $target"
     else
-        rm -rf -- "$target"
-        echo "[CLEAN] Removed ($label): $target"
+        if rm -rf -- "$target" 2>/dev/null; then
+            echo "[CLEAN] Removed ($label): $target"
+        else
+            echo "[WARN] Failed to remove ($label): $target" >&2
+            return 0
+        fi
     fi
     CLEANED_COUNT=$((CLEANED_COUNT + 1))
 }
@@ -142,8 +163,13 @@ discover_steam_libraries() {
 }
 
 is_steam_running() {
+    local target_user="${1:-}"
     command -v pgrep >/dev/null 2>&1 || return 1
-    pgrep -x steam >/dev/null 2>&1
+    if [[ "$(id -u)" -eq 0 && -n "$target_user" ]]; then
+        pgrep -u "$target_user" -x steam >/dev/null 2>&1
+    else
+        pgrep -x steam >/dev/null 2>&1
+    fi
 }
 
 clean_user_shaders() {
@@ -195,7 +221,7 @@ clean_user_shaders() {
 
     # Phase 2: Steam shadercache/* and game DXVK/VKD3D/DirectX/Unreal caches
     local pending_flag="$user_state/pending-shader-cleanup"
-    if is_steam_running; then
+    if is_steam_running "$username"; then
         echo "[INFO] Steam is currently running; cleaned driver/Mesa caches only and deferred Steam shadercache cleanup."
         if [[ "$DRY_RUN" -eq 1 ]]; then
             echo "[DRY-RUN] Would write pending cleanup flag: $pending_flag"
@@ -229,24 +255,24 @@ clean_user_shaders() {
                 clean_target "$pfx_local/AMD/VkCache" "amd-vkcache"
                 clean_target "$pfx_local/NVIDIA/DXCache" "nvidia-dxcache"
                 clean_target "$pfx_local/NVIDIA/GLCache" "nvidia-glcache"
-                while IFS= read -r match; do
+                while IFS= read -r -d '' match; do
                     [[ -n "$match" ]] || continue
                     clean_target "$match" "prefix-shader-cache"
                 done < <(
                     find "$pfx_local" -maxdepth 5 \
                         -type d \( -iname '*prismlauncher*' -o -iname 'shaderpacks' \) -prune -o \
-                        -type f \( -iname '*.ushaderprecache' -o -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*PipelineCache*.upipelinecache' \) -print 2>/dev/null || true
+                        -type f \( -iname '*.ushaderprecache' -o -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*PipelineCache*.upipelinecache' \) -print0 2>/dev/null || true
                 )
             done
         fi
         if [[ -d "$lib/steamapps/common" ]]; then
-            while IFS= read -r match; do
+            while IFS= read -r -d '' match; do
                 [[ -n "$match" ]] || continue
                 clean_target "$match" "game-shader-cache"
             done < <(
                 find "$lib/steamapps/common" -maxdepth 4 \
                     -type d \( -iname '*prismlauncher*' -o -iname 'shaderpacks' \) -prune -o \
-                    -type f \( -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*.ushaderprecache' -o -iname '*PipelineCache*.upipelinecache' \) -print 2>/dev/null || true
+                    -type f \( -iname '*.dxvk-cache' -o -iname 'vkd3d-proton.cache*' -o -iname '*.ushaderprecache' -o -iname '*PipelineCache*.upipelinecache' \) -print0 2>/dev/null || true
             )
         fi
     done < <(discover_steam_libraries "$user_home")
@@ -263,6 +289,302 @@ clean_user_shaders() {
     (( prev_nullglob == 1 )) || shopt -u nullglob
 }
 
+report_user_shaders() {
+    local username="$1" user_home="$2"
+    local current_user
+    current_user="$(id -un)"
+    if [[ -z "$user_home" || ! -d "$user_home" ]]; then
+        echo "[WARN] Home directory not found for user ${username}: ${user_home:-<empty>}" >&2
+        return 0
+    fi
+    local user_cache
+    if [[ "$username" == "$current_user" && -n "${XDG_CACHE_HOME:-}" ]]; then
+        user_cache="$XDG_CACHE_HOME"
+    else
+        user_cache="$user_home/.cache"
+    fi
+    local steam_running=0
+    if is_steam_running "$username"; then
+        steam_running=1
+    fi
+    local -a libs=()
+    local lib
+    while IFS= read -r lib; do
+        [[ -n "$lib" ]] && libs+=("$lib")
+    done < <(discover_steam_libraries "$user_home")
+
+    python3 - "$user_cache" "$steam_running" "$JSON_MODE" "${libs[@]}" <<'PYREPORT'
+import fnmatch
+import json
+import os
+import sys
+
+user_cache = sys.argv[1]
+steam_running = sys.argv[2] == "1"
+json_mode = sys.argv[3] == "1"
+steam_libs = sys.argv[4:]
+
+def is_protected(path: str) -> bool:
+    low = path.lower()
+    return ("prismlauncher" in low) or low.endswith("/shaderpacks") or ("/shaderpacks/" in low)
+
+def human_size(num: int) -> str:
+    val = float(num)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if val < 1024.0 or unit == "TiB":
+            return f"{int(val)} B" if unit == "B" else f"{val:.2f} {unit}"
+        val /= 1024.0
+    return f"{val:.2f} TiB"
+
+def measure_path(path: str) -> tuple[int, int]:
+    """Measure regular files without following symlinks and deduplicate hardlinks."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0, 0
+    if os.path.islink(path) or is_protected(path):
+        return 0, 0
+    if os.path.isfile(path):
+        return st.st_size, 1
+    if not os.path.isdir(path):
+        return 0, 0
+
+    total = 0
+    files = 0
+    seen_inodes: set[tuple[int, int]] = set()
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    ep = entry.path
+                    if is_protected(ep):
+                        continue
+                    try:
+                        est = entry.stat(follow_symlinks=False)
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(ep)
+                        elif entry.is_file(follow_symlinks=False):
+                            key = (est.st_dev, est.st_ino)
+                            if key not in seen_inodes:
+                                seen_inodes.add(key)
+                                total += est.st_size
+                                files += 1
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total, files
+
+items: list[dict[str, object]] = []
+seen_paths: set[str] = set()
+
+def add_item(path: str, category: str) -> None:
+    norm = os.path.normpath(path)
+    if norm in seen_paths or is_protected(norm):
+        return
+    try:
+        if os.path.islink(norm):
+            return
+        os.lstat(norm)
+    except OSError:
+        return
+    seen_paths.add(norm)
+    size_b, count_f = measure_path(norm)
+    if count_f == 0 and size_b == 0:
+        return
+    items.append({
+        "category": category,
+        "path": norm,
+        "bytes": size_b,
+        "human": human_size(size_b),
+        "files": count_f,
+    })
+
+def classify_driver(name: str) -> str:
+    low = name.lower()
+    if low.startswith("vkd3d"):
+        return "vkd3d"
+    if low.startswith("dxvk"):
+        return "dxvk"
+    return "driver-cache"
+
+driver_patterns = (
+    "mesa_shader_cache*",
+    "radv*",
+    "vulkan*",
+    "AMD",
+    "qtshadercache*",
+    "dxvk*",
+    "vkd3d*",
+)
+if os.path.isdir(user_cache):
+    try:
+        with os.scandir(user_cache) as it:
+            for entry in it:
+                if entry.is_symlink():
+                    continue
+                if any(fnmatch.fnmatch(entry.name, pat) for pat in driver_patterns):
+                    add_item(entry.path, classify_driver(entry.name))
+    except OSError:
+        pass
+
+def scan_files(root: str, max_depth: int, category_fn) -> None:
+    if not os.path.isdir(root) or os.path.islink(root):
+        return
+    stack = [(root, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth or is_protected(cur):
+            continue
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    ep = entry.path
+                    low_name = entry.name.lower()
+                    if entry.is_dir(follow_symlinks=False):
+                        if "prismlauncher" in low_name or low_name == "shaderpacks":
+                            continue
+                        if depth < max_depth:
+                            stack.append((ep, depth + 1))
+                    elif entry.is_file(follow_symlinks=False):
+                        cat = category_fn(low_name)
+                        if cat:
+                            add_item(ep, cat)
+        except OSError:
+            continue
+
+def match_cache_file(low_name: str) -> str | None:
+    if low_name.startswith("vkd3d-proton.cache"):
+        return "vkd3d"
+    if low_name.endswith(".dxvk-cache"):
+        return "dxvk"
+    if low_name.endswith(".ushaderprecache") or ("pipelinecache" in low_name and low_name.endswith(".upipelinecache")):
+        return "unreal-cache"
+    return None
+
+for lib in steam_libs:
+    sc_root = os.path.join(lib, "steamapps", "shadercache")
+    if os.path.isdir(sc_root) and not os.path.islink(sc_root):
+        try:
+            with os.scandir(sc_root) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    add_item(entry.path, "steam-shadercache")
+        except OSError:
+            pass
+
+    cd_root = os.path.join(lib, "steamapps", "compatdata")
+    if os.path.isdir(cd_root) and not os.path.islink(cd_root):
+        try:
+            with os.scandir(cd_root) as apps:
+                for app_entry in apps:
+                    if app_entry.is_symlink() or not app_entry.is_dir(follow_symlinks=False):
+                        continue
+                    users_dir = os.path.join(app_entry.path, "pfx", "drive_c", "users")
+                    if not os.path.isdir(users_dir) or os.path.islink(users_dir):
+                        continue
+                    with os.scandir(users_dir) as u_it:
+                        for u_entry in u_it:
+                            if u_entry.is_symlink() or not u_entry.is_dir(follow_symlinks=False):
+                                continue
+                            local_dir = os.path.join(u_entry.path, "AppData", "Local")
+                            if not os.path.isdir(local_dir) or os.path.islink(local_dir):
+                                continue
+                            for rel, cat in (
+                                ("D3DSCache", "directx-cache"),
+                                ("AMD/DxCache", "amd-dxcache"),
+                                ("AMD/DxcCache", "amd-dxccache"),
+                                ("AMD/GLCache", "amd-glcache"),
+                                ("AMD/VkCache", "amd-vkcache"),
+                                ("NVIDIA/DXCache", "nvidia-dxcache"),
+                                ("NVIDIA/GLCache", "nvidia-glcache"),
+                            ):
+                                add_item(os.path.join(local_dir, rel), cat)
+                            scan_files(local_dir, 4, match_cache_file)
+        except OSError:
+            pass
+
+    common_root = os.path.join(lib, "steamapps", "common")
+    scan_files(common_root, 3, match_cache_file)
+
+items.sort(key=lambda x: (-int(x["bytes"]), str(x["path"])))
+total_bytes = sum(int(x["bytes"]) for x in items)
+total_files = sum(int(x["files"]) for x in items)
+
+if json_mode:
+    print(json.dumps({
+        "schema_version": 1,
+        "steam_running": steam_running,
+        "total_bytes": total_bytes,
+        "total_human": human_size(total_bytes),
+        "total_files": total_files,
+        "items": items,
+    }, indent=2))
+else:
+    print("=== Shader Cache Report (read-only, largest-first) ===")
+    if steam_running:
+        print("Note: Steam is currently running (report is read-only; no files modified).")
+    if not items:
+        print("No shader cache entries found.")
+    else:
+        print(f"{'SIZE':>10}  {'CATEGORY':<18}  {'FILES':>7}  PATH")
+        print(f"{'-' * 10}  {'-' * 18}  {'-' * 7}  {'-' * 4}")
+        for it in items:
+            print(f"{it['human']:>10}  {it['category']:<18}  {it['files']:>7}  {it['path']}")
+    print(f"Total: {human_size(total_bytes)} ({total_files} file(s) across {len(items)} location(s))")
+PYREPORT
+}
+
+DELEGATED_CLEANUP=0
+run_as_target_user() {
+    local target_user="$1" target_home="$2"
+    local -a extra_args=(--user-only)
+    [[ "$DRY_RUN" -eq 1 ]] && extra_args+=(--dry-run)
+    [[ "$REPORT_MODE" -eq 1 ]] && extra_args+=(--report)
+    [[ "$JSON_MODE" -eq 1 ]] && extra_args+=(--json)
+    [[ "$HOOK_MODE" -eq 1 ]] && extra_args+=(--hook)
+    if [[ "$(id -u)" -eq 0 && "$target_user" != "root" && "$USER_ONLY_MODE" -eq 0 ]]; then
+        local self_path
+        self_path="$(realpath "$0" 2>/dev/null || printf '%s' "$0")"
+        if command -v runuser >/dev/null 2>&1; then
+            DELEGATED_CLEANUP=1
+            HOME="$target_home" runuser -u "$target_user" -- env HOME="$target_home" "$self_path" "${extra_args[@]}"
+            return $?
+        elif command -v su >/dev/null 2>&1; then
+            DELEGATED_CLEANUP=1
+            # shellcheck disable=SC2016
+            su -s /bin/bash "$target_user" -c 'HOME="$1" exec "$2" "${@:3}"' -- _ "$target_home" "$self_path" "${extra_args[@]}"
+            return $?
+        fi
+        echo "[WARN] Neither runuser nor su available; skipping root-privileged cleanup for user '${target_user}' to prevent symlink traversal." >&2
+        return 0
+    fi
+    if [[ "$REPORT_MODE" -eq 1 ]]; then
+        report_user_shaders "$target_user" "$target_home"
+    else
+        clean_user_shaders "$target_user" "$target_home"
+    fi
+}
+
+if [[ "$REPORT_MODE" -eq 0 && "$DRY_RUN" -eq 0 && "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+    _sap_clean_lock_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/steam-auto-profiler"
+    mkdir -p "$_sap_clean_lock_dir" 2>/dev/null || true
+    if [[ -d "$_sap_clean_lock_dir" && -w "$_sap_clean_lock_dir" ]]; then
+        exec 8>"$_sap_clean_lock_dir/clean-shaders.lock"
+        if ! flock -n 8; then
+            echo "[INFO] Another steam-auto-clean-shaders instance is already running; skipping." >&2
+            exit 0
+        fi
+    fi
+fi
+
 CURRENT_USER="$(id -un)"
 if [[ -n "$TARGET_USER" ]]; then
     if [[ "$TARGET_USER" == "$CURRENT_USER" && -n "${HOME:-}" && -d "$HOME" ]]; then
@@ -274,26 +596,32 @@ if [[ -n "$TARGET_USER" ]]; then
         echo "Error: could not resolve home directory for user '$TARGET_USER'." >&2
         exit 1
     fi
-    clean_user_shaders "$TARGET_USER" "$TARGET_HOME"
+    run_as_target_user "$TARGET_USER" "$TARGET_HOME"
 elif [[ "$(id -u)" -eq 0 ]]; then
     if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         SUDO_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
-        [[ -n "$SUDO_HOME" ]] && clean_user_shaders "$SUDO_USER" "$SUDO_HOME"
+        [[ -n "$SUDO_HOME" ]] && run_as_target_user "$SUDO_USER" "$SUDO_HOME"
     else
         while IFS=: read -r pw_user _ pw_uid _ _ pw_home _; do
             [[ "$pw_uid" =~ ^[0-9]+$ ]] || continue
             (( pw_uid >= 1000 && pw_uid < 65534 )) || continue
             [[ -d "$pw_home" ]] || continue
             if [[ "$pw_home" == /home/* || -d "$pw_home/.cache" || -d "$pw_home/.local/share/Steam" ]]; then
-                clean_user_shaders "$pw_user" "$pw_home"
+                run_as_target_user "$pw_user" "$pw_home"
             fi
         done < <(getent passwd 2>/dev/null || cat /etc/passwd)
     fi
 else
-    clean_user_shaders "$CURRENT_USER" "$HOME"
+    if [[ "$REPORT_MODE" -eq 1 ]]; then
+        report_user_shaders "$CURRENT_USER" "${HOME:-}"
+    else
+        clean_user_shaders "$CURRENT_USER" "${HOME:-}"
+    fi
 fi
 
-if [[ "$DRY_RUN" -eq 1 ]]; then
+if [[ "$REPORT_MODE" -eq 1 || "$DELEGATED_CLEANUP" -eq 1 ]]; then
+    exit 0
+elif [[ "$DRY_RUN" -eq 1 ]]; then
     echo "Dry-run complete (${CLEANED_COUNT} item(s) matched)."
 else
     echo "Shader cache cleanup complete (${CLEANED_COUNT} item(s) removed)."

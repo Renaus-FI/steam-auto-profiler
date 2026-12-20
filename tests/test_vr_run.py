@@ -223,7 +223,7 @@ class VrRunTests(unittest.TestCase):
             self.assertIn("GPU: amd", res_amd.stdout)
             self.assertIn("MESA_VK_DEVICE_SELECT=1002:7550!", res_amd.stdout)
             self.assertIn("AMD_VULKAN_ICD=RADV", res_amd.stdout)
-            self.assertIn("RADV_PERFTEST=sam", res_amd.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_amd.stdout)
 
             # Switch dGPU to NVIDIA -> picks NVIDIA dGPU without AMD_VULKAN_ICD
             (dgpu / "vendor").write_text("0x10de\n", encoding="utf-8")
@@ -619,10 +619,10 @@ if len(sys.argv) > 1 and sys.argv[1] == "on":
             (dgpu / "mem_info_vram_total").write_text("17179869184\n", encoding="utf-8")
             (dgpu / "boot_vga").write_text("0\n", encoding="utf-8")
 
-            # Global lowlatencydec,lowlatencyenc + RADV_EXPERIMENTAL must be scrubbed to sam
+            # Global lowlatencydec,lowlatencyenc + RADV_EXPERIMENTAL must be scrubbed cleanly (dead sam is not injected)
             env_ll = {
                 **env,
-                "RADV_PERFTEST": "lowlatencydec,lowlatencyenc",
+                "RADV_PERFTEST": "lowlatencydec,lowlatencyenc,sam",
                 "RADV_EXPERIMENTAL": "video_decode,video_encode",
             }
             res_ll = subprocess.run(
@@ -633,14 +633,14 @@ if len(sys.argv) > 1 and sys.argv[1] == "on":
                 check=False,
             )
             self.assertEqual(res_ll.returncode, 0, res_ll.stderr)
-            self.assertIn("RADV_PERFTEST=sam", res_ll.stdout)
+            self.assertNotIn("RADV_PERFTEST=", res_ll.stdout)
             self.assertNotIn("lowlatency", res_ll.stdout)
             self.assertNotIn("RADV_EXPERIMENTAL=", res_ll.stdout)
 
-            # Non-video custom tokens are preserved alongside sam
+            # Non-video custom tokens are preserved while lowlatencyenc and dead sam are stripped
             env_custom = {
                 **env,
-                "RADV_PERFTEST": "gpl,lowlatencyenc,nggc",
+                "RADV_PERFTEST": "gpl,lowlatencyenc,sam,nggc",
             }
             res_custom = subprocess.run(
                 [str(VR_RUN), "--dry-run"],
@@ -650,7 +650,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "on":
                 check=False,
             )
             self.assertEqual(res_custom.returncode, 0, res_custom.stderr)
-            self.assertIn("RADV_PERFTEST=gpl,nggc,sam", res_custom.stdout)
+            self.assertIn("RADV_PERFTEST=gpl,nggc\n", res_custom.stdout)
 
             # Opt-out escape hatch preserves inherited video flags verbatim
             env_keep = {**env_ll, "VR_KEEP_RADV_VIDEO_FLAGS": "1"}
@@ -662,7 +662,7 @@ if len(sys.argv) > 1 and sys.argv[1] == "on":
                 check=False,
             )
             self.assertEqual(res_keep.returncode, 0, res_keep.stderr)
-            self.assertIn("RADV_PERFTEST=lowlatencydec,lowlatencyenc", res_keep.stdout)
+            self.assertIn("RADV_PERFTEST=lowlatencydec,lowlatencyenc,sam", res_keep.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode,video_encode", res_keep.stdout)
 
     def test_amd_vr_power_profile_lifecycle_via_lact_and_sysfs(self):

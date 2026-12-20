@@ -33,6 +33,7 @@ RETIRED_FLAGS = (
 
 OBSOLETE_MARKERS = (
     "RADV_PERFTEST=sam,transfer_queue",
+    "RADV_PERFTEST=sam",
     "Steam Auto-Profiler v2.1",
     "Steam Auto-Profiler v2.0",
     "AUTO_AFMF=1",

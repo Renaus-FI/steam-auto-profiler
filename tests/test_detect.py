@@ -1331,6 +1331,70 @@ class DetectTests(unittest.TestCase):
         self.assertFalse(rep_opt2["xwayland"])
         self.assertIn("wayland", rep_opt2["proton_add_config"].split(","))
 
+    def test_v271_bare_pak_fsr4_parity_and_vulkan_api_minor(self):
+        drm = self.home / "drm-rdna4-v271"
+        dev = drm / "card0" / "device"
+        dev.mkdir(parents=True, exist_ok=True)
+        (dev / "vendor").write_text("0x1002\n", encoding="utf-8")
+        (dev / "device").write_text("0x7550\n", encoding="utf-8")
+        (dev / "uevent").write_text("PCI_ID=1002:7550\n", encoding="utf-8")
+        mock_bin = self.home / "mock-vk-14"
+        mock_bin.mkdir(parents=True, exist_ok=True)
+        vk_info = mock_bin / "vulkaninfo"
+        vk_info.write_text(
+            "#!/bin/sh\n"
+            "echo 'Vulkan Instance Version: 1.4.370'\n"
+            "echo 'GPU0:'\n"
+            "echo '\tapiVersion         = 1.4.370'\n",
+            encoding="utf-8",
+        )
+        vk_info.chmod(0o755)
+        env = os.environ.copy()
+        for k in ("SAP_VULKAN_API_VERSION", "CONSERVATIVE", "USE_CONSERVATIVE", "FSR4", "USE_FSR4", "PROTON_FSR4_UPGRADE"):
+            env.pop(k, None)
+        env["HOME"] = str(self.home)
+        env["SAP_DRM_DIR"] = str(drm)
+        env["SAP_IGNORE_REAL_ENVD"] = "1"
+        env["PATH"] = f"{mock_bin}:{env.get('PATH', '/usr/bin:/bin')}"
+
+        # 1) Non-UE bare *.pak files must NOT trigger AUTO_ENGINE_UE=1
+        self.create_game("8401", "RE Engine Bare Pak", files=("Game.exe", "re_chunk_000.pak", "data.pak", "resources.pak"))
+        rep_bare = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8401"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertFalse(rep_bare["engine_ue"])
+        self.assertEqual(rep_bare["AUTO_ENGINE_UE"], 0)
+        # 3) RDNA 4 vulkaninfo apiVersion 1.4.370 is reported accurately instead of hardcoded 3
+        self.assertEqual(rep_bare["vulkan_api_minor"], 4)
+
+        # Real *-WindowsClient.pak still triggers AUTO_ENGINE_UE=1
+        self.create_game("8402", "UE Client Pak", files=("Game.exe", "Content/Paks/Base-WindowsClient.pak"))
+        rep_ue = json.loads(subprocess.run(
+            [str(DETECT), "--json", "8402"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertTrue(rep_ue["engine_ue"])
+        self.assertEqual(rep_ue["AUTO_ENGINE_UE"], 1)
+
+        # 2) competitive-anticheat title with FSR DLL includes fsr4 token (CONSERVATIVE=1 / FSR4=0 exclude it)
+        self.create_game(
+            "553850",
+            "HD2 Test",
+            files=("bin/helldivers2.exe", "bin/amd_fidelityfx_upscaler_dx12.dll", "EasyAntiCheat/Settings.json"),
+        )
+        rep_fsr = json.loads(subprocess.run(
+            [str(DETECT), "--json", "553850"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertEqual(rep_fsr["class"], "competitive-anticheat")
+        self.assertIn("fsr4", rep_fsr["proton_add_config"].split(","))
+        rep_cons = json.loads(subprocess.run(
+            [str(DETECT), "--json", "553850"], env={**env, "CONSERVATIVE": "1"}, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertNotIn("fsr4", rep_cons["proton_add_config"].split(","))
+        rep_no_fsr = json.loads(subprocess.run(
+            [str(DETECT), "--json", "553850"], env={**env, "FSR4": "0"}, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertNotIn("fsr4", rep_no_fsr["proton_add_config"].split(","))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,7 @@ Steam caches `localconfig.vdf` in memory and overwrites edits on exit. To preven
 
 When `steam-auto-run` detects a fast crash (`< 60s` non-zero exit), an `amdgpu` GPU-hang/ring timeout (`journalctl`), a Wine/Proton coredump (`coredumpctl`), or crash log signatures (`CrashReportClient`, `VkResult`, `EXCEPTION_ACCESS_VIOLATION`), it escalates deterministically per AppID:
 1. **Stage 1 (`SAFE_LAYERS`):** Disables active experimental layers (`AFMF`, `OptiScaler`, `BLEEDING_EDGE`, `TRANSFER_QUEUE`, `VK_VIDEO_DECODE`, `REFLEX_LAYER`) and purges per-game shader caches. (Skipped if all six were already `0`.)
-2. **Stage 2 (`CONSERVATIVE_XWAYLAND`):** Persists `CONSERVATIVE=1`, `USE_SAFEDX12=1`, `USE_XWAYLAND=1`, `PROTON_ENABLE_WAYLAND=0`, `PROTON_USE_WOW64=0`, `PROTON_FSR4_UPGRADE=0`, and `RADV_PERFTEST=sam`.
+2. **Stage 2 (`CONSERVATIVE_XWAYLAND`):** Persists `CONSERVATIVE=1`, `USE_SAFEDX12=1` (`VKD3D_CONFIG=no_descriptor_heap,dxr12`), `USE_XWAYLAND=1`, `PROTON_ENABLE_WAYLAND=0`, `PROTON_USE_WOW64=0`, and `PROTON_FSR4_UPGRADE=0`.
 3. **Stage 3 (`SAFE_BASELINE`):** Strips optional Proton/DXVK/VKD3D overrides down to minimal clean Proton defaults.
 
 A clean session (`>= 120s`, `exit_code=0`, zero crash signals) resets the consecutive crash counter while preserving the working override profile. Recovery state files automatically expire and archive into `recovery-archive/` after a Proton/Mesa upgrade or after 30 days. Graceful `SIGTERM` (`exit_code=143`) handoffs from multi-stage launchers (such as Battle.net) do not trigger false lockouts. Reset manually anytime with `steam-auto-run --reset <APPID>`.

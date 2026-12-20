@@ -186,18 +186,15 @@ detect_amd_dgpu_sysfs() {
 }
 
 sanitize_amd_radv_perftest() {
-    local raw="${1:-}" token out="" has_sam=0
+    local raw="${1:-}" token out=""
     local -a tokens=()
     IFS=',' read -r -a tokens <<< "$raw"
     for token in "${tokens[@]}"; do
         token="${token//[[:space:]]/}"
         [[ -n "$token" ]] || continue
         case "$token" in
-            lowlatencydec|lowlatencyenc|cswave32)
+            lowlatencydec|lowlatencyenc|cswave32|sam)
                 continue
-                ;;
-            sam)
-                has_sam=1
                 ;;
         esac
         case ",${out}," in
@@ -205,9 +202,6 @@ sanitize_amd_radv_perftest() {
             *) out="${out:+${out},}${token}" ;;
         esac
     done
-    if [[ "$has_sam" -eq 0 ]]; then
-        out="${out:+${out},}sam"
-    fi
     printf '%s' "$out"
 }
 
@@ -223,11 +217,17 @@ fi
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     export AMD_VULKAN_ICD="${AMD_VULKAN_ICD:-RADV}"
     if [[ "${VR_KEEP_RADV_VIDEO_FLAGS:-0}" == "1" ]]; then
-        export RADV_PERFTEST="${RADV_PERFTEST:-sam}"
+        if [[ -n "${RADV_PERFTEST:-}" ]]; then
+            export RADV_PERFTEST
+        fi
     else
         unset RADV_EXPERIMENTAL radv_enable_transfer_queue
         RADV_PERFTEST="$(sanitize_amd_radv_perftest "${RADV_PERFTEST:-}")"
-        export RADV_PERFTEST
+        if [[ -n "$RADV_PERFTEST" ]]; then
+            export RADV_PERFTEST
+        else
+            unset RADV_PERFTEST
+        fi
     fi
 fi
 

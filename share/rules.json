@@ -129,11 +129,42 @@
     "594650": {
       "name": "Hunt: Showdown 1896",
       "builtin_binaural": true,
+      "spatial_audio_engine": "CrySpatial",
+      "spatial_audio_source": "https://store.steampowered.com/app/594650",
       "no_bleeding_edge": true,
       "force_xwayland": true,
       "force_safedx12": true,
       "lock_afmf": true,
       "default_sharpen_preset": "sharp-taa"
+    },
+    "730": {
+      "name": "Counter-Strike 2",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Steam Audio",
+      "spatial_audio_source": "https://valvesoftware.github.io/steam-audio/"
+    },
+    "546560": {
+      "name": "Half-Life: Alyx",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Steam Audio",
+      "spatial_audio_source": "https://valvesoftware.github.io/steam-audio/"
+    },
+    "414340": {
+      "name": "Hellblade: Senua's Sacrifice",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Binaural mix (Ninja Theory)",
+      "spatial_audio_source": "https://store.steampowered.com/app/414340"
+    },
+    "2461850": {
+      "name": "Senua's Saga: Hellblade II",
+      "builtin_binaural": true,
+      "spatial_audio_engine": "Binaural mix (Ninja Theory)",
+      "spatial_audio_source": "https://store.steampowered.com/app/2461850"
+    },
+    "1091500": {
+      "name": "Cyberpunk 2077",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "https://support.cdprojektred.com/ (verified binary: SpatialAudioClient)"
     },
     "2073850": {
       "name": "THE FINALS",
@@ -153,9 +184,36 @@
     },
     "2483190": {
       "name": "Forza Horizon 6",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: ISpatialAudioClient / ActivateSpatialAudioStream",
       "no_bleeding_edge": true,
       "force_safedx12": true,
       "lock_afmf": true
+    },
+    "1551360": {
+      "name": "Forza Horizon 5",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "https://store.steampowered.com/app/1551360"
+    },
+    "2357570": {
+      "name": "Overwatch 2",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "https://us.battle.net/support/"
+    },
+    "2054970": {
+      "name": "Dragon's Dogma 2",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: SpatialAudioClient"
+    },
+    "668580": {
+      "name": "Atomic Heart",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: SpatialAudioClient"
+    },
+    "581320": {
+      "name": "Insurgency: Sandstorm",
+      "spatial_audio_api": "windows-sonic",
+      "spatial_audio_source": "verified binary: SpatialAudioClient"
     },
     "548430": {
       "name": "Deep Rock Galactic",

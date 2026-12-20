@@ -542,6 +542,7 @@ else:
 PYREPORT
 }
 
+DELEGATED_CLEANUP=0
 run_as_target_user() {
     local target_user="$1" target_home="$2"
     local -a extra_args=(--user-only)
@@ -553,9 +554,11 @@ run_as_target_user() {
         local self_path
         self_path="$(realpath "$0" 2>/dev/null || printf '%s' "$0")"
         if command -v runuser >/dev/null 2>&1; then
+            DELEGATED_CLEANUP=1
             HOME="$target_home" runuser -u "$target_user" -- env HOME="$target_home" "$self_path" "${extra_args[@]}"
             return $?
         elif command -v su >/dev/null 2>&1; then
+            DELEGATED_CLEANUP=1
             # shellcheck disable=SC2016
             su -s /bin/bash "$target_user" -c 'HOME="$1" exec "$2" "${@:3}"' -- _ "$target_home" "$self_path" "${extra_args[@]}"
             return $?
@@ -570,11 +573,16 @@ run_as_target_user() {
     fi
 }
 
-if [[ "$REPORT_MODE" -eq 0 && "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+if [[ "$REPORT_MODE" -eq 0 && "$DRY_RUN" -eq 0 && "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
     _sap_clean_lock_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/steam-auto-profiler"
     mkdir -p "$_sap_clean_lock_dir" 2>/dev/null || true
-    exec 8>"$_sap_clean_lock_dir/clean-shaders.lock" 2>/dev/null || true
-    flock -n 8 2>/dev/null || true
+    if [[ -d "$_sap_clean_lock_dir" && -w "$_sap_clean_lock_dir" ]]; then
+        exec 8>"$_sap_clean_lock_dir/clean-shaders.lock"
+        if ! flock -n 8; then
+            echo "[INFO] Another steam-auto-clean-shaders instance is already running; skipping." >&2
+            exit 0
+        fi
+    fi
 fi
 
 CURRENT_USER="$(id -un)"
@@ -611,7 +619,7 @@ else
     fi
 fi
 
-if [[ "$REPORT_MODE" -eq 1 ]]; then
+if [[ "$REPORT_MODE" -eq 1 || "$DELEGATED_CLEANUP" -eq 1 ]]; then
     exit 0
 elif [[ "$DRY_RUN" -eq 1 ]]; then
     echo "Dry-run complete (${CLEANED_COUNT} item(s) matched)."

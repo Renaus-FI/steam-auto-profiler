@@ -49,8 +49,10 @@ steam-auto-proton-update --set-toolchain llvm
 
 ### When is 3D spatial audio enabled, and how does `USE_OPENAL_HRTF` differ?
 
-- **Proton-CachyOS Steam Audio (`PROTON_SPATIAL_SOUND=1`, `WINE_SPATIAL_SOUND=1`):** Automatically enabled **only** when the active PipeWire sink is classified as headphones/headset (via `device.form-factor`, `device.icon-name`, `Active Port`, or downstream filter-chain parent tracing). It stays `0` on speaker sinks and on titles with built-in binaural audio (such as `594650` CrySpatial), and is stripped on native Linux, Valve Proton, and GE-Proton.
-- **OpenAL Soft HRTF (`USE_OPENAL_HRTF=0|1|auto`):** Defaults to `0` and is completely opt-in. When enabled, it writes a cached `ALSOFT_CONF` while keeping `ALSOFT_DRIVERS=pipewire` and never overwriting a caller's `ALSOFT_CONF` or your existing `~/.alsoftrc` / `~/.config/alsoft.conf`.
+- **Proton-CachyOS Steam Audio (`PROTON_SPATIAL_SOUND=1`, `WINE_SPATIAL_SOUND=1`):** Automatically enabled **only** when the active PipeWire sink is classified as headphones/headset (via `device.form-factor`, `device.icon-name`, `Active Port`, or downstream filter-chain parent tracing). It stays `0` on speaker sinks and on verified built-in binaural titles (`594650` CrySpatial, `730` CS2, `546560` Half-Life: Alyx, `414340` / `2461850` Hellblade), and is stripped on native Linux, Valve Proton, and GE-Proton.
+- **OpenAL Soft 1.25 HRTF (`USE_OPENAL_HRTF=auto|0|1`):** Defaults to `auto` using non-deprecated OpenAL Soft 1.25 keys (`stereo-mode` + `stereo-encoding`). When no user config exists, headphones receive `stereo-mode = headphones` + `stereo-encoding = hrtf`, while speakers and built-in binaural titles receive `stereo-mode = speakers` + `stereo-encoding = basic`. Caller `ALSOFT_CONF` and existing `~/.alsoftrc` / `~/.config/alsoft.conf` are always preserved in `auto` mode (and `--doctor` warns if an existing file still uses unconditional `hrtf = true`).
+- **Gated `winealsa` Fallback (`WINEALSA_SPATIAL=1`):** Only enabled when you explicitly pass `WINE_AUDIO_DRIVER=alsa` with `WINEALSA_CHANNELS>=2` (never injected on default `winepipewire.drv`).
+- **Manual Advanced Options (Not Auto-Enabled):** Source 1 console cvars (`dsp_slow_cpu 1`, `snd_spatialize_roundrobin 1`, `dsp_enhance_stereo 0`, `snd_pitchquality 1`) and an optional PipeWire 7.1→HRTF SOFA `filter-chain` recipe for legacy surround-only games (never stack with `PROTON_SPATIAL_SOUND=1`, OpenAL HRTF, or built-in binaural engines) are documented in [USER_GUIDE.md](USER_GUIDE.md#headphones-only-3d-spatial-audio--pipewire-virtual-sinks).
 
 ---
 
@@ -97,7 +99,7 @@ A clean session (`>= 120s`, `exit_code=0`, zero crash signals) resets the consec
   ```bash
   ./install.sh --with-completions
   ```
-- **Man pages (`man(1)` for all eight commands):**
+- **Man pages (`man(1)` for all nine commands):**
   ```bash
   ./install.sh --with-man
   ```

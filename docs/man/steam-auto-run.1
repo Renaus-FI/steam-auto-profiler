@@ -119,6 +119,36 @@ Route Proton, SDL, and OpenAL audio natively through PipeWire
 (default:
 .BR 1 ).
 .TP
+.BR USE_SPATIAL_SOUND=auto|0|1
+Control headphones-only Proton-CachyOS spatial audio
+.RB ( PROTON_SPATIAL_SOUND " / " WINE_SPATIAL_SOUND ;
+automatically
+.BR 0
+on speakers and built-in binaural titles).
+.TP
+.BR USE_OPENAL_HRTF=auto|0|1
+Non-clobbering OpenAL Soft 1.25 HRTF mode via cached
+.B ALSOFT_CONF
+using
+.I stereo-mode
+and
+.I stereo-encoding
+(default:
+.BR auto ;
+preserves caller
+.B ALSOFT_CONF
+and existing user OpenAL configs unless set to
+.BR 1 ).
+.TP
+.BR WINEALSA_SPATIAL=0|1
+Spatial downmix fallback for
+.B winealsa
+(auto-enabled only when
+.B WINE_AUDIO_DRIVER=alsa
+and
+.B WINEALSA_CHANNELS>=2
+are set explicitly).
+.TP
 .BR KEEP_OVERLAY=1 ", " NO_OVERLAY=1
 Preserve or force-disable the Steam Overlay.
 .TP

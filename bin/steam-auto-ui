@@ -1595,13 +1595,13 @@ def validate_profile(
                 norm[key] = "auto"
             continue
         if key == "USE_OPENAL_HRTF":
-            raw_oa = str(norm.get(key, "0")).strip().lower()
+            raw_oa = str(norm.get(key, "auto")).strip().lower()
             if raw_oa in ("1", "true", "yes", "on"):
                 norm[key] = "1"
-            elif raw_oa == "auto":
-                norm[key] = "auto"
-            else:
+            elif raw_oa in ("0", "false", "no", "off"):
                 norm[key] = "0"
+            else:
+                norm[key] = "auto"
             continue
         default = "1" if key in ("USE_FSR4", "USE_GAME_PERFORMANCE") else "0"
         val = str(norm.get(key, default)).strip()
@@ -2491,10 +2491,10 @@ class ProfilerBackend:
                 low_oa = value.strip().lower()
                 if low_oa in ("1", "true", "yes", "on"):
                     value = "1"
-                elif low_oa == "auto":
-                    value = "auto"
-                else:
+                elif low_oa in ("0", "false", "no", "off"):
                     value = "0"
+                else:
+                    value = "auto"
             parsed[key] = value
             file_keys.add(key)
         return parsed, file_keys
@@ -3491,7 +3491,8 @@ def run_self_check(backend: ProfilerBackend, lang: str = "en") -> int:
     assert validate_profile({"USE_SPATIAL_SOUND": "0"}, "standard")[0]["USE_SPATIAL_SOUND"] == "0"
     assert validate_profile({"USE_OPENAL_HRTF": "auto"}, "standard")[0]["USE_OPENAL_HRTF"] == "auto"
     assert validate_profile({"USE_OPENAL_HRTF": "1"}, "standard")[0]["USE_OPENAL_HRTF"] == "1"
-    assert validate_profile({}, "standard")[0]["USE_OPENAL_HRTF"] == "0"
+    assert validate_profile({"USE_OPENAL_HRTF": "0"}, "standard")[0]["USE_OPENAL_HRTF"] == "0"
+    assert validate_profile({}, "standard")[0]["USE_OPENAL_HRTF"] == "auto"
 
     active_lang = normalize_lang(lang)
     en_pack = TRANSLATIONS["en"]
@@ -3719,9 +3720,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             oa_row = QtWidgets.QHBoxLayout()
             oa_label = QtWidgets.QLabel(t("toggle_USE_OPENAL_HRTF"))
             oa_combo = QtWidgets.QComboBox()
-            oa_combo.addItem(t("val_off"), "0")
             oa_combo.addItem(t("sc_mode_auto"), "auto")
             oa_combo.addItem(t("val_on"), "1")
+            oa_combo.addItem(t("val_off"), "0")
             oa_row.addWidget(oa_label)
             oa_row.addWidget(oa_combo)
             editor_layout.addLayout(oa_row)
@@ -3844,7 +3845,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
         if sp_combo is not None:
             prof["USE_SPATIAL_SOUND"] = str(sp_combo.currentData() or "auto")
         if oa_combo is not None:
-            prof["USE_OPENAL_HRTF"] = str(oa_combo.currentData() or "0")
+            prof["USE_OPENAL_HRTF"] = str(oa_combo.currentData() or "auto")
         prof["VRR_CAP"] = vrr_edit.text().strip()
         return prof
 
@@ -3882,7 +3883,7 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
                 sp_idx = sp_combo.findData(sp_val)
                 sp_combo.setCurrentIndex(sp_idx if sp_idx >= 0 else 0)
             if oa_combo is not None:
-                oa_val = prof.get("USE_OPENAL_HRTF", "0")
+                oa_val = prof.get("USE_OPENAL_HRTF", "auto")
                 oa_idx = oa_combo.findData(oa_val)
                 oa_combo.setCurrentIndex(oa_idx if oa_idx >= 0 else 0)
             vrr_edit.setText(prof.get("VRR_CAP", ""))
@@ -4430,9 +4431,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
             sp_combo.setItemText(2, t("val_off"))
         if oa_label is not None and oa_combo is not None:
             oa_label.setText(t("toggle_USE_OPENAL_HRTF"))
-            oa_combo.setItemText(0, t("val_off"))
-            oa_combo.setItemText(1, t("sc_mode_auto"))
-            oa_combo.setItemText(2, t("val_on"))
+            oa_combo.setItemText(0, t("sc_mode_auto"))
+            oa_combo.setItemText(1, t("val_on"))
+            oa_combo.setItemText(2, t("val_off"))
         vrr_label.setText(t("vrr_cap_label"))
         vrr_edit.setPlaceholderText(t("vrr_cap_placeholder"))
         save_btn.setText(t("btn_save_profile"))
@@ -4665,8 +4666,8 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                             raw_sp = profile_cache.get(k, "auto")
                             val = t("val_on") if raw_sp == "1" else (t("val_off") if raw_sp == "0" else t("sc_mode_auto"))
                         elif k == "USE_OPENAL_HRTF":
-                            raw_oa = profile_cache.get(k, "0")
-                            val = t("val_on") if raw_oa == "1" else (t("sc_mode_auto") if raw_oa == "auto" else t("val_off"))
+                            raw_oa = profile_cache.get(k, "auto")
+                            val = t("val_on") if raw_oa == "1" else (t("val_off") if raw_oa == "0" else t("sc_mode_auto"))
                         else:
                             val = t("val_on") if profile_cache.get(k, "0") == "1" else t("val_off")
                         stdscr.addnstr(4 + i, split_x, f"[{hk}] {val:<4} {t(f'toggle_{k}')}", max_x - split_x - 1)
@@ -4806,8 +4807,8 @@ def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
                             cur_sp = profile_cache.get(k, "auto")
                             profile_cache[k] = {"auto": "1", "1": "0", "0": "auto"}.get(cur_sp, "auto")
                         elif k == "USE_OPENAL_HRTF":
-                            cur_oa = profile_cache.get(k, "0")
-                            profile_cache[k] = {"0": "auto", "auto": "1", "1": "0"}.get(cur_oa, "0")
+                            cur_oa = profile_cache.get(k, "auto")
+                            profile_cache[k] = {"auto": "1", "1": "0", "0": "auto"}.get(cur_oa, "auto")
                         else:
                             new_val = "0" if profile_cache.get(k, "0") == "1" else "1"
                             profile_cache[k] = new_val

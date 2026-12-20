@@ -4,30 +4,35 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.7.0] - 2026-12-20
 
 ### Added
-- Headphones-only 3D spatial audio pipeline (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1` with `spatialsound` compat token on Proton-CachyOS; strictly `0` on speakers and built-in binaural titles such as `594650` CrySpatial; cleanly stripped on native Linux, Valve Proton, and GE-Proton).
+- Universal headphones-first 3D spatial audio pipeline (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1` with `spatialsound` compat token on Proton-CachyOS; strictly `0` on speakers and verified built-in binaural titles; cleanly stripped on native Linux, Valve Proton, and GE-Proton).
+- Upgraded OpenAL Soft 1.25 integration (`USE_OPENAL_HRTF=auto|0|1`, default `auto`) using non-deprecated `stereo-mode` + `stereo-encoding` (`headphones`/`hrtf` on headphones; `speakers`/`basic` on speakers and built-in binaural titles) while preserving caller `ALSOFT_CONF`, `~/.alsoftrc`, and `~/.config/alsoft.conf` (plus `--doctor` deprecation warning for unconditional `hrtf = true`).
+- Gated `WINEALSA_SPATIAL=1` fallback activated **only** when the caller explicitly sets `WINE_AUDIO_DRIVER=alsa` and `WINEALSA_CHANNELS>=2` (never injected on default `winepipewire.drv` launches).
 - Generic PipeWire sink classification in `steam-auto-detect` (`--audio-info`) matching `device.form-factor`/`device.form_factor`, `device.icon-name`/`device.icon_name`, `Active Port`, and virtual filter-chain downstream parent tracing (`target.object`, `node.link-group`, `PipeWire:Interface:Link`, and `pw-link -l` fallback) with explicit reason metadata (`form-factor`, `icon`, `port`, `parent-target`, `name`, `speaker`, `override`, `builtin-binaural`, `none`).
-- Opt-in, non-clobbering OpenAL Soft HRTF control (`USE_OPENAL_HRTF=0|1|auto`, default `0`) that preserves existing caller `ALSOFT_CONF`, `~/.alsoftrc`, and `~/.config/alsoft.conf` while keeping `ALSOFT_DRIVERS=pipewire`.
-- Actionable `--doctor` hints for untagged virtual filter-chain sinks and concise double-HRTF reminders across `--doctor`, `--inspect`, `--dry-run`, and `steam-auto-ui`.
-- Tri-state `USE_SPATIAL_SOUND` (`auto|1|0`) and `USE_OPENAL_HRTF` (`0|auto|1`) selectors in `steam-auto-ui` (GUI combo boxes, TUI hotkeys `S`/`H`, `preview_env()`, and all 27 `_I18N_PACKS` locales).
+- Expanded verified spatial audio metadata in `share/rules.json`: built-in binaural exclusions (`594650` CrySpatial, `730` CS2, `546560` Half-Life: Alyx, `414340` / `2461850` Hellblade) and Windows Sonic / `ISpatialAudioClient` titles (`1091500`, `2483190`, `1551360`, `2357570`, `2054970`, `668580`, `581320`) with source URLs / binary verification notes.
+- Actionable `--doctor` hints for untagged virtual filter-chain sinks, deprecated OpenAL configs, active Proton `PROTON_SPATIAL_SOUND` capability, and concise double-HRTF reminders across `--doctor`, `--inspect`, `--dry-run`, `--explain`, and `steam-auto-ui`.
+- Tri-state `USE_SPATIAL_SOUND` (`auto|1|0`) and `USE_OPENAL_HRTF` (`auto|1|0`) selectors in `steam-auto-ui` (GUI combo boxes, TUI hotkeys `S`/`H`, `preview_env()`, and all 27 `_I18N_PACKS` locales).
 - Shared declarative rules registry (`share/rules.json`, installed to `$XDG_DATA_HOME/steam-auto-profiler/` and `/usr/local/share/steam-auto-profiler/` under `--with-net-boost`) with fail-open fallbacks across all Bash and Python tools.
 - 3-layer self-invalidating hardware/audio/app cache (`hw.env`, `audio.env`, `app-<APPID>.env`; bypass with `SAP_NO_CACHE=1`), cutting warm `steam-auto-run --dry-run` startup latency from ~212–244 ms down to ~50 ms.
-- Structured `steam-auto-run --dry-run --json <APPID>` wired into `steam-auto-ui` `preview_env_structured()` (with safe plain-text fallback and GUI extra-key preservation).
+- Structured `steam-auto-run --dry-run --json <APPID>` wired into `steam-auto-ui` `preview_env_structured()` (with safe plain-text fallback and GUI extra-key preservation), including `openal_mode` and `openal_conf` fields.
+- Decision-trace CLI (`steam-auto-run --explain [APPID]`), A/B MangoHud CSV comparator (`steam-auto-bench`), read-only shader cache size report (`steam-auto-clean-shaders --report [--json]`), and dry-run release helper (`scripts/prepare-release.sh`).
 - Self-healing `recovery-*.state` expiry & archiving on Proton/Mesa version upgrades or >30 days age (preserving legacy timestamp-less states).
 - Read-only `PROTON_*` contract drift check in `steam-auto-proton-update` (`--audit-contract` + `.sap-managed.json`) and `steam-auto-run --doctor`.
 - Sanitized diagnostic bundle `steam-auto-run --export-diag [APPID] [--output PATH] [--vr]` and safe user-space cleanup `steam-auto-run --doctor --clean-stale`.
+- Synchronized all 26 translated guides in `docs/i18n/`, added `docs/TROUBLESHOOTING.md` & `docs/FAQ.md` (including manual Source 1 cvars & PipeWire 7.1→HRTF SOFA recipe), shell completions (`bash`/`zsh`/`fish`) and `man(1)` pages for all nine commands, and AUR packaging under `packaging/aur/`.
 - Unified verification entrypoint (`scripts/check.sh`), upgraded CI workflow (`.github/workflows/ci.yml`), and `.github/dependabot.yml`.
 
 ### Security & Fixed
-- `bin/steam-auto-clean-shaders`: drop root privileges via `runuser`/`su` for per-user cleanup, eliminating symlink traversal & arbitrary `chown` escalation in pacman hook mode.
-- `install.sh`: validate `USER_NAME` and stage `sudoers` via `mktemp` + `chmod 440` + `visudo -cf` before installing; clean up partial GUI venv on `pip` failure.
+- `bin/steam-auto-clean-shaders`: drop root privileges via `runuser`/`su` for per-user cleanup, eliminate symlink traversal & arbitrary `chown` escalation in pacman hook mode, guard `flock` contention cleanly (skipping duplicate runs and bypassing lock for `--dry-run`), and suppress duplicate summary output on delegated root runs.
+- `install.sh`: validate `USER_NAME` and stage `sudoers` via `mktemp` + `chmod 440` + `visudo -cf` before installing; restore user ownership (`fix_user_owner`) when invoked via `sudo` for user-space targets; clean up partial GUI venv on `pip` failure.
 - `bin/steam-auto-sync`: atomic `fsync` + `os.replace()` writes for `localconfig.vdf`, safe `acquire_sync_lock()` on empty `XDG_RUNTIME_DIR`, Steam re-check under lock, `TimeoutExpired` handling, and shared `profiles.lock`.
 - `bin/steam-auto-proton-update`: `flock` serialization, pre-replace running-game deferral, backup outside `stage_dir` with rollback on failure, temp symlink cleanup, `pgrep` timeout, `fsync` + `0644` config writes, and SUID/SGID tar stripping.
 - `bin/steam-net-boost`: reject `.`/leading-`-` interfaces, survive non-EEE NICs under `set -euo pipefail`, atomic state updates, and live pidfile recounting.
 - `bin/vr-run`: UID-safe runtime/state dir (no `/tmp` fallback), hybrid AMD iGPU + NVIDIA dGPU detection, proper `INT`/`TERM` exit traps, and non-clobbering AMD VR power profile backup.
-- `bin/steam-auto-run` / `bin/steam-auto-detect`: allow `;` strictly in `DXVK_CONFIG` / `PROTON_OPTISCALER_CONFIG`, fix `pw-dump` link ID coercion, fix `AUTO_HDR_STATE` typo, fix RDNA 4 `AUTO_TRANSFER_QUEUE` fallback, and guard GUI popups during `--dry-run`.
+- `bin/steam-auto-run` / `bin/steam-auto-detect`: allow `;` strictly in `DXVK_CONFIG` / `PROTON_OPTISCALER_CONFIG`, add `--explain` to SteamVR `250820` bypass exclusions, persist `AUTO_CEF_FIX` in `app-<APPID>.env`, invalidate cache on system Proton-CachyOS & XDG/local `afmf-linux.json` updates, drive built-in binaural checks from `share/rules.json`, tighten diagnostic sink/parent redaction regexes, fix `pw-dump` link ID coercion, fix `AUTO_HDR_STATE` typo, fix RDNA 4 `AUTO_TRANSFER_QUEUE` fallback, and guard GUI popups during `--dry-run`.
+- `scripts/check.sh` & `tests/test_install.py`: isolate `STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR` and `STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR` across all installer uninstall tests.
 
 ## [2.6.1] - 2026-12-19
 

@@ -565,38 +565,106 @@ class TestModernization2026Rules(unittest.TestCase):
             env_hp.pop("ALSOFT_CONF", None)
             env_hp.pop("USE_OPENAL_HRTF", None)
 
-            # Default 0 -> no ALSOFT_CONF exported, ALSOFT_DRIVERS=pipewire preserved
-            r_def = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_hp, capture_output=True, text=True, check=True)
-            self.assertIn("ALSOFT_DRIVERS=pipewire", r_def.stdout)
-            self.assertNotIn("ALSOFT_CONF=", r_def.stdout)
+            # Default (auto) on headphones with no existing user config -> writes cache alsoft-headphones.conf (OpenAL 1.25 enums)
+            r_def_hp = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_hp, capture_output=True, text=True, check=True)
+            d_def_hp = json.loads(r_def_hp.stdout)
+            self.assertEqual(d_def_hp["env"].get("ALSOFT_DRIVERS"), "pipewire")
+            self.assertEqual(d_def_hp["spatial_audio"]["openal_mode"], "headphones-hrtf")
+            hp_conf = t / ".cache/steam-auto-profiler/alsoft-headphones.conf"
+            self.assertTrue(hp_conf.is_file())
+            hp_text = hp_conf.read_text(encoding="utf-8")
+            self.assertIn("stereo-mode = headphones", hp_text)
+            self.assertIn("stereo-encoding = hrtf", hp_text)
+            self.assertNotIn("hrtf = true", hp_text)
 
-            # auto on headphones with no existing user config -> writes cache alsoft-hrtf.conf
-            env_auto_hp = dict(env_hp)
-            env_auto_hp["USE_OPENAL_HRTF"] = "auto"
-            r_auto_hp = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_auto_hp, capture_output=True, text=True, check=True)
-            self.assertIn("ALSOFT_CONF=", r_auto_hp.stdout)
-            cache_conf = t / ".cache/steam-auto-profiler/alsoft-hrtf.conf"
-            self.assertTrue(cache_conf.is_file())
-            self.assertIn("hrtf = true", cache_conf.read_text(encoding="utf-8"))
+            # Default (auto) on speakers with no existing user config -> writes speaker-safe alsoft-speakers.conf
+            env_spk = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_speakers_sink"})
+            env_spk.pop("ALSOFT_CONF", None)
+            env_spk.pop("USE_OPENAL_HRTF", None)
+            r_def_spk = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_spk, capture_output=True, text=True, check=True)
+            d_def_spk = json.loads(r_def_spk.stdout)
+            self.assertEqual(d_def_spk["spatial_audio"]["openal_mode"], "speakers-basic")
+            spk_conf = t / ".cache/steam-auto-profiler/alsoft-speakers.conf"
+            self.assertTrue(spk_conf.is_file())
+            spk_text = spk_conf.read_text(encoding="utf-8")
+            self.assertIn("stereo-mode = speakers", spk_text)
+            self.assertIn("stereo-encoding = basic", spk_text)
 
-            # auto on speakers -> does not set ALSOFT_CONF
-            env_auto_spk = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_speakers_sink", "USE_OPENAL_HRTF": "auto"})
-            env_auto_spk.pop("ALSOFT_CONF", None)
-            r_auto_spk = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_auto_spk, capture_output=True, text=True, check=True)
-            self.assertNotIn("ALSOFT_CONF=", r_auto_spk.stdout)
+            # Default (auto) on built-in binaural title (594650 / 730 / 414340) on headphones -> stereo-safe OpenAL + PROTON_SPATIAL_SOUND=0
+            for bin_id in ("594650", "730", "414340"):
+                r_bin = subprocess.run([RUN_BIN, "--dry-run", "--json", bin_id], env=env_hp, capture_output=True, text=True, check=True)
+                d_bin = json.loads(r_bin.stdout)
+                self.assertEqual(d_bin["spatial_audio"]["enabled"], 0)
+                self.assertTrue(d_bin["spatial_audio"]["builtin_binaural"])
+                self.assertEqual(d_bin["spatial_audio"]["openal_mode"], "speakers-basic")
 
-            # Existing caller ALSOFT_CONF is never clobbered
-            env_caller = dict(env_auto_hp)
-            env_caller["ALSOFT_CONF"] = "/tmp/custom-user-alsoft.conf"
-            r_caller = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_caller, capture_output=True, text=True, check=True)
-            self.assertIn("ALSOFT_CONF=/tmp/custom-user-alsoft.conf", r_caller.stdout)
+            # Explicit USE_OPENAL_HRTF=0 -> does NOT export ALSOFT_CONF
+            env_off = dict(env_hp, USE_OPENAL_HRTF="0")
+            r_off = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_off, capture_output=True, text=True, check=True)
+            d_off = json.loads(r_off.stdout)
+            self.assertEqual(d_off["spatial_audio"]["openal_mode"], "off")
+            self.assertNotIn("ALSOFT_CONF", d_off["env"])
 
-            # Existing ~/.alsoftrc is never clobbered
+            # Existing caller ALSOFT_CONF is never clobbered even under USE_OPENAL_HRTF=1
+            env_caller = dict(env_hp, USE_OPENAL_HRTF="1", ALSOFT_CONF="/tmp/custom-user-alsoft.conf")
+            r_caller = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_caller, capture_output=True, text=True, check=True)
+            d_caller = json.loads(r_caller.stdout)
+            self.assertEqual(d_caller["env"].get("ALSOFT_CONF"), "/tmp/custom-user-alsoft.conf")
+            self.assertEqual(d_caller["spatial_audio"]["openal_mode"], "caller-conf")
+
+            # Existing ~/.alsoftrc is never clobbered in auto mode
             user_rc = t / ".alsoftrc"
-            user_rc.write_text("[general]\nhrtf = false\n", encoding="utf-8")
-            r_rc = subprocess.run([RUN_BIN, "--dry-run", "999030"], env=env_auto_hp, capture_output=True, text=True, check=True)
-            self.assertNotIn("ALSOFT_CONF=", r_rc.stdout)
-            self.assertIn("hrtf = false", user_rc.read_text(encoding="utf-8"))
+            user_rc.write_text("[general]\nhrtf = true\n", encoding="utf-8")
+            r_rc = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_hp, capture_output=True, text=True, check=True)
+            d_rc = json.loads(r_rc.stdout)
+            self.assertEqual(d_rc["spatial_audio"]["openal_mode"], "user-config")
+            self.assertNotIn("ALSOFT_CONF", d_rc["env"])
+            self.assertIn("hrtf = true", user_rc.read_text(encoding="utf-8"))
+
+            # --doctor warns on deprecated unconditional hrtf = true
+            r_doc_warn = subprocess.run([RUN_BIN, "--doctor"], env=env_hp, capture_output=True, text=True, check=True)
+            self.assertIn("deprecated unconditional 'hrtf = true'", r_doc_warn.stdout)
+
+            # Explicit USE_OPENAL_HRTF=1 overrides via cached ALSOFT_CONF without editing ~/.alsoftrc
+            env_force = dict(env_hp, USE_OPENAL_HRTF="1")
+            r_force = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_force, capture_output=True, text=True, check=True)
+            d_force = json.loads(r_force.stdout)
+            self.assertEqual(d_force["spatial_audio"]["openal_mode"], "headphones-hrtf")
+            self.assertTrue(d_force["env"].get("ALSOFT_CONF", "").endswith("alsoft-headphones.conf"))
+            self.assertIn("hrtf = true", user_rc.read_text(encoding="utf-8"))
+
+            # Migrated ~/.alsoftrc reports [OK] in --doctor
+            user_rc.write_text("[general]\nstereo-mode = auto\nstereo-encoding = hrtf\n", encoding="utf-8")
+            r_doc_ok = subprocess.run([RUN_BIN, "--doctor"], env=env_hp, capture_output=True, text=True, check=True)
+            self.assertIn("[OK] OpenAL Soft user config detected", r_doc_ok.stdout)
+            self.assertNotIn("deprecated unconditional", r_doc_ok.stdout)
+
+    def test_winealsa_spatial_gating(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            _write_fake_gpu(t / "drm", "0x1002", "1002:7550")
+            base = _base_env(t, {"SAP_PROTON_FLAVOR": "proton-cachyos-slr", "SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"})
+
+            # Default PipeWire launch never injects WINEALSA_SPATIAL
+            r_pw = subprocess.run([RUN_BIN, "--dry-run", "--json", "999040"], env=base, capture_output=True, text=True, check=True)
+            self.assertNotIn("WINEALSA_SPATIAL", json.loads(r_pw.stdout)["env"])
+
+            # Explicit WINE_AUDIO_DRIVER=alsa + WINEALSA_CHANNELS=6 enables WINEALSA_SPATIAL=1
+            env_alsa = dict(base, WINE_AUDIO_DRIVER="alsa", WINEALSA_CHANNELS="6")
+            r_alsa = subprocess.run([RUN_BIN, "--dry-run", "--json", "999040"], env=env_alsa, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(r_alsa.stdout)["env"].get("WINEALSA_SPATIAL"), "1")
+
+            # Explicit WINEALSA_SPATIAL=0 is respected
+            env_alsa_off = dict(env_alsa, WINEALSA_SPATIAL="0")
+            r_alsa_off = subprocess.run([RUN_BIN, "--dry-run", "--json", "999040"], env=env_alsa_off, capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(r_alsa_off.stdout)["env"].get("WINEALSA_SPATIAL"), "0")
+
+            # Native Linux strips WINEALSA_*
+            env_nat = dict(env_alsa, SAP_PROTON_FLAVOR="native")
+            r_nat = subprocess.run([RUN_BIN, "--dry-run", "--json", "570"], env=env_nat, capture_output=True, text=True, check=True)
+            nat_env = json.loads(r_nat.stdout)["env"]
+            self.assertNotIn("WINEALSA_SPATIAL", nat_env)
+            self.assertNotIn("WINEALSA_CHANNELS", nat_env)
 
 
 if __name__ == "__main__":

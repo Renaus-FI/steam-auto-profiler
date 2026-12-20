@@ -24,7 +24,7 @@ cd steam-auto-profiler
 ./install.sh
 ```
 
-`./install.sh` copies all eight executables (`steam-auto-run`, `steam-auto-detect`, `steam-auto-sync`, `steam-net-boost`, `vr-run`, `steam-auto-ui`, `steam-auto-clean-shaders`, and `steam-auto-proton-update`) into `~/.local/bin`, installs the shared declarative registry `share/rules.json` into `~/.local/share/steam-auto-profiler/rules.json`, installs the desktop entry (`~/.local/share/applications/steam-auto-profiler.desktop`), creates `~/.config/steam-auto-profiler/profiles`, and adds all six denoised `dls:cas` vkBasalt presets (`sharp-taa`, `competitive`, `standard`, `vivid`, `shooter`, `oled-clean`, with `VKBASALT_TOGGLE_KEY=Pause` default). Ensure `~/.local/bin` is in `PATH`.
+`./install.sh` copies all nine executables (`steam-auto-run`, `steam-auto-detect`, `steam-auto-sync`, `steam-net-boost`, `vr-run`, `steam-auto-ui`, `steam-auto-clean-shaders`, `steam-auto-proton-update`, and `steam-auto-bench`) into `~/.local/bin`, installs the shared declarative registry `share/rules.json` into `~/.local/share/steam-auto-profiler/rules.json`, installs the desktop entry (`~/.local/share/applications/steam-auto-profiler.desktop`), creates `~/.config/steam-auto-profiler/profiles`, and adds all six denoised `dls:cas` vkBasalt presets (`sharp-taa`, `competitive`, `standard`, `vivid`, `shooter`, `oled-clean`, with `VKBASALT_TOGGLE_KEY=Pause` default). Ensure `~/.local/bin` is in `PATH`.
 
 Optional installer flags may be combined:
 
@@ -38,8 +38,8 @@ Optional installer flags may be combined:
 - `--with-proton-updater`: installs and enables the systemd user `steam-auto-proton-update.timer` daily updater for Proton-CachyOS SLR (`gcc` or `--toolchain llvm` builds).
 - `--with-steam-controller`: installs `/etc/udev/rules.d/61-steam-controller-2026.rules` for Steam Controller 2026 (`Triton`/`Proteus`) and Wireless Steam Puck (`28de:{1302,1303,1304,1305,1005,1007}`) with consistent `ACTION!="remove"` `uaccess`/`uucp` `usb` + `hidraw` + `ttyACM*` firmware permissions, `ID_MM_DEVICE_IGNORE=1` (`ModemManager` ignore), and zero-latency disabled USB selective suspend (`power/control=on`, `power/autosuspend=-1`).
 - `--with-mesa-hook`: installs `/usr/local/bin/steam-auto-clean-shaders` and `/etc/pacman.d/hooks/95-steam-auto-profiler-mesa-shaders.hook` triggered on `Upgrade` of `mesa`, `mesa-git`, `lib32-mesa`, and `lib32-mesa-git` so Mesa updates wipe stale shader caches automatically.
-- `--with-completions`: installs `bash`, `zsh`, and `fish` completions for all eight commands into XDG user completion directories (or `/usr/share/...` when combined with `--system`).
-- `--with-man`: installs `man(1)` pages for all eight commands into `~/.local/share/man/man1/` (or `/usr/share/man/man1/` when combined with `--system`).
+- `--with-completions`: installs `bash`, `zsh`, and `fish` completions for all nine commands into XDG user completion directories (or `/usr/share/...` when combined with `--system`).
+- `--with-man`: installs `man(1)` pages for all nine commands into `~/.local/share/man/man1/` (or `/usr/share/man/man1/` when combined with `--system`).
 - `--system`: installs optional completions and man pages into system `/usr/share/...` directories instead of user XDG directories.
 - `--uninstall`: removes installed binaries, `rules.json`, desktop entry, optional completions/man pages, network helper/sudoers rule, Steam Controller udev rules, Mesa pacman hook, compatibility shim, and systemd user units.
 
@@ -213,7 +213,8 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 | `AUTO_HDR_SWITCH=0\|1` | `AUTO_HDR_SWITCH=1` (`=0` opts out) | Auto-enable KDE Plasma 6 HDR on launch and restore SDR on exit (default `1` on Wayland when `kscreen-doctor` & `DXVK_HDR=1`) |
 | `USE_TRANSFER_QUEUE=0\|1` | `TRANSFER_QUEUE=0\|1` | SDMA queue `RADV_EXPERIMENTAL=transfer_queue` + `radv_enable_transfer_queue=true` (default `0` on RDNA 4 / Mesa 27, `1` on RDNA 3 non-UE non-Godot non-guarded titles) |
 | `USE_SPATIAL_SOUND=auto\|0\|1` | `SPATIAL_SOUND=0\|1` / `WINE_SPATIAL_SOUND=0\|1` | Headphones-only 3D spatial audio (`PROTON_SPATIAL_SOUND=1` + `WINE_SPATIAL_SOUND=1`, `spatialsound` token) via generic PipeWire `device.form-factor`/`icon`/`port` detection + virtual filter-chain parent tracing; `0` on speakers & built-in binaural titles (e.g., `594650` CrySpatial); stripped on native Linux / Valve Proton / GE-Proton |
-| `USE_OPENAL_HRTF=0\|1\|auto` | `OPENAL_HRTF=0\|1\|auto` | Optional non-clobbering OpenAL Soft HRTF via cached `ALSOFT_CONF` (default `0`; keeps `ALSOFT_DRIVERS=pipewire`, never overwrites caller `ALSOFT_CONF` or `~/.alsoftrc`) |
+| `USE_OPENAL_HRTF=auto\|0\|1` | `OPENAL_HRTF=auto\|0\|1` | Non-clobbering OpenAL Soft 1.25 HRTF via cached `ALSOFT_CONF` (default `auto`: headphones -> `stereo-mode = headphones` + `stereo-encoding = hrtf`; speakers / built-in binaural -> `stereo-mode = speakers` + `stereo-encoding = basic`; preserves caller `ALSOFT_CONF` and user `~/.alsoftrc` / `~/.config/alsoft.conf` unless `USE_OPENAL_HRTF=1`) |
+| — | `WINEALSA_SPATIAL=0\|1` | Gated `winealsa` spatial downmix fallback (including height channels); auto-enabled **only** when caller explicitly sets `WINE_AUDIO_DRIVER=alsa` and `WINEALSA_CHANNELS>=2` (never injected on default `winepipewire.drv`) |
 | — | `VKD3D_LOW_LATENCY_OFFSET=` | DX12 pacing offset in µs (default `150` general, `200` on `competitive` / `competitive-anticheat`) |
 | — | `DXVK_LOW_LATENCY_OFFSET=` | Optional signed µs offset merged into `DXVK_CONFIG` (`dxvk.lowLatencyOffset`) without clobbering existing entries |
 | — | `DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP=0\|1` | Optional opt-in merged into `DXVK_CONFIG` (`dxvk.lowLatencyAllowCpuFramesOverlap = False\|True`) |
@@ -236,13 +237,55 @@ Profile files live at `~/.config/steam-auto-profiler/profiles/<APPID>.env` and a
 
 ### Headphones-Only 3D Spatial Audio & PipeWire Virtual Sinks
 - **Policy:** `steam-auto-profiler` enables Proton-CachyOS Steam Audio (`PROTON_SPATIAL_SOUND=1`, `WINE_SPATIAL_SOUND=1`, `spatialsound` compat token) **only** on headphone/headset sinks. Speaker sinks stay `0`.
+- **OpenAL Soft 1.25 (`USE_OPENAL_HRTF=auto` default):** Uses the modern non-deprecated OpenAL Soft keys (`stereo-mode` + `stereo-encoding` instead of deprecated `hrtf = true`): headphones without a user config receive `stereo-mode = headphones` + `stereo-encoding = hrtf`; speakers and built-in binaural titles receive `stereo-mode = speakers` + `stereo-encoding = basic`. Existing caller `ALSOFT_CONF`, `~/.alsoftrc`, and `~/.config/alsoft.conf` are preserved in `auto` mode (`steam-auto-run --doctor` warns if an existing file still uses unconditional `hrtf = true`).
+- **Gated `winealsa` Fallback (`WINEALSA_SPATIAL=1`):** Kept unset on default PipeWire (`PROTON_USE_PIPEWIRE=1`, `winepipewire.drv`) launches. Activated only when the caller explicitly passes `WINE_AUDIO_DRIVER=alsa` with `WINEALSA_CHANNELS>=2` (for headphones or multichannel surround downmixes).
 - **Virtual PEQ / Filter-Chain Tagging:** `winepipewire.drv` reads `PW_KEY_DEVICE_FORM_FACTOR` (`device.form-factor`) directly from the PipeWire node. Add standard metadata to your virtual headphone sink's `capture.props` (and run `systemctl --user restart pipewire pipewire-pulse wireplumber`):
   ```ini
   device.form-factor = "headphone"
   device.icon-name   = "audio-headphones"
   ```
   If omitted, `steam-auto-detect` traces downstream filter-chain targets (`target.object`, `node.link-group`, `pw-dump` links, `pw-link -l`) and `steam-auto-run --doctor` prints an `[INFO]` tagging hint.
-- **No Double-HRTF Stacking:** Do not layer external PipeWire SOFA spatializers on top of Steam Audio / Windows Sonic, and keep `USE_SPATIAL_SOUND=0` for titles with built-in binaural audio (e.g., `594650` CrySpatial). Parametric EQ (PEQ) does **not** conflict with HRTF and stays active.
+- **No Double-HRTF Stacking:** Do not layer external PipeWire SOFA spatializers on top of Steam Audio / Windows Sonic, and keep `USE_SPATIAL_SOUND=0` for verified built-in binaural titles in `share/rules.json`: `594650` (Hunt: Showdown 1896 CrySpatial), `730` (Counter-Strike 2 Steam Audio), `546560` (Half-Life: Alyx Steam Audio), `414340` (Hellblade: Senua's Sacrifice), and `2461850` (Senua's Saga: Hellblade II). Parametric EQ (PEQ) does **not** conflict with HRTF and stays active.
+
+#### Advanced / Manual 3D Audio Options (Not Auto-Enabled Globally)
+- **Source 1 Console Cvars:** For legacy Source 1 titles that expose audio cvars in `autoexec.cfg` / developer console:
+  ```text
+  dsp_slow_cpu 1
+  snd_spatialize_roundrobin 1
+  dsp_enhance_stereo 0
+  snd_pitchquality 1
+  ```
+- **Optional PipeWire 7.1→HRTF SOFA Filter-Chain (Legacy Surround-Only Games):** For older surround-only games that lack Windows Sonic (`ISpatialAudioClient`), OpenAL Soft, and built-in binaural audio, you can configure a manual `libpipewire-module-filter-chain` virtual 7.1 sink backed by a `.sofa` HRIR file:
+  ```ini
+  # ~/.config/pipewire/filter-chain.conf.d/99-hrtf-71.conf (example — select manually per game)
+  context.modules = [
+    { name = libpipewire-module-filter-chain
+      args = {
+        node.description = "Virtual 7.1 HRTF (SOFA)"
+        media.name       = "Virtual 7.1 HRTF (SOFA)"
+        filter.graph = {
+          nodes = [
+            { type = sofa label = spatializer name = sp config = { filename = "/path/to/your.sofa" } }
+          ]
+        }
+        capture.props = {
+          node.name          = "virtual_hrtf_71_sink"
+          media.class        = Audio/Sink
+          audio.channels     = 8
+          audio.position     = [ FL FR FC LFE RL RR SL SR ]
+          device.form-factor = "headphone"
+          device.icon-name   = "audio-headphones"
+        }
+        playback.props = {
+          node.name    = "output.virtual_hrtf_71"
+          node.passive = true
+          audio.position = [ FL FR ]
+        }
+      }
+    }
+  ]
+  ```
+  > **Warning (No Double-HRTF):** Do **NOT** route games through a PipeWire SOFA spatializer when `PROTON_SPATIAL_SOUND=1`, OpenAL Soft HRTF, or a built-in binaural engine (CrySpatial, Steam Audio, Hellblade) is active. Always switch back to your plain stereo sink (or disable `USE_SPATIAL_SOUND=0`) before stacking any external virtualizer.
 
 ---
 

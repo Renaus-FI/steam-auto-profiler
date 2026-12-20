@@ -32,7 +32,7 @@ SAP_RULE_SC26_PIDS_RE='^(1304|1302|1303|1305|1005|1007)$'
 SAP_RULE_ANTICHEAT_PIPE='594650|730|570|252490|304390|393380|553850|581320|1085660|1172470|1172620|1874880|1938090|2051620|2073850|2100280|2357570|2479810|2767030|2887580'
 SAP_RULE_TOOL_APPIDS_PIPE='480|4690330|228980|975370|1070560|1161040|1391110|1628350|1826330|858210|961940|1054830|1113280|1245040|1420170|1493710|1580130|1887720|2180100|2348590|2805730|3086180|4183110|4628710'
 SAP_RULE_COMPAT_TOOL_APPIDS_PIPE='1070560|1161040|1391110|1493710|1628350|1826330|2180100|2805730|3086180|4183110|4628710|4690330'
-SAP_RULE_BUILTIN_BINAURAL_PIPE='594650'
+SAP_RULE_BUILTIN_BINAURAL_PIPE='594650|730|546560|414340|2461850'
 SAP_RULE_NO_BLEEDING_EDGE_PIPE='594650|2483190|548430|1172620|2668510|1174180'
 SAP_RULE_FINALS_RE='11\.0-2026120[34]'
 SAP_RULES_PATH=""
@@ -207,7 +207,7 @@ load_profile_safe() {
         key="${key%"${key##*[![:space:]]}"}"
         [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
         case "$key" in
-            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|SHARPEN_PRESET|RADV_EXP_COMPUTE|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|WINE_SPATIAL_SOUND|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|WINE_AUDIO_DRIVER|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|PROTON_MLFG_UPGRADE|MLFG_UPGRADE|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
+            USE_*|GAME_PERFORMANCE|PROTON_OPTISCALER_*|NO_NTSYNC|NO_DECORATION|VRR_CAP|VRR_MINUS_MARGIN|KEEP_OVERLAY|NO_OVERLAY|AUTO_PRESET|SHARPEN_PRESET|RADV_EXP_COMPUTE|PARTIAL_PROFILE|PROTON_NO_NTSYNC|PROTON_USE_PIPEWIRE|PROTON_USE_NTSYNC|PROTON_DISCORD_BRIDGE|WAYLANDDRV_SHORTCUT_INHIBIT|AUTO_HDR_SWITCH|CONSERVATIVE|PROTON_ENABLE_WAYLAND|PROTON_USE_WOW64|PROTON_FSR4_UPGRADE|PROTON_FSR4_MODEL|FSR4_MODEL|PROTON_SPATIAL_SOUND|WINE_SPATIAL_SOUND|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|WINE_AUDIO_DRIVER|WINEALSA_CHANNELS|WINEALSA_SPATIAL|PROTON_DXVK_SAREK|DXVK_SHADER_COMPILATION_METHOD|DXVK_ALL_CORES|PROTON_MLFG_UPGRADE|MLFG_UPGRADE|DXVK_CONFIG|DXVK_LOW_LATENCY_OFFSET|DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP|VKD3D_LOW_LATENCY_OFFSET|RADV_PERFTEST|SAFE_BASELINE|PROTON_USE_OPTISCALER|PROTON_VKD3D_LOWLATENCY|PROTON_USE_WAYLAND|VKD3D_CONFIG)
                 ;;
             *) continue ;;
         esac
@@ -1105,10 +1105,13 @@ app_cache_fingerprint() {
         IFS= read -r slot_ver < "$slot_dir/version" 2>/dev/null || slot_ver=""
     fi
     slot_meta="$(stat -c '%Y:%s' "$slot_dir/.sap-managed.json" 2>/dev/null || echo 0)"
+    local sys_slr_st="" sys_nat_st=""
+    sys_slr_st="$(stat -c '%Y:%s' /usr/share/steam/compatibilitytools.d/proton-cachyos-slr/version 2>/dev/null || echo 0)"
+    sys_nat_st="$(stat -c '%Y:%s' /usr/share/steam/compatibilitytools.d/proton-cachyos-native/version 2>/dev/null || echo 0)"
     lc_st="$(stat -c '%Y:%s' "$st_root"/userdata/*/config/localconfig.vdf 2>/dev/null | tr '\n' ',' || true)"
     sc_st="$(stat -c '%Y:%s' "$st_root"/userdata/*/config/shortcuts.vdf 2>/dev/null | tr '\n' ',' || true)"
-    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
-        "$self_st" "$rules_st" "$cfg_st" "$lf_st" "$acf_st" "$slot_tgt" "$slot_ver" "$slot_meta" "$lc_st" "$sc_st"
+    printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s' \
+        "$self_st" "$rules_st" "$cfg_st" "$lf_st" "$acf_st" "$slot_tgt" "$slot_ver" "$slot_meta" "$sys_slr_st" "$sys_nat_st" "$lc_st" "$sc_st"
 }
 
 SAP_APP_CACHE_HIT=0
@@ -1952,7 +1955,7 @@ hw_cache_fingerprint() {
         drm_fp+="${f##*/}:${v}:${u//$'\n'/;}"
     done
     icd_fp="$(stat -c '%Y' /usr/share/vulkan/icd.d /etc/vulkan/icd.d /usr/lib/libvulkan_radeon.so 2>/dev/null | tr '\n' ':' || true)"
-    afmf_fp="$(stat -c '%Y' "$HOME/.local/share/vulkan/implicit_layer.d/afmf-linux.json" /usr/share/vulkan/implicit_layer.d/afmf-linux.json 2>/dev/null | tr '\n' ':' || true)"
+    afmf_fp="$(stat -c '%Y' "${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d/afmf-linux.json" "$HOME/.local/share/vulkan/implicit_layer.d/afmf-linux.json" /usr/local/share/vulkan/implicit_layer.d/afmf-linux.json /usr/share/vulkan/implicit_layer.d/afmf-linux.json 2>/dev/null | tr '\n' ':' || true)"
     printf '%s|%s|%s|%s' "$kver" "$drm_fp" "$icd_fp" "$afmf_fp"
 }
 
@@ -1988,6 +1991,7 @@ if [[ "$SAP_APP_CACHE_HIT" -eq 0 ]]; then
             AUTO_NATIVE_AGS "$AUTO_NATIVE_AGS" \
             AUTO_SHARPEN "$AUTO_SHARPEN" \
             AUTO_NET_OPT "$AUTO_NET_OPT" \
+            AUTO_CEF_FIX "$AUTO_CEF_FIX" \
             AUTO_OPTISCALER "$AUTO_OPTISCALER" \
             IS_ANTICHEAT "${IS_ANTICHEAT:-0}"
     fi
@@ -2742,7 +2746,7 @@ print(json.dumps({
         "USE_FSR4": def_fsr4,
         "USE_MLFG": "0",
         "USE_SPATIAL_SOUND": "0" if builtin_binaural == "1" else "auto",
-        "USE_OPENAL_HRTF": "0",
+        "USE_OPENAL_HRTF": "auto",
         "AUTO_HDR_SWITCH": def_hdr,
         "USE_STEAM_CONTROLLER": "auto",
         "USE_GAME_PERFORMANCE": game_performance,

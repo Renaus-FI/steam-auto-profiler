@@ -237,6 +237,14 @@ mkdir -p "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler/profiles"
 VK_BASALT_PRESET_DIR="$CONFIG_HOME/vkBasalt/presets"
 mkdir -p "$VK_BASALT_PRESET_DIR"
 
+fix_user_owner() {
+    if [[ "$(id -u)" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+        local _grp=""
+        _grp="$(id -gn "$SUDO_USER" 2>/dev/null || echo "$SUDO_USER")"
+        chown -R "${SUDO_USER}:${_grp}" "$@" 2>/dev/null || true
+    fi
+}
+
 install_vkbasalt_preset() {
     local target="$1" legacy_marker="$2" content="$3" alt_marker="${4:-}"
     local should_write=0
@@ -625,6 +633,9 @@ if [[ "$WITH_COMPLETIONS" -eq 1 ]]; then
         done
     fi
     echo "Installed shell completions ($BASH_COMP_DIR, $ZSH_COMP_DIR, $FISH_COMP_DIR)"
+    if [[ "$SYSTEM_MODE" -eq 0 ]]; then
+        fix_user_owner "$BASH_COMP_DIR" "$ZSH_COMP_DIR" "$FISH_COMP_DIR"
+    fi
 fi
 
 if [[ "$WITH_MAN" -eq 1 ]]; then
@@ -649,6 +660,10 @@ if [[ "$WITH_MAN" -eq 1 ]]; then
         done
     fi
     echo "Installed man pages to $MAN1_DIR"
+    if [[ "$SYSTEM_MODE" -eq 0 ]]; then
+        fix_user_owner "$MAN1_DIR"
+    fi
 fi
 
+fix_user_owner "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler" "$VK_BASALT_PRESET_DIR" "$DATA_HOME/steam-auto-profiler" "$APPLICATIONS_DIR/steam-auto-profiler.desktop"
 echo "Done! Test with: $TARGET_DIR/steam-auto-run --help"

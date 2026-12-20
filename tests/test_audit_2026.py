@@ -408,6 +408,66 @@ class Audit2026Tests(unittest.TestCase):
         self.assertIn("updpkgsums", res_ok.stdout)
         self.assertIn("makepkg --printsrcinfo > .SRCINFO", res_ok.stdout)
 
+    def test_rules_spatial_metadata_and_classification(self):
+        data = json.loads(RULES_JSON.read_text(encoding="utf-8"))
+        par = data["per_appid_rules"]
+        for bid in ("594650", "730", "546560", "414340", "2461850"):
+            self.assertTrue(par[bid].get("builtin_binaural"), f"Missing builtin_binaural for {bid}")
+            self.assertTrue(par[bid].get("spatial_audio_source"), f"Missing spatial_audio_source for {bid}")
+        for wid in ("1091500", "2483190", "1551360", "2357570", "2054970", "668580", "581320"):
+            self.assertEqual(par[wid].get("spatial_audio_api"), "windows-sonic", f"Missing windows-sonic for {wid}")
+            self.assertTrue(par[wid].get("spatial_audio_source"), f"Missing spatial_audio_source for {wid}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            env_hp = _isolated_env(t, {"SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"})
+            r_cp = subprocess.run([RUN_BIN, "--dry-run", "--json", "1091500"], env=env_hp, capture_output=True, text=True, check=True)
+            d_cp = json.loads(r_cp.stdout)
+            self.assertEqual(d_cp["class"], "standard")
+            self.assertEqual(d_cp["spatial_audio"]["enabled"], 1)
+
+            r_hb = subprocess.run([RUN_BIN, "--dry-run", "--json", "414340"], env=env_hp, capture_output=True, text=True, check=True)
+            d_hb = json.loads(r_hb.stdout)
+            self.assertTrue(d_hb["spatial_audio"]["builtin_binaural"])
+            self.assertEqual(d_hb["spatial_audio"]["enabled"], 0)
+
+    def test_app_cache_preserves_auto_cef_fix_for_1172620(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            env_cached = _isolated_env(t, {"SAP_NO_CACHE": "0", "SAP_FORCE_CACHE": "1"})
+            r1 = subprocess.run([DETECT_BIN, "1172620"], env=env_cached, capture_output=True, text=True, check=True)
+            self.assertIn("AUTO_CEF_FIX=1", r1.stdout)
+            self.assertIn("app=miss", r1.stdout)
+            r2 = subprocess.run([DETECT_BIN, "1172620"], env=env_cached, capture_output=True, text=True, check=True)
+            self.assertIn("AUTO_CEF_FIX=1", r2.stdout)
+            self.assertIn("app=hit", r2.stdout)
+
+    def test_steamvr_250820_explain_not_bypassed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            env = _isolated_env(t, {"SteamAppId": "250820"})
+            res = subprocess.run([RUN_BIN, "--explain", "250820"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("Steam Auto-Profiler Decision Trace: 250820", res.stdout)
+
+    def test_clean_shaders_flock_contention_skips_cleanly(self):
+        import fcntl
+        cleaner = str(ROOT / "bin" / "steam-auto-clean-shaders")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            state_dir = t / ".local" / "state" / "steam-auto-profiler"
+            state_dir.mkdir(parents=True)
+            lock_path = state_dir / "clean-shaders.lock"
+            with lock_path.open("a+", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                res = subprocess.run(
+                    [cleaner],
+                    env=_isolated_env(t),
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+            self.assertIn("already running", res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

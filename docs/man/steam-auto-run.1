@@ -33,6 +33,12 @@ When
 .B \-\-json
 is given, emit structured JSON output.
 .TP
+.BR \-\-explain " [" \fIAPPID\fR "]"
+Print a human-readable decision trace explaining why each rule,
+display path, HDR/VRR cap, upscaling, low-latency, spatial audio,
+and stability guard was chosen for
+.IR APPID .
+.TP
 .BR \-\-export\-diag " [" \fIAPPID\fR "] [" \-\-output " " \fIPATH\fR "] [" \-\-vr "]"
 Export a sanitized diagnostic report suitable for bug reports.
 .TP

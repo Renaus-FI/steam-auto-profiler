@@ -7,7 +7,7 @@ _steam_auto_clean_shaders_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    opts="-h --help -n --dry-run -u --user --hook --user-only"
+    opts="-h --help -n --dry-run --report --json -u --user --hook --user-only"
 
     case "$prev" in
         --user|-u)

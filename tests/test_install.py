@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -29,6 +30,7 @@ class InstallTests(unittest.TestCase):
             "steam-auto-ui",
             "steam-auto-clean-shaders",
             "steam-auto-proton-update",
+            "steam-auto-bench",
         )
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -63,6 +65,12 @@ class InstallTests(unittest.TestCase):
             self.assertTrue(desktop.is_file(), "Missing desktop entry")
             desktop_text = desktop.read_text(encoding="utf-8")
             self.assertIn("steam-auto-ui --gui", desktop_text)
+            self.assertIn("Categories=Game;\n", desktop_text)
+            dfv = shutil.which("desktop-file-validate")
+            if dfv:
+                res_dfv = subprocess.run([dfv, str(desktop)], text=True, capture_output=True, check=False)
+                self.assertEqual(res_dfv.returncode, 0, res_dfv.stdout + res_dfv.stderr)
+                self.assertEqual((res_dfv.stdout + res_dfv.stderr).strip(), "")
 
             res_uninstall = subprocess.run(
                 [str(ROOT / "install.sh"), "--uninstall"],
@@ -265,6 +273,7 @@ class InstallTests(unittest.TestCase):
             "steam-auto-proton-update",
             "steam-auto-ui",
             "steam-auto-clean-shaders",
+            "steam-auto-bench",
             "vr-run",
             "steam-net-boost",
         )

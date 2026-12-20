@@ -29,6 +29,7 @@ CLI_COMMANDS=(
     steam-auto-proton-update
     steam-auto-ui
     steam-auto-clean-shaders
+    steam-auto-bench
     vr-run
     steam-net-boost
 )
@@ -105,7 +106,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi
-    for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
         rm -f "$TARGET_DIR/$script"
         echo "Removed $TARGET_DIR/$script"
     done
@@ -188,7 +189,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         fi
         echo "Removed $PACMAN_HOOKS_DIR/95-steam-auto-profiler-mesa-shaders.hook"
     fi
-    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+    for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
         if [[ -e "$SYSTEM_BIN_DIR/$script" || -L "$SYSTEM_BIN_DIR/$script" ]]; then
             if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]]; then
                 rm -f "$SYSTEM_BIN_DIR/$script"
@@ -324,7 +325,7 @@ toggleKey = ${VKBASALT_TOGGLE_KEY}
 EOF
 fi
 
-for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
     install -m 755 "$REPO_DIR/bin/$script" "$TARGET_DIR/$script"
     echo "Installed $TARGET_DIR/$script"
 done
@@ -346,7 +347,7 @@ Exec=$TARGET_DIR/steam-auto-ui --gui
 TryExec=$TARGET_DIR/steam-auto-ui
 Icon=steam
 Terminal=false
-Categories=Game;Settings;System;Utility;
+Categories=Game;
 Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;
 StartupNotify=true
 StartupWMClass=steam-auto-profiler
@@ -395,7 +396,7 @@ if [[ "$WITH_NET_BOOST" -eq 1 ]]; then
         fi
         mkdir -p "$SYSTEM_BIN_DIR" "$SUDOERS_DIR" "$SYSTEM_SHARE_DIR"
         rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
-        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
             install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
             echo "Installed $SYSTEM_BIN_DIR/$script"
         done
@@ -415,7 +416,7 @@ if [[ "$WITH_NET_BOOST" -eq 1 ]]; then
         fi
         sudo rm -f "$SUDOERS_DIR/cachy-net-boost" "$SYSTEM_BIN_DIR/cachy-net-boost"
         sudo mkdir -p "$SYSTEM_BIN_DIR" "$SUDOERS_DIR" "$SYSTEM_SHARE_DIR"
-        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update; do
+        for script in steam-auto-run steam-auto-detect steam-auto-sync vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
             sudo install -m 755 "$REPO_DIR/bin/$script" "$SYSTEM_BIN_DIR/$script"
             echo "Installed $SYSTEM_BIN_DIR/$script"
         done

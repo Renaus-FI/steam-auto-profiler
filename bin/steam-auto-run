@@ -72,7 +72,8 @@ load_rules_registry() {
         "${SAP_RULES_FILE:-}" \
         "$SCRIPT_DIR/../share/rules.json" \
         "${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/rules.json" \
-        "/usr/local/share/steam-auto-profiler/rules.json"; do
+        "/usr/local/share/steam-auto-profiler/rules.json" \
+        "/usr/share/steam-auto-profiler/rules.json"; do
         if [[ -n "$cand" && -f "$cand" && -r "$cand" ]]; then
             SAP_RULES_PATH="$cand"
             break
@@ -316,6 +317,7 @@ Options:
   --configure APPID Force-open the optional configuration GUI
   --dry-run [--json] [APPID]
                     Resolve and print the launch environment without launching
+  --explain [APPID] Print a human-readable decision trace for an AppID
   --export-diag [APPID] [--output PATH] [--vr]
                     Export a sanitized diagnostic report for bug reports
   --reset APPID     Remove a saved profile
@@ -1519,6 +1521,174 @@ clean_stale_user_state() {
     )
 }
 
+run_explain() {
+    local appid="${1:-${SteamAppId:-${STEAM_COMPAT_APP_ID:-}}}"
+    if [[ -z "$appid" || "$appid" == -* ]]; then
+        echo "Usage: steam-auto-run --explain [APPID]" >&2
+        exit 2
+    fi
+    local self_bin="${BASH_SOURCE[0]}"
+    local json_out=""
+    json_out="$("$self_bin" --dry-run --json "$appid")" || return $?
+    local vk_cfg=""
+    run_host_cmd python3 - "$json_out" "${SAP_RULES_PATH:-}" "$vk_cfg" <<'PYEXPLAIN'
+import json
+import pathlib
+import sys
+
+payload = json.loads(sys.argv[1])
+rules_path = sys.argv[2].strip()
+rules = {}
+if rules_path:
+    rp = pathlib.Path(rules_path)
+    if rp.is_file():
+        try:
+            rules = json.loads(rp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            rules = {}
+
+env = payload.get("env") or {}
+feats = payload.get("features") or {}
+engines = payload.get("engines") or {}
+rec = payload.get("recovery") or {}
+audio = payload.get("spatial_audio") or {}
+guards = payload.get("guards") or []
+appid = str(payload.get("appid") or "unknown")
+game_name = payload.get("game_name") or "(unknown)"
+cls = payload.get("class") or "standard"
+runtime = payload.get("runtime_target") or "proton"
+flavor = payload.get("proton_flavor") or "unknown"
+pver = payload.get("proton_version") or "unknown"
+ptool = payload.get("proton_toolchain") or "default"
+gpu = payload.get("gpu") or "unknown"
+rdna4 = bool(payload.get("rdna4"))
+rdna3 = bool(payload.get("rdna3"))
+gpu_tier = "RDNA 4" if rdna4 else ("RDNA 3" if rdna3 else gpu.upper())
+
+per_rules = (rules.get("per_appid_rules") or {}) if isinstance(rules, dict) else {}
+ac_list = set((rules.get("anticheat_appids") or []) if isinstance(rules, dict) else [])
+rule = per_rules.get(appid)
+if isinstance(rule, dict):
+    flags = [k for k, v in rule.items() if k not in ("name", "issue") and v]
+    rule_summary = f"{rule.get('name', appid)}"
+    if rule.get("issue"):
+        rule_summary += f" [{rule['issue']}]"
+    if flags:
+        rule_summary += " (" + ", ".join(flags) + ")"
+    if rules_path:
+        rule_summary += f" via {rules_path}"
+else:
+    rule_summary = "none (heuristic classification)"
+
+ac_reason = "anticheat_appids registry" if appid in ac_list else ("heuristic" if payload.get("anticheat") else "no")
+eng_list = [k for k, v in (("UE", engines.get("unreal")), ("Godot", engines.get("godot"))) if v]
+eng_summary = ", ".join(eng_list) if eng_list else "none"
+
+print(f"=== Steam Auto-Profiler Decision Trace: {appid} ({game_name}) ===")
+print()
+print("[1] Target & Rules")
+print(f"  Class / Runtime: {cls} / {runtime} (profile source: {payload.get('profile_source', 'auto')})")
+print(f"  Rules match:     {rule_summary}")
+print(f"  Anti-cheat:      {ac_reason} | Engines: {eng_summary}")
+print()
+print("[2] Hardware & Runtime Stack")
+print(f"  GPU tier:        {gpu} ({gpu_tier})")
+print(f"  Proton:          {flavor} | version={pver} | toolchain={ptool}")
+print(f"  Scheduling:      sched_ext={payload.get('sched_ext', 'inactive')} | game-performance={payload.get('game_performance', 0)} | ntsync={payload.get('ntsync', 0)}")
+print()
+print("[3] Session, Wayland/XWayland & HDR/VRR")
+p_wayland = env.get("PROTON_ENABLE_WAYLAND", "")
+if runtime != "proton":
+    wl_winner = f"{payload.get('session', 'wayland')} (native Linux title)"
+elif p_wayland == "1":
+    sc_mode = feats.get("steam_controller_mode", "off")
+    if sc_mode == "wayland-hdr":
+        wl_winner = "native Wayland (default + Steam Controller wayland-hdr)"
+    else:
+        wl_winner = "native Wayland (winewayland.drv default)"
+else:
+    if isinstance(rule, dict) and rule.get("force_xwayland"):
+        wl_winner = "XWayland (per-AppID rule force_xwayland)"
+    elif isinstance(rule, dict) and rule.get("default_xwayland_when_affected"):
+        wl_winner = f"XWayland (per-AppID version guard {rule.get('issue', '')})"
+    elif int(rec.get("stage") or 0) >= 2:
+        wl_winner = f"XWayland (recovery Stage {rec.get('stage')}: {rec.get('mode')})"
+    else:
+        wl_winner = "XWayland (profile/caller override or X11 session)"
+print(f"  Display path:    {wl_winner}")
+print(f"  HDR:             DXVK_HDR={env.get('DXVK_HDR', '0')} (desktop hdr_state={payload.get('hdr_state', 'unknown')})")
+vrr_cap = payload.get("vrr_cap", 0)
+afmf_cap = payload.get("afmf_vrr_cap", 0)
+cap_desc = f"{vrr_cap} FPS" if vrr_cap else "uncapped"
+if feats.get("afmf") and afmf_cap:
+    cap_desc += f" (AFMF half-cap: {afmf_cap} FPS)"
+print(f"  VRR cap:         {cap_desc} | DXVK_FRAME_RATE={env.get('DXVK_FRAME_RATE', '<unset>')} | VKD3D_FRAME_RATE={env.get('VKD3D_FRAME_RATE', '<unset>')} | DXVK_FRAME_PACE={env.get('DXVK_FRAME_PACE', '<unset>')}")
+print()
+print("[4] Upscaling, Frame Generation & Low-Latency Mutual Exclusion")
+fsr4 = env.get("PROTON_FSR4_UPGRADE", "0")
+fsr4_r3 = env.get("PROTON_FSR4_RDNA3_UPGRADE", "0")
+fsr4_model = env.get("PROTON_FSR4_MODEL", "<default>")
+dxil_cfg = env.get("DXIL_SPIRV_CONFIG", "<unset>")
+print(f"  FSR 4:           UPGRADE={fsr4} | RDNA3_UPGRADE={fsr4_r3} | MODEL={fsr4_model} | DXIL_SPIRV_CONFIG={dxil_cfg}")
+if rdna3 and fsr4_model not in ("<default>", "") and "wmma_rdna3_workaround" not in dxil_cfg:
+    print("                   (wmma_rdna3_workaround stripped for explicit model per CachyOS/proton-cachyos#364)")
+print(f"  OptiScaler:      {int(bool(feats.get('optiscaler')))} | MLFG={int(bool(feats.get('mlfg')))} | AFMF={int(bool(feats.get('afmf')))} (DISABLE_AFMF={env.get('DISABLE_AFMF', '<unset>')})")
+ll_dxvk = env.get("PROTON_DXVK_LOWLATENCY", "<unset>")
+ll_vkd3d = env.get("PROTON_VKD3D_LOWLATENCY", "<unset>")
+ll_off = env.get("VKD3D_LOW_LATENCY_OFFSET", "<unset>")
+if feats.get("mlfg") or feats.get("afmf"):
+    winner = "Frame Generation opt-in (PROTON_VKD3D_LOWLATENCY yielded)"
+else:
+    winner = "Low-Latency-First (frame generation disabled by default)"
+print(f"  Winner:          {winner}")
+print(f"  Low-Latency:     DXVK={ll_dxvk} | VKD3D={ll_vkd3d} (offset={ll_off} us) | DXVK_CONFIG={env.get('DXVK_CONFIG', '<unset>')}")
+print()
+print("[5] RDNA 4 / Driver Stability Guards")
+lll = env.get("LOW_LATENCY_LAYER", "0")
+lll_why = "RDNA 4 / VKD3D low-latency safety (Korthos-Software/low_latency_layer#39)" if (lll == "0" and (rdna4 or ll_vkd3d == "1")) else "explicit/eligible"
+print(f"  Reflex layer:    LOW_LATENCY_LAYER={lll} ({lll_why})")
+print(f"  RADV flags:      RADV_PERFTEST={env.get('RADV_PERFTEST', '<unset>')} | RADV_EXPERIMENTAL={env.get('RADV_EXPERIMENTAL', '<unset>')} | radv_enable_transfer_queue={env.get('radv_enable_transfer_queue', '<unset>')}")
+print(f"  VKD3D_CONFIG:    {env.get('VKD3D_CONFIG', '<unset>')} | FL={env.get('VKD3D_FEATURE_LEVEL', '<unset>')} | SM={env.get('VKD3D_SHADER_MODEL', '<unset>')}")
+print()
+print("[6] Spatial Audio (PipeWire & OpenAL)")
+print(f"  Proton spatial:  PROTON_SPATIAL_SOUND={env.get('PROTON_SPATIAL_SOUND', '<unset>')} | WINE_SPATIAL_SOUND={env.get('WINE_SPATIAL_SOUND', '<unset>')} (reason={audio.get('reason', 'none')}, builtin_binaural={audio.get('builtin_binaural', False)})")
+print(f"  PipeWire sink:   {audio.get('sink') or '<unknown>'} -> parent: {audio.get('parent') or '<none>'}")
+print(f"  OpenAL HRTF:     ALSOFT_DRIVERS={env.get('ALSOFT_DRIVERS', '<unset>')} | ALSOFT_CONF={env.get('ALSOFT_CONF', '<unset (default off)>')}")
+print()
+print("[7] Post-Processing (vkBasalt), Overlay & Controller")
+vkb = env.get("ENABLE_VKBASALT", "0")
+vkb_cfg = env.get("VKBASALT_CONFIG_FILE", "")
+vkb_detail = "disabled"
+if vkb == "1":
+    effects = depth = toggle = ""
+    if vkb_cfg and pathlib.Path(vkb_cfg).is_file():
+        for ln in pathlib.Path(vkb_cfg).read_text(encoding="utf-8", errors="ignore").splitlines():
+            ls = ln.strip()
+            if ls.startswith("effects"):
+                effects = ls.split("=", 1)[1].strip()
+            elif ls.startswith("depthCapture"):
+                depth = ls.split("=", 1)[1].strip()
+            elif ls.startswith("toggleKey"):
+                toggle = ls.split("=", 1)[1].strip()
+    vkb_detail = f"enabled (config={vkb_cfg or '<default>'}, effects={effects or 'dls:cas'}, depthCapture={depth or 'off'}, toggleKey={toggle or 'Pause'})"
+elif fsr4 == "1" or feats.get("optiscaler"):
+    vkb_detail = "disabled (mutually excluded by active FSR 4 / OptiScaler)"
+elif cls == "competitive-anticheat":
+    vkb_detail = "disabled (competitive-anticheat default)"
+print(f"  vkBasalt:        ENABLE_VKBASALT={vkb} ({vkb_detail})")
+print(f"  Overlay / Pad:   overlay={payload.get('overlay_mode', 'disabled')} | steam_controller={feats.get('steam_controller_mode', 'off')}")
+print()
+print("[8] Cache, Recovery & Active Guards")
+print(f"  Cache status:    {payload.get('cache_status', 'bypass')}")
+print(f"  Recovery:        stage={rec.get('stage', 0)} mode={rec.get('mode', 'none')} crashes={rec.get('crashes', 0)} expired_archived={rec.get('expired_archived', False)}")
+if guards:
+    for g in guards:
+        print(f"  Guard:           {g}")
+else:
+    print("  Guard:           none")
+PYEXPLAIN
+}
+
 export_diag_bundle() {
     local appid="" out_path="" include_vr=0
     while (($#)); do
@@ -1673,6 +1843,11 @@ case "${1:-}" in
     --export-diag)
         shift
         export_diag_bundle "$@"
+        exit 0
+        ;;
+    --explain)
+        shift
+        run_explain "${1:-}"
         exit 0
         ;;
     --reapply-input)

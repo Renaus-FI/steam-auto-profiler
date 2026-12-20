@@ -8,6 +8,9 @@ steam-net-boost \- scoped low-latency gaming network QoS helper
 .IR IFACE ]
 .RB [ \-\-pid
 .IR PID ]
+.br
+.B steam-net-boost
+.BR \-h | \-\-help
 .SH DESCRIPTION
 .B steam-net-boost
 applies and restores temporary low-latency network interface settings
@@ -16,6 +19,9 @@ using per-PID reference counting.
 When a static HTB+CAKE qdisc is already active on the interface,
 it preserves that shaping configuration.
 .SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
 .TP
 .B on
 Enable the low-latency gaming network profile for the target interface

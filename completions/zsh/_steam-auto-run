@@ -7,6 +7,7 @@ _steam_auto_run() {
         '--configure[Force-open the optional configuration GUI]:appid:' \
         '--dry-run[Resolve and print launch environment without launching]' \
         '--json[Output dry-run result as JSON]' \
+        '--explain[Print a human-readable decision trace]:appid:' \
         '--export-diag[Export a sanitized diagnostic report]' \
         '(-o --output)'{-o,--output}'[Output path for --export-diag]:file:_files' \
         '--vr[Include VR diagnostics in --export-diag]' \

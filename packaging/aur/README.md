@@ -44,11 +44,13 @@ and can be enabled manually following `/usr/share/doc/$pkgname/USER_GUIDE.md`.
 ## Runtime Note: `rules.json` Lookup Order
 
 Both packages install `rules.json` to `/usr/share/steam-auto-profiler/rules.json`.
-At present, `bin/*` checks:
+All five rule-consuming tools (`steam-auto-run`, `steam-auto-detect`, `steam-auto-sync`,
+`steam-auto-ui`, and `steam-auto-proton-update`) check in order:
 
 1. `$SCRIPT_DIR/../share/rules.json` (source tree / portable layout)
 2. `${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/rules.json`
 3. `/usr/local/share/steam-auto-profiler/rules.json`
+4. `/usr/share/steam-auto-profiler/rules.json`
 
 When none of those paths exist, `bin/*` fails open cleanly using its built-in
 inline rules. To override rules locally without modifying system paths, copy

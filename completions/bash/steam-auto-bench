@@ -1,0 +1,25 @@
+# shellcheck shell=bash
+# Bash completion for steam-auto-bench
+
+_steam_auto_bench_completions() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    opts="-h --help --json --markdown --baseline-label --candidate-label --stutter-factor"
+
+    case "$prev" in
+        --baseline-label|--candidate-label|--stutter-factor)
+            return 0
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    else
+        mapfile -t COMPREPLY < <(compgen -f -X '!*.csv' -- "$cur")
+    fi
+}
+
+complete -F _steam_auto_bench_completions steam-auto-bench

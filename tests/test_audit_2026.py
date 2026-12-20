@@ -310,6 +310,104 @@ class Audit2026Tests(unittest.TestCase):
             subprocess.run([INSTALL_SH, "--uninstall"], env=env, check=True, stdout=subprocess.DEVNULL)
             self.assertFalse((t / ".local/share/steam-auto-profiler/rules.json").exists())
 
+    def test_rules_json_usr_share_fallback_present_in_all_tools(self):
+        for tool in (
+            "steam-auto-run",
+            "steam-auto-detect",
+            "steam-auto-sync",
+            "steam-auto-ui",
+            "steam-auto-proton-update",
+        ):
+            src = (ROOT / "bin" / tool).read_text(encoding="utf-8")
+            local_pos = src.find("/usr/local/share/steam-auto-profiler/rules.json")
+            usr_pos = src.find("/usr/share/steam-auto-profiler/rules.json")
+            self.assertGreater(local_pos, 0, f"Missing /usr/local/share lookup in {tool}")
+            self.assertGreater(usr_pos, local_pos, f"/usr/share lookup must follow /usr/local/share in {tool}")
+
+    def test_explain_trace_for_cyberpunk_finals_and_hunt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            r_cp = subprocess.run([RUN_BIN, "--explain", "1091500"], env=_isolated_env(t), capture_output=True, text=True, check=True)
+            self.assertIn("Decision Trace: 1091500", r_cp.stdout)
+            self.assertIn("[1] Target & Rules", r_cp.stdout)
+            self.assertIn("Low-Latency-First", r_cp.stdout)
+            self.assertIn("low_latency_layer#39", r_cp.stdout)
+
+            r_fin = subprocess.run([RUN_BIN, "--explain", "2073850"], env=_isolated_env(t), capture_output=True, text=True, check=True)
+            self.assertIn("2073850", r_fin.stdout)
+            self.assertIn("proton-cachyos#369", r_fin.stdout)
+            self.assertIn("XWayland", r_fin.stdout)
+
+            r_hunt = subprocess.run(
+                [RUN_BIN, "--explain", "594650"],
+                env=_isolated_env(t, {"SAP_DEFAULT_AUDIO_SINK": "virtual_headphones_sink"}),
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("594650", r_hunt.stdout)
+            self.assertIn("builtin_binaural=True", r_hunt.stdout)
+            self.assertIn("force_xwayland", r_hunt.stdout)
+
+    def test_clean_shaders_report_readonly_sorted_and_no_symlink_follow(self):
+        cleaner = str(ROOT / "bin" / "steam-auto-clean-shaders")
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            cache = t / ".cache"
+            mesa = cache / "mesa_shader_cache_sf"
+            radv = cache / "radv_builtin_shaders64"
+            mesa.mkdir(parents=True)
+            radv.mkdir(parents=True)
+            (mesa / "big.bin").write_bytes(b"a" * 4096)
+            (radv / "small.bin").write_bytes(b"b" * 256)
+
+            outside = t / "outside"
+            outside.mkdir()
+            (outside / "huge.bin").write_bytes(b"x" * 65536)
+            (cache / "vulkan_link").symlink_to(outside)
+
+            prism = t / ".local" / "share" / "PrismLauncher" / "shaderpacks"
+            prism.mkdir(parents=True)
+            (prism / "pack.zip").write_bytes(b"p" * 8192)
+
+            steam_sc = t / ".local" / "share" / "Steam" / "steamapps" / "shadercache" / "1091500"
+            steam_sc.mkdir(parents=True)
+            (steam_sc / "foz.bin").write_bytes(b"s" * 2048)
+
+            env = _isolated_env(t)
+            res_json = subprocess.run([cleaner, "--report", "--json"], env=env, capture_output=True, text=True, check=True)
+            doc = json.loads(res_json.stdout)
+            self.assertEqual(doc["schema_version"], 1)
+            sizes = [it["bytes"] for it in doc["items"]]
+            self.assertEqual(sizes, sorted(sizes, reverse=True))
+            paths = [it["path"] for it in doc["items"]]
+            self.assertTrue(any("mesa_shader_cache_sf" in p for p in paths))
+            self.assertTrue(any("1091500" in p for p in paths))
+            self.assertFalse(any("PrismLauncher" in p for p in paths))
+            self.assertFalse(any("vulkan_link" in p or "outside" in p for p in paths))
+            self.assertEqual(doc["total_bytes"], 4096 + 2048 + 256)
+
+            res_txt = subprocess.run([cleaner, "--report"], env=env, capture_output=True, text=True, check=True)
+            self.assertIn("Shader Cache Report", res_txt.stdout)
+            self.assertTrue((mesa / "big.bin").exists())
+            self.assertTrue((steam_sc / "foz.bin").exists())
+
+    def test_prepare_release_script_dry_run_and_validation(self):
+        script = str(ROOT / "scripts" / "prepare-release.sh")
+        res_help = subprocess.run([script, "--help"], capture_output=True, text=True, check=False)
+        self.assertEqual(res_help.returncode, 0)
+        self.assertIn("prepare-release.sh", res_help.stdout)
+
+        res_bad = subprocess.run([script, "2.6.1"], capture_output=True, text=True, check=False)
+        self.assertEqual(res_bad.returncode, 2)
+
+        res_missing = subprocess.run([script, "--skip-checks", "v99.0.0"], capture_output=True, text=True, check=False)
+        self.assertEqual(res_missing.returncode, 1)
+
+        res_ok = subprocess.run([script, "--skip-checks", "v2.6.1"], capture_output=True, text=True, check=True)
+        self.assertIn("git tag -a v2.6.1", res_ok.stdout)
+        self.assertIn("gh release create v2.6.1", res_ok.stdout)
+        self.assertIn("updpkgsums", res_ok.stdout)
+        self.assertIn("makepkg --printsrcinfo > .SRCINFO", res_ok.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

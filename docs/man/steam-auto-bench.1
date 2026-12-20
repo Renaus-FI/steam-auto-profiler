@@ -1,0 +1,51 @@
+.TH STEAM\-AUTO\-BENCH 1 "December 2026" "steam-auto-profiler" "User Commands"
+.SH NAME
+steam-auto-bench \- compare MangoHud and frame-time CSV benchmark runs
+.SH SYNOPSIS
+.B steam-auto-bench
+.RI [ OPTIONS ]
+.I BASELINE_CSV
+.RI [ CANDIDATE_CSV ]
+.SH DESCRIPTION
+.B steam-auto-bench
+parses MangoHud CSV benchmark logs (including metadata preamble rows
+and header variations) or plain frame-time CSV files using only the
+Python standard library.
+When a single file is supplied, it prints summary metrics.
+When two files are supplied, it prints an A/B comparison table with
+percentage deltas for average FPS, median FPS, 1% and 0.1% lows,
+p95/p99 frame times, and stutter spikes.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the help message and exit.
+.TP
+.B \-\-json
+Output structured JSON results.
+.TP
+.B \-\-markdown
+Output a GitHub Flavored Markdown table.
+.TP
+.BI \-\-baseline\-label " LABEL"
+Override the display label for the baseline run.
+.TP
+.BI \-\-candidate\-label " LABEL"
+Override the display label for the candidate run.
+.TP
+.BI \-\-stutter\-factor " FLOAT"
+Set the stutter spike threshold as a multiple of median frame time
+in milliseconds (default:
+.BR 2.0 ).
+.SH EXAMPLES
+.PP
+Compare a GCC Proton run against an LLVM Proton run as Markdown:
+.PP
+.RS
+.nf
+steam\-auto\-bench \-\-markdown \-\-baseline\-label gcc \-\-candidate\-label llvm base.csv cand.csv
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-ui (1),
+.BR mangohud (1)

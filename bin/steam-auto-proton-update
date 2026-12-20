@@ -55,6 +55,7 @@ def _load_rules_registry() -> dict[str, Any]:
         script_dir.parent / "share" / "rules.json",
         data_base / "steam-auto-profiler" / "rules.json",
         Path("/usr/local/share/steam-auto-profiler/rules.json"),
+        Path("/usr/share/steam-auto-profiler/rules.json"),
     ])
     for cand in candidates:
         try:

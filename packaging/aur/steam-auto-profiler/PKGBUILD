@@ -37,6 +37,7 @@ package() {
         steam-auto-proton-update
         steam-auto-ui
         steam-auto-clean-shaders
+        steam-auto-bench
         vr-run
         steam-net-boost
     )
@@ -67,7 +68,7 @@ Exec=/usr/bin/steam-auto-ui --gui
 TryExec=/usr/bin/steam-auto-ui
 Icon=steam
 Terminal=false
-Categories=Game;Settings;System;Utility;
+Categories=Game;
 Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;
 StartupNotify=true
 StartupWMClass=steam-auto-profiler

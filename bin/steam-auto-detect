@@ -43,7 +43,8 @@ load_rules_registry() {
         "${SAP_RULES_FILE:-}" \
         "$SCRIPT_DIR/../share/rules.json" \
         "${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/rules.json" \
-        "/usr/local/share/steam-auto-profiler/rules.json"; do
+        "/usr/local/share/steam-auto-profiler/rules.json" \
+        "/usr/share/steam-auto-profiler/rules.json"; do
         if [[ -n "$cand" && -f "$cand" && -r "$cand" ]]; then
             SAP_RULES_PATH="$cand"
             break

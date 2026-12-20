@@ -15,6 +15,7 @@ COMMANDS = (
     "steam-auto-proton-update",
     "steam-auto-ui",
     "steam-auto-clean-shaders",
+    "steam-auto-bench",
     "vr-run",
     "steam-net-boost",
 )
@@ -136,14 +137,15 @@ class I18nDocsAndPackagingTests(unittest.TestCase):
 
     def test_shell_completions_exist_and_parse(self):
         key_flags = {
-            "steam-auto-run": ("--dry-run", "--json", "--export-diag", "--doctor", "--clean-stale"),
+            "steam-auto-run": ("--dry-run", "--json", "--explain", "--export-diag", "--doctor", "--clean-stale"),
             "steam-auto-detect": ("--inspect", "--json", "--audio-info"),
             "steam-auto-sync": ("--sanitize", "--report", "--keep-backups"),
             "steam-auto-proton-update": ("--toolchain", "--set-toolchain", "--audit-contract"),
             "steam-auto-ui": ("--gui", "--tui", "--check", "--lang"),
-            "steam-auto-clean-shaders": ("--dry-run", "--user", "--hook"),
+            "steam-auto-clean-shaders": ("--dry-run", "--report", "--json", "--user", "--hook"),
+            "steam-auto-bench": ("--json", "--markdown", "--baseline-label", "--candidate-label"),
             "vr-run": ("--dry-run",),
-            "steam-net-boost": ("status", "--iface", "--pid"),
+            "steam-net-boost": ("status", "--iface", "--pid", "-h", "--help"),
         }
         shellcheck = shutil.which("shellcheck")
         zsh = shutil.which("zsh")
@@ -157,7 +159,12 @@ class I18nDocsAndPackagingTests(unittest.TestCase):
                 self.assertTrue(path.is_file(), f"Missing completion: {path}")
                 content = path.read_text(encoding="utf-8")
                 for flag in key_flags[cmd]:
-                    expected = f"-l {flag[2:]}" if path == fish_f and flag.startswith("--") else flag
+                    if path == fish_f and flag.startswith("--"):
+                        expected = f"-l {flag[2:]}"
+                    elif path == fish_f and len(flag) == 2 and flag.startswith("-"):
+                        expected = f"-s {flag[1:]}"
+                    else:
+                        expected = flag
                     self.assertIn(expected, content, f"Missing {expected!r} in {path}")
 
             res_b = subprocess.run(["bash", "-n", str(bash_f)], text=True, capture_output=True, check=False)

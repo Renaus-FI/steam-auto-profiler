@@ -7,7 +7,7 @@ _steam_auto_run_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    opts="-h --help -i --inspect --configure --dry-run --json --export-diag --output -o --vr --reset --list-profiles --last-log --doctor --check-system --clean-stale --reapply-input --ui"
+    opts="-h --help -i --inspect --configure --dry-run --json --explain --export-diag --output -o --vr --reset --list-profiles --last-log --doctor --check-system --clean-stale --reapply-input --ui"
 
     case "$prev" in
         --output|-o)

@@ -90,6 +90,22 @@ write_state_atomic() {
 }
 parse() {
     [[ $# -gt 0 ]] || { usage; exit 2; }
+    if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+        cat <<'EOF'
+Usage: steam-net-boost {on|off|status} [--iface IFACE] [--pid PID]
+
+Commands:
+  on       Enable session low-latency QoS (preserves static CAKE / HTB+CAKE)
+  off      Release session reference and restore prior qdisc/EEE/txqueuelen
+  status   Read-only status check for the target network interface
+
+Options:
+  --iface IFACE  Target network interface (defaults to primary IPv4 route)
+  --pid PID      Session PID used for ref-counted pidfiles
+  -h, --help     Show this help message and exit
+EOF
+        exit 0
+    fi
     MODE="$1"; shift
     [[ "$MODE" == on || "$MODE" == off || "$MODE" == status ]] || { usage; exit 2; }
     while (($#)); do

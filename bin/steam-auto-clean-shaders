@@ -18,6 +18,8 @@ else
 fi
 
 DRY_RUN=0
+REPORT_MODE=0
+JSON_MODE=0
 HOOK_MODE=0
 USER_ONLY_MODE=0
 TARGET_USER=""
@@ -29,7 +31,9 @@ Usage:
 
 Options:
   --dry-run, -n        Preview shader caches that would be removed without deleting
-  --user, -u <USER>    Clean shader caches for a specific Linux user
+  --report             Read-only shader cache size report sorted largest-first
+  --json               Output --report results as structured JSON
+  --user, -u <USER>    Clean or report shader caches for a specific Linux user
   --hook               Run in automated pacman post-transaction hook mode
   --help, -h           Show this help message
 
@@ -48,6 +52,14 @@ while (($#)); do
     case "$1" in
         --dry-run|-n)
             DRY_RUN=1
+            shift
+            ;;
+        --report)
+            REPORT_MODE=1
+            shift
+            ;;
+        --json)
+            JSON_MODE=1
             shift
             ;;
         --hook)
@@ -277,10 +289,265 @@ clean_user_shaders() {
     (( prev_nullglob == 1 )) || shopt -u nullglob
 }
 
+report_user_shaders() {
+    local username="$1" user_home="$2"
+    local current_user
+    current_user="$(id -un)"
+    if [[ -z "$user_home" || ! -d "$user_home" ]]; then
+        echo "[WARN] Home directory not found for user ${username}: ${user_home:-<empty>}" >&2
+        return 0
+    fi
+    local user_cache
+    if [[ "$username" == "$current_user" && -n "${XDG_CACHE_HOME:-}" ]]; then
+        user_cache="$XDG_CACHE_HOME"
+    else
+        user_cache="$user_home/.cache"
+    fi
+    local steam_running=0
+    if is_steam_running "$username"; then
+        steam_running=1
+    fi
+    local -a libs=()
+    local lib
+    while IFS= read -r lib; do
+        [[ -n "$lib" ]] && libs+=("$lib")
+    done < <(discover_steam_libraries "$user_home")
+
+    python3 - "$user_cache" "$steam_running" "$JSON_MODE" "${libs[@]}" <<'PYREPORT'
+import fnmatch
+import json
+import os
+import sys
+
+user_cache = sys.argv[1]
+steam_running = sys.argv[2] == "1"
+json_mode = sys.argv[3] == "1"
+steam_libs = sys.argv[4:]
+
+def is_protected(path: str) -> bool:
+    low = path.lower()
+    return ("prismlauncher" in low) or low.endswith("/shaderpacks") or ("/shaderpacks/" in low)
+
+def human_size(num: int) -> str:
+    val = float(num)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if val < 1024.0 or unit == "TiB":
+            return f"{int(val)} B" if unit == "B" else f"{val:.2f} {unit}"
+        val /= 1024.0
+    return f"{val:.2f} TiB"
+
+def measure_path(path: str) -> tuple[int, int]:
+    """Measure regular files without following symlinks and deduplicate hardlinks."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0, 0
+    if os.path.islink(path) or is_protected(path):
+        return 0, 0
+    if os.path.isfile(path):
+        return st.st_size, 1
+    if not os.path.isdir(path):
+        return 0, 0
+
+    total = 0
+    files = 0
+    seen_inodes: set[tuple[int, int]] = set()
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    ep = entry.path
+                    if is_protected(ep):
+                        continue
+                    try:
+                        est = entry.stat(follow_symlinks=False)
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(ep)
+                        elif entry.is_file(follow_symlinks=False):
+                            key = (est.st_dev, est.st_ino)
+                            if key not in seen_inodes:
+                                seen_inodes.add(key)
+                                total += est.st_size
+                                files += 1
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total, files
+
+items: list[dict[str, object]] = []
+seen_paths: set[str] = set()
+
+def add_item(path: str, category: str) -> None:
+    norm = os.path.normpath(path)
+    if norm in seen_paths or is_protected(norm):
+        return
+    try:
+        if os.path.islink(norm):
+            return
+        os.lstat(norm)
+    except OSError:
+        return
+    seen_paths.add(norm)
+    size_b, count_f = measure_path(norm)
+    if count_f == 0 and size_b == 0:
+        return
+    items.append({
+        "category": category,
+        "path": norm,
+        "bytes": size_b,
+        "human": human_size(size_b),
+        "files": count_f,
+    })
+
+def classify_driver(name: str) -> str:
+    low = name.lower()
+    if low.startswith("vkd3d"):
+        return "vkd3d"
+    if low.startswith("dxvk"):
+        return "dxvk"
+    return "driver-cache"
+
+driver_patterns = (
+    "mesa_shader_cache*",
+    "radv*",
+    "vulkan*",
+    "AMD",
+    "qtshadercache*",
+    "dxvk*",
+    "vkd3d*",
+)
+if os.path.isdir(user_cache):
+    try:
+        with os.scandir(user_cache) as it:
+            for entry in it:
+                if entry.is_symlink():
+                    continue
+                if any(fnmatch.fnmatch(entry.name, pat) for pat in driver_patterns):
+                    add_item(entry.path, classify_driver(entry.name))
+    except OSError:
+        pass
+
+def scan_files(root: str, max_depth: int, category_fn) -> None:
+    if not os.path.isdir(root) or os.path.islink(root):
+        return
+    stack = [(root, 0)]
+    while stack:
+        cur, depth = stack.pop()
+        if depth > max_depth or is_protected(cur):
+            continue
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    ep = entry.path
+                    low_name = entry.name.lower()
+                    if entry.is_dir(follow_symlinks=False):
+                        if "prismlauncher" in low_name or low_name == "shaderpacks":
+                            continue
+                        if depth < max_depth:
+                            stack.append((ep, depth + 1))
+                    elif entry.is_file(follow_symlinks=False):
+                        cat = category_fn(low_name)
+                        if cat:
+                            add_item(ep, cat)
+        except OSError:
+            continue
+
+def match_cache_file(low_name: str) -> str | None:
+    if low_name.startswith("vkd3d-proton.cache"):
+        return "vkd3d"
+    if low_name.endswith(".dxvk-cache"):
+        return "dxvk"
+    if low_name.endswith(".ushaderprecache") or ("pipelinecache" in low_name and low_name.endswith(".upipelinecache")):
+        return "unreal-cache"
+    return None
+
+for lib in steam_libs:
+    sc_root = os.path.join(lib, "steamapps", "shadercache")
+    if os.path.isdir(sc_root) and not os.path.islink(sc_root):
+        try:
+            with os.scandir(sc_root) as it:
+                for entry in it:
+                    if entry.is_symlink():
+                        continue
+                    add_item(entry.path, "steam-shadercache")
+        except OSError:
+            pass
+
+    cd_root = os.path.join(lib, "steamapps", "compatdata")
+    if os.path.isdir(cd_root) and not os.path.islink(cd_root):
+        try:
+            with os.scandir(cd_root) as apps:
+                for app_entry in apps:
+                    if app_entry.is_symlink() or not app_entry.is_dir(follow_symlinks=False):
+                        continue
+                    users_dir = os.path.join(app_entry.path, "pfx", "drive_c", "users")
+                    if not os.path.isdir(users_dir) or os.path.islink(users_dir):
+                        continue
+                    with os.scandir(users_dir) as u_it:
+                        for u_entry in u_it:
+                            if u_entry.is_symlink() or not u_entry.is_dir(follow_symlinks=False):
+                                continue
+                            local_dir = os.path.join(u_entry.path, "AppData", "Local")
+                            if not os.path.isdir(local_dir) or os.path.islink(local_dir):
+                                continue
+                            for rel, cat in (
+                                ("D3DSCache", "directx-cache"),
+                                ("AMD/DxCache", "amd-dxcache"),
+                                ("AMD/DxcCache", "amd-dxccache"),
+                                ("AMD/GLCache", "amd-glcache"),
+                                ("AMD/VkCache", "amd-vkcache"),
+                                ("NVIDIA/DXCache", "nvidia-dxcache"),
+                                ("NVIDIA/GLCache", "nvidia-glcache"),
+                            ):
+                                add_item(os.path.join(local_dir, rel), cat)
+                            scan_files(local_dir, 4, match_cache_file)
+        except OSError:
+            pass
+
+    common_root = os.path.join(lib, "steamapps", "common")
+    scan_files(common_root, 3, match_cache_file)
+
+items.sort(key=lambda x: (-int(x["bytes"]), str(x["path"])))
+total_bytes = sum(int(x["bytes"]) for x in items)
+total_files = sum(int(x["files"]) for x in items)
+
+if json_mode:
+    print(json.dumps({
+        "schema_version": 1,
+        "steam_running": steam_running,
+        "total_bytes": total_bytes,
+        "total_human": human_size(total_bytes),
+        "total_files": total_files,
+        "items": items,
+    }, indent=2))
+else:
+    print("=== Shader Cache Report (read-only, largest-first) ===")
+    if steam_running:
+        print("Note: Steam is currently running (report is read-only; no files modified).")
+    if not items:
+        print("No shader cache entries found.")
+    else:
+        print(f"{'SIZE':>10}  {'CATEGORY':<18}  {'FILES':>7}  PATH")
+        print(f"{'-' * 10}  {'-' * 18}  {'-' * 7}  {'-' * 4}")
+        for it in items:
+            print(f"{it['human']:>10}  {it['category']:<18}  {it['files']:>7}  {it['path']}")
+    print(f"Total: {human_size(total_bytes)} ({total_files} file(s) across {len(items)} location(s))")
+PYREPORT
+}
+
 run_as_target_user() {
     local target_user="$1" target_home="$2"
     local -a extra_args=(--user-only)
     [[ "$DRY_RUN" -eq 1 ]] && extra_args+=(--dry-run)
+    [[ "$REPORT_MODE" -eq 1 ]] && extra_args+=(--report)
+    [[ "$JSON_MODE" -eq 1 ]] && extra_args+=(--json)
     [[ "$HOOK_MODE" -eq 1 ]] && extra_args+=(--hook)
     if [[ "$(id -u)" -eq 0 && "$target_user" != "root" && "$USER_ONLY_MODE" -eq 0 ]]; then
         local self_path
@@ -296,10 +563,14 @@ run_as_target_user() {
         echo "[WARN] Neither runuser nor su available; skipping root-privileged cleanup for user '${target_user}' to prevent symlink traversal." >&2
         return 0
     fi
-    clean_user_shaders "$target_user" "$target_home"
+    if [[ "$REPORT_MODE" -eq 1 ]]; then
+        report_user_shaders "$target_user" "$target_home"
+    else
+        clean_user_shaders "$target_user" "$target_home"
+    fi
 }
 
-if [[ "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+if [[ "$REPORT_MODE" -eq 0 && "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
     _sap_clean_lock_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/steam-auto-profiler"
     mkdir -p "$_sap_clean_lock_dir" 2>/dev/null || true
     exec 8>"$_sap_clean_lock_dir/clean-shaders.lock" 2>/dev/null || true
@@ -333,10 +604,16 @@ elif [[ "$(id -u)" -eq 0 ]]; then
         done < <(getent passwd 2>/dev/null || cat /etc/passwd)
     fi
 else
-    clean_user_shaders "$CURRENT_USER" "${HOME:-}"
+    if [[ "$REPORT_MODE" -eq 1 ]]; then
+        report_user_shaders "$CURRENT_USER" "${HOME:-}"
+    else
+        clean_user_shaders "$CURRENT_USER" "${HOME:-}"
+    fi
 fi
 
-if [[ "$DRY_RUN" -eq 1 ]]; then
+if [[ "$REPORT_MODE" -eq 1 ]]; then
+    exit 0
+elif [[ "$DRY_RUN" -eq 1 ]]; then
     echo "Dry-run complete (${CLEANED_COUNT} item(s) matched)."
 else
     echo "Shader cache cleanup complete (${CLEANED_COUNT} item(s) removed)."

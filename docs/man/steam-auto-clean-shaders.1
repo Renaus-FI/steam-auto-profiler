@@ -22,6 +22,14 @@ Show the help message and exit.
 .BR \-n ", " \-\-dry\-run
 Preview shader cache directories that would be removed without deleting.
 .TP
+.B \-\-report
+Print a read-only shader cache size report sorted largest-first
+without deleting files or following symlinks.
+.TP
+.B \-\-json
+Emit structured JSON when used with
+.BR \-\-report .
+.TP
 .BR \-u ", " \-\-user " " \fIUSER\fR
 Clean shader caches for a specific Linux user.
 .TP

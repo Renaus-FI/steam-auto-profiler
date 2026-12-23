@@ -393,8 +393,8 @@ if [[ "$WITH_NET_BOOST" -eq 1 ]]; then
         exit 1
     fi
     _sudoers_tmp="$(mktemp)"
-    chmod 440 "$_sudoers_tmp"
     printf '%s ALL=(root) NOPASSWD: %s/steam-net-boost\n' "$USER_NAME" "$SYSTEM_BIN_DIR" >"$_sudoers_tmp"
+    chmod 440 "$_sudoers_tmp"
     if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" && -n "${STEAM_AUTO_PROFILER_SUDOERS_DIR:-}" ]]; then
         if command -v visudo >/dev/null 2>&1; then
             if ! visudo -cf "$_sudoers_tmp"; then

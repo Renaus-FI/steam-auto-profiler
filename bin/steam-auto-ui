@@ -92,17 +92,24 @@ LOCK_AFMF_APPIDS = {
     for aid, cfg in _PER_APPID_RULES.items()
     if isinstance(cfg, dict) and cfg.get("lock_afmf")
 } or {"594650", "2483190", "548430", "2668510", "1174180"}
-RETIRED_PROTON_VARS = set(
+RETIRED_PROTON_VARS = {
     str(x)
     for x in (
         RULES_REGISTRY.get("retired_proton_vars")
         or (
             "PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST",
-            "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV",
             "PROTON_FSR3_UPGRADE", "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING",
         )
     )
-)
+} | {
+    str(x)
+    for x in (
+        RULES_REGISTRY.get("debug_only_proton_vars")
+        or (
+            "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV",
+        )
+    )
+}
 _PREVIEW_ENV_ALLOW_RE = re.compile(
     r"(USE_[A-Z0-9_]+|AUTO_HDR_SWITCH|AUTO_PRESET|SHARPEN_PRESET|VRR_CAP|PROTON_[A-Z0-9_]+|"
     r"WINE_SPATIAL_SOUND|WINE_AUDIO_DRIVER|FSR4_MODEL|SPATIAL_SOUND|OPENAL_HRTF|ALSOFT_CONF|"

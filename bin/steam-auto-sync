@@ -144,11 +144,15 @@ RETIRED_PROTON_VARS = set(
         "PROTON_ENABLE_HDR",
         "PROTON_VKREFLEX",
         "PROTON_MEDIA_USE_GST",
-        "PROTON_MEDIA_FORCE_GST",
-        "PROTON_ENABLE_MEDIACONV",
         "PROTON_FSR3_UPGRADE",
         "PROTON_VKD3D_HEAP",
         "WINEPULSE_FAST_POLLING",
+    )
+) | set(
+    RULES_REGISTRY.get("debug_only_proton_vars")
+    or (
+        "PROTON_MEDIA_FORCE_GST",
+        "PROTON_ENABLE_MEDIACONV",
     )
 )
 IGNORED_APPIDS = set(

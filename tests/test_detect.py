@@ -789,6 +789,77 @@ class DetectTests(unittest.TestCase):
         self.assertNotIn("wow64", rep_drg["proton_add_config"].split(","))
         self.assertNotIn("lowlatencylayer", rep_drg["proton_add_config"].split(","))
 
+    def test_not_vr_rules_black_mesa_hitman_and_explicit_vr_override(self):
+        self.create_game("362890", "Black Mesa", files=("bms.exe", "bin/openvr_api.dll"))
+        rep_bm = self.classify("362890")
+        self.assertFalse(rep_bm["is_vr"])
+        self.assertEqual(rep_bm["class"], "standard")
+
+        self.create_game(
+            "1659040",
+            "HITMAN 3",
+            files=("Launcher.exe", "Retail/openvr_api.dll", "Retail/nvngx_dlss.dll"),
+        )
+        rep_hm = self.classify("1659040")
+        self.assertFalse(rep_hm["is_vr"])
+        self.assertEqual(rep_hm["class"], "legacy-upscaler")
+
+        lc = self.steam / "userdata" / "12345" / "config" / "localconfig.vdf"
+        lc.parent.mkdir(parents=True, exist_ok=True)
+        lc.write_text(
+            '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"apps"\n\t\t\t\t{\n\t\t\t\t\t"1659040"\n\t\t\t\t\t{\n\t\t\t\t\t\t"LaunchOptions"\t\t"vr-run %command%"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n',
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env["HOME"] = str(self.home)
+        env["SAP_NO_CACHE"] = "1"
+        rep_hm_vr = json.loads(subprocess.run(
+            [str(DETECT), "--json", "1659040"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertTrue(rep_hm_vr["is_vr"])
+        self.assertEqual(rep_hm_vr["class"], "vr")
+
+    def test_active_matter_native_linux_multi_depot_and_explicit_proton_pin(self):
+        self.create_game(
+            "2887580",
+            "Active Matter",
+            files=(
+                "BattlEye/BEService_x64.exe",
+                "launcher.exe",
+                "bpreport.exe",
+                "linux64/libsteam_api.so",
+                "linux64/BEClient_x64.so",
+            ),
+        )
+        acf = self.apps / "appmanifest_2887580.acf"
+        acf.write_text(
+            '"AppState"\n{\n\t"appid"\t\t"2887580"\n\t"installdir"\t\t"Active_Matter"\n\t"name"\t\t"Active Matter"\n\t"InstallScripts"\n\t{\n\t\t"2887583"\t\t"active_matter_firewall_linux.vdf"\n\t}\n}\n',
+            encoding="utf-8",
+        )
+        cfg_vdf = self.steam / "config" / "config.vdf"
+        cfg_vdf.parent.mkdir(parents=True, exist_ok=True)
+        cfg_vdf.write_text(
+            '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-auto-slr"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n',
+            encoding="utf-8",
+        )
+        env = os.environ.copy()
+        env["HOME"] = str(self.home)
+        env["SAP_NO_CACHE"] = "1"
+        rep_nat = json.loads(subprocess.run(
+            [str(DETECT), "--json", "2887580"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertEqual(rep_nat["runtime"], "native_linux")
+        self.assertEqual(rep_nat["proton_flavor"], "native")
+
+        cfg_vdf.write_text(
+            '"InstallConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"CompatToolMapping"\n\t\t\t\t{\n\t\t\t\t\t"0"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-auto-slr"\n\t\t\t\t\t}\n\t\t\t\t\t"2887580"\n\t\t\t\t\t{\n\t\t\t\t\t\t"name"\t\t"proton-cachyos-auto-slr"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n',
+            encoding="utf-8",
+        )
+        rep_pin = json.loads(subprocess.run(
+            [str(DETECT), "--json", "2887580"], env=env, text=True, capture_output=True, check=True
+        ).stdout)
+        self.assertEqual(rep_pin["runtime"], "proton")
+
     def test_v243_optiscaler_afmf_mutual_exclusion_and_recovery_visibility(self):
         drm = self.home / "drm-rdna4-excl"
         dev = drm / "card0" / "device"

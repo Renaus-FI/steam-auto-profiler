@@ -87,8 +87,13 @@ RETIRED_PROTON_VARS: set[str] = set(
     RULES_REGISTRY.get("retired_proton_vars")
     or (
         "PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST",
-        "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV",
         "PROTON_FSR3_UPGRADE", "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING",
+    )
+)
+DEBUG_ONLY_PROTON_VARS: set[str] = set(
+    RULES_REGISTRY.get("debug_only_proton_vars")
+    or (
+        "PROTON_ENABLE_MEDIACONV", "PROTON_MEDIA_FORCE_GST",
     )
 )
 
@@ -136,7 +141,7 @@ def audit_proton_contract(
     check_set = managed - always_external
     missing_managed = sorted(check_set - found)
     retired_present = sorted(retired & found)
-    known_all = managed | retired
+    known_all = managed | retired | DEBUG_ONLY_PROTON_VARS
     new_upstream = sorted(v for v in found if v not in known_all and not v.startswith(("PROTON_LOG", "PROTON_CRASH_", "PROTON_REMOTE_", "PROTON_AUDIO_", "PROTON_VIDEO_", "PROTON_NVIDIA_", "PROTON_HIDE_", "PROTON_NO_", "PROTON_HEAP_", "PROTON_MEDIACONV_")))
     return {
         "checked": True,

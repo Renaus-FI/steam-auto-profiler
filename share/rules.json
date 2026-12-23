@@ -84,11 +84,13 @@
     "PROTON_ENABLE_HDR",
     "PROTON_VKREFLEX",
     "PROTON_MEDIA_USE_GST",
-    "PROTON_MEDIA_FORCE_GST",
-    "PROTON_ENABLE_MEDIACONV",
     "PROTON_FSR3_UPGRADE",
     "PROTON_VKD3D_HEAP",
     "WINEPULSE_FAST_POLLING"
+  ],
+  "debug_only_proton_vars": [
+    "PROTON_ENABLE_MEDIACONV",
+    "PROTON_MEDIA_FORCE_GST"
   ],
   "managed_proton_vars": [
     "PROTON_ENABLE_WAYLAND",
@@ -261,6 +263,20 @@
       "name": "Defilade Demo",
       "engine": "godot",
       "godot_windows_guard": true
+    },
+    "362890": {
+      "name": "Black Mesa",
+      "not_vr": true
+    },
+    "1659040": {
+      "name": "HITMAN World of Assassination",
+      "not_vr": true,
+      "hybrid_vr": true
+    },
+    "2887580": {
+      "name": "Active Matter",
+      "anticheat": "BattlEye (native Linux)",
+      "native_linux_preferred": true
     }
   }
 }

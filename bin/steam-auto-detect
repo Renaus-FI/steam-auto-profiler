@@ -34,6 +34,7 @@ SAP_RULE_TOOL_APPIDS_PIPE='480|4690330|228980|975370|1070560|1161040|1391110|162
 SAP_RULE_COMPAT_TOOL_APPIDS_PIPE='1070560|1161040|1391110|1493710|1628350|1826330|2180100|2805730|3086180|4183110|4628710|4690330'
 SAP_RULE_BUILTIN_BINAURAL_PIPE='594650|730|546560|414340|2461850'
 SAP_RULE_NO_BLEEDING_EDGE_PIPE='594650|2483190|548430|1172620|2668510|1174180'
+SAP_RULE_NOT_VR_PIPE='548430|362890|1659040'
 SAP_RULE_FINALS_RE='11\.0-2026120[34]'
 SAP_RULES_PATH=""
 
@@ -86,6 +87,7 @@ ex = [str(x) for x in data.get("tool_or_2d_extra_appids", []) if str(x)]
 par = data.get("per_appid_rules", {})
 bin_ids = [str(k) for k, v in par.items() if isinstance(v, dict) and v.get("builtin_binaural")]
 nbe_ids = [str(k) for k, v in par.items() if isinstance(v, dict) and v.get("no_bleeding_edge")]
+not_vr_ids = [str(k) for k, v in par.items() if isinstance(v, dict) and v.get("not_vr")]
 finals_re = str(par.get("2073850", {}).get("affected_version_regex", r"11\.0-2026120[34]"))
 tools = sorted(set(ig + ex), key=lambda s: int(s) if s.isdigit() else 0)
 compat = sorted({x for x in ig if x not in ("480", "228980", "250820")}, key=lambda s: int(s) if s.isdigit() else 0)
@@ -109,6 +111,8 @@ if bin_ids:
     print(f"SAP_RULE_BUILTIN_BINAURAL_PIPE={shlex.quote('|'.join(bin_ids))}")
 if nbe_ids:
     print(f"SAP_RULE_NO_BLEEDING_EDGE_PIPE={shlex.quote('|'.join(nbe_ids))}")
+if not_vr_ids:
+    print(f"SAP_RULE_NOT_VR_PIPE={shlex.quote('|'.join(not_vr_ids))}")
 print(f"SAP_RULE_FINALS_RE={shlex.quote(finals_re)}")
 PY
 )"
@@ -330,6 +334,9 @@ AUTO_PROTON_TOOLCHAIN="gcc"
 AUTO_NTSYNC_AVAILABLE=0
 AUTO_GAME_PERFORMANCE=1
 AUTO_IS_VR=0
+AUTO_EXPLICIT_VR=0
+LINUX_NATIVE_MATCH=""
+WIN_GAME_EXE_MATCH=""
 AUTO_HAS_DLSS=0
 AUTO_HAS_XESS=0
 AUTO_HAS_FSR=0
@@ -1160,6 +1167,9 @@ if [[ "$SAP_APP_CACHE_HIT" -eq 0 && -n "$APPID" ]]; then
             { grep -m1 '"installdir"' "$acf" 2>/dev/null || true; } \
                 | sed -E 's/.*"installdir"[[:space:]]+"([^"]+)".*/\1/'
         )
+        if grep -qiE '"[0-9]+"[[:space:]]+"[^"]*linux[^"]*\.vdf"' "$acf" 2>/dev/null; then
+            LINUX_NATIVE_MATCH="$acf"
+        fi
         if [[ -n "$install_dir" ]] && is_safe_game_dir "$lib/steamapps/common/$install_dir"; then
             GAME_DIR="$lib/steamapps/common/$install_dir"
         fi
@@ -1286,6 +1296,7 @@ PY
                   "$SHORTCUT_LAUNCH_OPTS" =~ (^|[[:space:]])([^[:space:]]*/)?vr-run([[:space:]]|$) ||
                   "$SHORTCUT_LAUNCH_OPTS" =~ (^|[[:space:]])--?vr([[:space:]]|$) ]]; then
                 AUTO_IS_VR=1
+                AUTO_EXPLICIT_VR=1
             fi
         fi
     fi
@@ -1385,6 +1396,7 @@ PY
         )"
         if [[ "$steam_launch_vr" == "1" ]]; then
             AUTO_IS_VR=1
+            AUTO_EXPLICIT_VR=1
         fi
     fi
 
@@ -1530,8 +1542,23 @@ PY
                     AC_MATCH="$asset"
                 fi
             fi
-            if [[ "$lower" == *.exe && -z "$EXE_MATCH" ]]; then
-                EXE_MATCH="$asset"
+            if [[ "$lower" == "libsteam_api.so" ]]; then
+                [[ -n "$LINUX_NATIVE_MATCH" ]] || LINUX_NATIVE_MATCH="$asset"
+            fi
+            case "$lower_asset" in
+                */linux64/*.so|*/linux64/*.so.*)
+                    [[ -n "$LINUX_NATIVE_MATCH" ]] || LINUX_NATIVE_MATCH="$asset"
+                    ;;
+            esac
+            if [[ "$lower" == *.exe ]]; then
+                [[ -n "$EXE_MATCH" ]] || EXE_MATCH="$asset"
+                case "$lower" in
+                    launcher.exe|bpreport.exe|installer.exe|gaijin_downloader.exe|gjagent.exe|beservice*.exe|crashreporter*.exe|unitycrashhandler*.exe|unins*.exe|*setup*.exe)
+                        ;;
+                    *)
+                        [[ -n "$WIN_GAME_EXE_MATCH" ]] || WIN_GAME_EXE_MATCH="$asset"
+                        ;;
+                esac
             fi
         done < <(
             find -P "$GAME_DIR" -maxdepth 9 \
@@ -1579,10 +1606,13 @@ PY
         fi
     fi
 
-    # Deep Rock Galactic (AppID 548430) ships an unused UE4 OpenVR DLL and launches flatscreen (-nohmd)
+    # Respect data-driven not_vr rules (unused openvr_api.dll / hybrid VR titles) unless VR was explicitly invoked
     if [[ "$APPID" == "548430" ]]; then
-        AUTO_IS_VR=0
         AUTO_ENGINE_UE=1
+    fi
+    if [[ "$APPID" =~ ^($SAP_RULE_NOT_VR_PIPE)$ && "${AUTO_EXPLICIT_VR:-0}" -eq 0 ]]; then
+        AUTO_IS_VR=0
+        VR_MATCH=""
     fi
     if [[ "$APPID" == "5246700" || "$APPID" == "5592220" ]]; then
         AUTO_ENGINE_GODOT=1
@@ -1783,6 +1813,12 @@ detect_proton_flavor_from_config() {
         done
     fi
     if [[ -z "$cfg_vdf" ]] || ! command -v python3 >/dev/null 2>&1; then
+        if [[ "$AUTO_NATIVE_LINUX" -eq 0 && -n "${LINUX_NATIVE_MATCH:-}" && -z "${WIN_GAME_EXE_MATCH:-}" ]]; then
+            AUTO_NATIVE_LINUX=1
+            AUTO_PROTON_FLAVOR="native"
+            AUTO_PROTON_VERSION=""
+            return 0
+        fi
         AUTO_PROTON_FLAVOR="proton-cachyos-slr"
         return 0
     fi
@@ -1864,6 +1900,11 @@ PY
                 chosen_meta="$meta"
             fi
         fi
+    elif [[ "$AUTO_NATIVE_LINUX" -eq 0 && -n "${LINUX_NATIVE_MATCH:-}" && -z "${WIN_GAME_EXE_MATCH:-}" ]]; then
+        AUTO_NATIVE_LINUX=1
+        AUTO_PROTON_FLAVOR="native"
+        AUTO_PROTON_VERSION=""
+        return 0
     elif [[ -n "$default_tool" ]]; then
         chosen="$default_tool"
         chosen_meta="$(resolve_compat_tool_meta "$default_tool" || true)"
@@ -2559,9 +2600,6 @@ elif [[ -n "${WAYLAND_DISPLAY:-}" && "${USE_XWAYLAND:-0}" -ne 1 && "${AUTO_XWAYL
 fi
 if [[ "$GPU_VENDOR" == "amd" && "${AUTO_NATIVE_AGS:-1}" -eq 1 ]]; then
     COMPAT_TOKENS+=("nativeags")
-fi
-if [[ "${USE_SAFEDX12:-0}" -eq 0 && "${AUTO_SAFEDX12:-0}" -eq 0 ]]; then
-    COMPAT_TOKENS+=("vkd3dbindlesstb")
 fi
 if [[ "${AUTO_DXVK_SAREK:-0}" -eq 1 || "${PROTON_DXVK_SAREK:-0}" == "1" ]] && [[ "$AUTO_CLASS" != "competitive-anticheat" ]]; then
     COMPAT_TOKENS+=("dxvksarek")

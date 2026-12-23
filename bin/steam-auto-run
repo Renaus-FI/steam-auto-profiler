@@ -64,7 +64,7 @@ SAP_RULE_SC26_PIDS_RE='^(1304|1302|1303|1305|1005|1007)$'
 SAP_RULE_BUILTIN_BINAURAL_PIPE='594650|730|546560|414340|2461850'
 SAP_RULE_FINALS_RE='11\.0-2026120[34]'
 SAP_RULE_MANAGED_PROTON_VARS='PROTON_ENABLE_WAYLAND PROTON_USE_WAYLAND PROTON_USE_PIPEWIRE PROTON_SPATIAL_SOUND PROTON_FSR4_UPGRADE PROTON_FSR4_INDICATOR PROTON_FFX4_UPGRADE PROTON_XESS_UPGRADE PROTON_MLFG_UPGRADE PROTON_USE_OPTISCALER PROTON_NATIVE_AGS PROTON_USE_WOW64 PROTON_LOCAL_SHADER_CACHE PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY PROTON_DXVK_SAREK PROTON_PREFER_SDL PROTON_USE_SDL PROTON_NO_STEAMINPUT PROTON_NO_WM_DECORATION'
-SAP_RULE_RETIRED_PROTON_VARS='PROTON_ENABLE_HDR PROTON_VKREFLEX PROTON_MEDIA_USE_GST PROTON_MEDIA_FORCE_GST PROTON_ENABLE_MEDIACONV PROTON_FSR3_UPGRADE PROTON_VKD3D_HEAP WINEPULSE_FAST_POLLING'
+SAP_RULE_RETIRED_PROTON_VARS='PROTON_ENABLE_HDR PROTON_VKREFLEX PROTON_MEDIA_USE_GST PROTON_FSR3_UPGRADE PROTON_VKD3D_HEAP WINEPULSE_FAST_POLLING'
 SAP_RULES_PATH=""
 
 load_rules_registry() {
@@ -344,7 +344,7 @@ Environment overrides:
   AFMF=0|1          User-space afmf-linux frame generation (default: 0 under Low-Latency-First; set AFMF=1 to opt in on non-AC/non-VR 3D titles without native FG)
   OPTISCALER=0|1    OptiScaler bridge (auto 1 on AMD RDNA 3/4 legacy-upscaler titles; guarded off for anti-cheat)
   SHARPEN=1         Enable vkBasalt sharpening (disabled when FSR4/OptiScaler active)
-  SAFEDX12=1        Safe DX12 fallback (VKD3D_CONFIG=no_descriptor_heap,dxr12; omits vkd3dbindlesstb)
+  SAFEDX12=1        Safe DX12 fallback (VKD3D_CONFIG=no_descriptor_heap,dxr12)
   NETOPT=1          Enable the optional session network QoS profile
   SDL=1             Prefer native SDL/Steam Input emulation
   CEF=1             Add --in-process-gpu for CEF launchers
@@ -4264,7 +4264,7 @@ fi
 
 if [[ "$GPU_VENDOR" == "amd" ]]; then
     export PROTON_NATIVE_AGS="${PROTON_NATIVE_AGS:-1}"
-    # Strip retired cswave32 and migrate legacy RADV_PERFTEST=video_decode / transfer_queue to RADV_EXPERIMENTAL (Mesa 27.0+).
+    # Strip retired cswave32/sam/transfer_queue and migrate legacy RADV_PERFTEST=video_decode to RADV_EXPERIMENTAL (Mesa 27.0+ uses driconf radv_enable_transfer_queue=true).
     if [[ ",${RADV_PERFTEST:-}," == *",video_decode,"* ]]; then
         if [[ "$AUTO_CLASS" != "competitive-anticheat" && "$USE_CONSERVATIVE" -eq 0 && "${VK_VIDEO_DECODE:-1}" != "0" && "${ORIG_USE_VK_VIDEO_DECODE:-1}" != "0" ]]; then
             USE_VK_VIDEO_DECODE=1
@@ -4286,11 +4286,11 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     else
         unset RADV_PERFTEST
     fi
+    # Mesa 27 RADV_EXPERIMENTAL accepts video_decode/video_encode/hic/bfloat16/msrtss only; transfer_queue is driconf-only.
+    RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "transfer_queue")"
     if [[ "$USE_TRANSFER_QUEUE" -eq 1 && ( "$AUTO_RDNA3" -eq 1 || "$AUTO_RDNA4" -eq 1 ) ]]; then
-        RADV_EXPERIMENTAL="${RADV_EXPERIMENTAL:+${RADV_EXPERIMENTAL},}transfer_queue"
         export radv_enable_transfer_queue=true
     else
-        RADV_EXPERIMENTAL="$(strip_csv_token "${RADV_EXPERIMENTAL:-}" "transfer_queue")"
         unset radv_enable_transfer_queue
     fi
     if [[ "$USE_VK_VIDEO_DECODE" -eq 1 ]]; then
@@ -4318,7 +4318,7 @@ if [[ "$GPU_VENDOR" == "amd" ]]; then
     fi
 fi
 if [[ "$USE_SAFEDX12" -eq 0 ]]; then
-    export VKD3D_CONFIG="${VKD3D_CONFIG:-descriptor_heap,dxr12,force_bindless_texel_buffer}"
+    export VKD3D_CONFIG="${VKD3D_CONFIG:-descriptor_heap,dxr12}"
     if [[ "$USE_BLEEDING_EDGE" -eq 1 && "$AUTO_CLASS" != "competitive-anticheat" ]]; then
         export VKD3D_FEATURE_LEVEL="${VKD3D_FEATURE_LEVEL:-12_2}"
         export VKD3D_SHADER_MODEL="${VKD3D_SHADER_MODEL:-6_8}"
@@ -4337,7 +4337,6 @@ if [[ "$USE_XWAYLAND" -ne 1 ]]; then COMPAT_TOKENS+=("wayland"); fi
 if [[ "$GPU_VENDOR" == "amd" && "${PROTON_NATIVE_AGS:-1}" != "0" ]]; then COMPAT_TOKENS+=("nativeags"); fi
 if [[ "$USE_SDL" -eq 1 && "$STEAM_CONTROLLER_MODE" == "off" ]]; then COMPAT_TOKENS+=("sdlinput"); fi
 if [[ "${WINE_DISABLE_VULKAN_OPWR:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("noopwr"); fi
-if [[ "$USE_SAFEDX12" -eq 0 ]]; then COMPAT_TOKENS+=("vkd3dbindlesstb"); fi
 if [[ "${PROTON_LOCAL_SHADER_CACHE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("localshadercache"); fi
 if [[ "${PROTON_USE_PIPEWIRE:-0}" -eq 1 ]]; then COMPAT_TOKENS+=("pipewire"); fi
 if [[ "${PROTON_SPATIAL_SOUND:-0}" == "1" ]]; then COMPAT_TOKENS+=("spatialsound"); fi

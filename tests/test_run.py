@@ -386,7 +386,7 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_default.returncode, 0, res_default.stderr)
             self.assertIn(
-                "VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer",
+                "VKD3D_CONFIG=descriptor_heap,dxr12\n",
                 res_default.stdout,
             )
 
@@ -980,7 +980,7 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("transfer_queue", res_default.stdout)
             self.assertNotIn("radv_enable_transfer_queue", res_default.stdout)
 
-            # Explicit env opt-in TRANSFER_QUEUE=1 places transfer_queue in RADV_EXPERIMENTAL (+ radv_enable_transfer_queue=true)
+            # Explicit env opt-in TRANSFER_QUEUE=1 exports driconf radv_enable_transfer_queue=true (not RADV_EXPERIMENTAL=transfer_queue on Mesa 27)
             res_optin = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
                 env={**base_env, "TRANSFER_QUEUE": "1"},
@@ -990,7 +990,7 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_optin.returncode, 0, res_optin.stderr)
             self.assertNotIn("RADV_PERFTEST=", res_optin.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,", res_optin.stdout)
+            self.assertNotIn("RADV_EXPERIMENTAL=transfer_queue", res_optin.stdout)
             self.assertIn("radv_enable_transfer_queue=true\n", res_optin.stdout)
 
             # Explicit env opt-out TRANSFER_QUEUE=0 strips transfer_queue & unsets radv_enable_transfer_queue
@@ -1247,7 +1247,8 @@ class RunTests(unittest.TestCase):
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res.stdout)
             self.assertNotIn("transfer_queue", res.stdout)
             self.assertIn("ENABLE_LAYER_MESA_ANTI_LAG=0", res.stdout)
-            self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res.stdout)
+            self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12\n", res.stdout)
+            self.assertNotIn("force_bindless_texel_buffer", res.stdout)
             self.assertIn("VKD3D_FEATURE_LEVEL=12_2", res.stdout)
             self.assertIn("VKD3D_SHADER_MODEL=6_8", res.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res.stdout)
@@ -1260,7 +1261,7 @@ class RunTests(unittest.TestCase):
             self.assertIn("wow64", res.stdout)
             self.assertNotIn("mediaconv", res.stdout)
 
-            # RDNA 3 defaults to PROTON_FSR4_RDNA3_UPGRADE=1 + transfer_queue (in RADV_EXPERIMENTAL) + bleeding-edge
+            # RDNA 3 defaults to PROTON_FSR4_RDNA3_UPGRADE=1 + radv_enable_transfer_queue=true + bleeding-edge
             rdna3_drm = self._make_mock_drm(home / "rdna3", "0x1002", "0x744c")
             res_rdna3 = subprocess.run(
                 [str(RUN), "--dry-run", "361420"],
@@ -1272,7 +1273,8 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_rdna3.returncode, 0, res_rdna3.stderr)
             self.assertIn("PROTON_FSR4_RDNA3_UPGRADE=1", res_rdna3.stdout)
             self.assertNotIn("RADV_PERFTEST=", res_rdna3.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode", res_rdna3.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_rdna3.stdout)
+            self.assertIn("radv_enable_transfer_queue=true\n", res_rdna3.stdout)
             self.assertIn("PROTON_USE_WOW64=1", res_rdna3.stdout)
 
             # With XWAYLAND=1, WAYLANDDRV_RAWINPUT is explicitly unset/omitted even if pre-set
@@ -1321,7 +1323,8 @@ class RunTests(unittest.TestCase):
             )
             self.assertEqual(res_dedupe.returncode, 0, res_dedupe.stderr)
             self.assertIn("RADV_PERFTEST=gpl\n", res_dedupe.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=video_decode,transfer_queue,hic,bfloat16,msrtss\n", res_dedupe.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,hic,bfloat16,msrtss\n", res_dedupe.stdout)
+            self.assertIn("radv_enable_transfer_queue=true\n", res_dedupe.stdout)
             self.assertIn("SDL_VIDEO_DRIVER=wayland\n", res_dedupe.stdout)
             self.assertIn("PROTON_DISCORD_BRIDGE=1\n", res_dedupe.stdout)
 
@@ -2633,7 +2636,8 @@ class RunTests(unittest.TestCase):
             self.assertNotIn("RADV_PERFTEST=", res_ue.stdout)
             self.assertIn("RADV_EXPERIMENTAL=video_decode\n", res_ue.stdout)
             self.assertIn("PROTON_FSR4_UPGRADE=1", res_ue.stdout)
-            self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12,force_bindless_texel_buffer", res_ue.stdout)
+            self.assertIn("VKD3D_CONFIG=descriptor_heap,dxr12\n", res_ue.stdout)
+            self.assertNotIn("force_bindless_texel_buffer", res_ue.stdout)
             self.assertNotIn("transfer_queue", res_ue.stdout)
             self.assertNotIn("VKD3D_FEATURE_LEVEL=", res_ue.stdout)
             self.assertNotIn("PROTON_USE_WOW64=", res_ue.stdout)
@@ -4683,7 +4687,7 @@ class RunTests(unittest.TestCase):
             self.assertEqual(res_opt.returncode, 0, res_opt.stderr)
             self.assertIn("LOW_LATENCY_LAYER=1\n", res_opt.stdout)
             self.assertIn("LOW_LATENCY_LAYER_REFLEX=1\n", res_opt.stdout)
-            self.assertIn("RADV_EXPERIMENTAL=transfer_queue,video_decode,hic,bfloat16,msrtss\n", res_opt.stdout)
+            self.assertIn("RADV_EXPERIMENTAL=video_decode,hic,bfloat16,msrtss\n", res_opt.stdout)
             self.assertIn("radv_enable_transfer_queue=true\n", res_opt.stdout)
 
     def test_vkbasalt_sharp_taa_presets_and_hunt_594650_opt_in(self):

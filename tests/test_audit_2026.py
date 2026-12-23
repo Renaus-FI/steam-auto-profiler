@@ -70,7 +70,14 @@ class Audit2026Tests(unittest.TestCase):
         sync_mod = _load_py_bin("steam-auto-sync")
         ui_mod = _load_py_bin("steam-auto-ui")
         upd_mod = _load_py_bin("steam-auto-proton-update")
-        self.assertEqual(sync_mod.RETIRED_PROTON_VARS, set(data["retired_proton_vars"]))
+        self.assertEqual(
+            sync_mod.RETIRED_PROTON_VARS,
+            set(data["retired_proton_vars"]) | set(data.get("debug_only_proton_vars", [])),
+        )
+        self.assertEqual(
+            upd_mod.DEBUG_ONLY_PROTON_VARS,
+            set(data.get("debug_only_proton_vars", [])),
+        )
         self.assertEqual(ui_mod.IGNORED_APPIDS, set(data["ignored_appids"]))
         self.assertEqual(upd_mod.MANAGED_PROTON_VARS, set(data["managed_proton_vars"]))
 

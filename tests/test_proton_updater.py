@@ -381,6 +381,29 @@ class ProtonUpdaterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mod.safe_extract_tar_xz(evil_tar, extract_root)
 
+    def test_audit_proton_contract_ignores_debug_only_vars(self):
+        mod = _load_updater_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "proton-debug-only"
+            build.mkdir()
+            managed = sorted(
+                mod.MANAGED_PROTON_VARS
+                - {"PROTON_ADD_CONFIG", "PROTON_DISCORD_BRIDGE", "PROTON_NO_NTSYNC", "PROTON_USE_NTSYNC", "PROTON_FSR4_RDNA3_UPGRADE"}
+            )
+            (build / "proton").write_text(
+                "#!/usr/bin/env python3\n"
+                + "# " + ("x" * 220) + "\n"
+                + f"ENVS = {managed!r} + ['PROTON_ENABLE_MEDIACONV', 'PROTON_MEDIA_FORCE_GST']\n",
+                encoding="utf-8",
+            )
+            audit = mod.audit_proton_contract(build)
+            self.assertTrue(audit["checked"])
+            self.assertFalse(audit["drift_detected"])
+            self.assertEqual(audit["retired_present"], [])
+            self.assertEqual(audit["missing_managed"], [])
+            self.assertNotIn("PROTON_ENABLE_MEDIACONV", audit["new_upstream_vars"])
+            self.assertNotIn("PROTON_MEDIA_FORCE_GST", audit["new_upstream_vars"])
+
 
 if __name__ == "__main__":
     unittest.main()

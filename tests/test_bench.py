@@ -14,7 +14,7 @@ class SteamAutoBenchTests(unittest.TestCase):
     def test_mangohud_preamble_ab_comparison_json_markdown_and_table(self):
         base_csv = (
             "os,cpu,gpu,ram,kernel,driver,cpuscheduler\n"
-            "Linux,Ryzen,Radeon,32G,6.12,mesa,scx\n"
+            "Linux,Generic CPU,Generic GPU,32G,6.12,graphics-driver,scheduler\n"
             "fps,frametime,cpu_load,gpu_load\n"
             "100,10.0,30,95\n"
             "100,10.0,30,95\n"
@@ -30,7 +30,7 @@ class SteamAutoBenchTests(unittest.TestCase):
         # 10 samples: 9x 10.0ms + 1x 25.0ms -> mean=11.5ms (86.96 FPS), median=10.0ms, 1 stutter (>20ms)
         cand_csv = (
             "os,cpu,gpu,ram,kernel,driver,cpuscheduler\n"
-            "Linux,Ryzen,Radeon,32G,6.12,mesa,scx\n"
+            "Linux,Generic CPU,Generic GPU,32G,6.12,graphics-driver,scheduler\n"
             "fps,frametime,cpu_load,gpu_load\n"
             "125,8.0,30,95\n"
             "125,8.0,30,95\n"
@@ -112,6 +112,29 @@ class SteamAutoBenchTests(unittest.TestCase):
 
             res_bad_factor = subprocess.run([BENCH_BIN, "--stutter-factor", "1.0", str(ft_alt)], capture_output=True, text=True, check=False)
             self.assertEqual(res_bad_factor.returncode, 2)
+
+    def test_bom_whitespace_nonfinite_malformed_and_single_sample_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "base.csv"
+            candidate = Path(tmp) / "candidate.csv"
+            contents = "\ufeff frametime_ms , fps\nNaN,0\nInf,0\n0,0\n-1,0\n\"unterminated,0\n16.0,60\n"
+            base.write_text(contents, encoding="utf-8")
+            candidate.write_text(contents, encoding="utf-8")
+
+            args = [BENCH_BIN, "--json", str(base), str(candidate)]
+            first = subprocess.run(args, capture_output=True, text=True, check=True)
+            second = subprocess.run(args, capture_output=True, text=True, check=True)
+            self.assertEqual(first.stdout, second.stdout)
+            doc = json.loads(first.stdout)
+            self.assertEqual(doc["baseline"]["metrics"]["samples"], 1)
+            self.assertEqual(doc["baseline"]["metrics"]["avg_fps"], 62.5)
+            self.assertIsNone(doc["delta_pct"]["stutter_pct"])
+
+            markdown = subprocess.run(
+                [BENCH_BIN, "--markdown", str(base), str(candidate)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn("| Stutter (%) | 0.00% | 0.00% | N/A |", markdown.stdout)
 
 
 if __name__ == "__main__":

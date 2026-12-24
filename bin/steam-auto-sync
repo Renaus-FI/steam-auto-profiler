@@ -62,15 +62,19 @@ def parse_vdf(text):
         elif char == '"':
             j = i + 1
             parts = []
+            closed = False
             while j < len(text):
-                if text[j] == "\\" and j + 1 < len(text):
+                if text[j] == "\\" and j + 1 < len(text) and text[j + 1] in ('\\', '"'):
                     parts.append(text[j + 1])
                     j += 2
                 elif text[j] == '"':
+                    closed = True
                     break
                 else:
                     parts.append(text[j])
                     j += 1
+            if not closed:
+                raise ValueError("Unterminated quoted VDF string")
             tokens.append(("STR", "".join(parts), i, j + 1))
             i = j + 1
         else:
@@ -105,6 +109,8 @@ def find_launch_options(text):
             stack.append((pending_key or "").lower())
             pending_key = None
         elif kind == "BRACE" and value == "}":
+            if not stack:
+                raise ValueError("Unexpected closing brace in VDF")
             if len(stack) == 6 and stack[:5] == [
                 "userlocalconfigstore", "software", "valve", "steam", "apps"
             ]:
@@ -117,6 +123,10 @@ def find_launch_options(text):
                 stack.pop()
             pending_key = None
 
+    if stack:
+        raise ValueError("Unclosed block in VDF")
+    if pending_key is not None:
+        raise ValueError("VDF key is missing a value")
     return app_launch, app_close, apps_close
 
 

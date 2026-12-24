@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 post_install() {
     cat <<'EOF'
 ==> steam-auto-profiler installed.

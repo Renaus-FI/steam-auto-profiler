@@ -8,6 +8,8 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,6 +66,83 @@ def _build_proton_tarball(
 
 
 class ProtonUpdaterTests(unittest.TestCase):
+    def test_strict_checksum_url_slot_and_asset_validation(self):
+        mod = _load_updater_module()
+        filename = "proton-cachyos-11.0-20261203-slr-x86_64_v3.tar.xz"
+        digest = "a" * 128
+        self.assertEqual(mod._parse_sha512sum(f"{digest}  {filename}\n", filename), digest)
+        for content in (
+            digest,
+            f"{digest}  nested/{filename}\n",
+            f"{digest}  other.tar.xz\n",
+        ):
+            with self.subTest(content=content[-30:]):
+                with self.assertRaises(ValueError):
+                    mod._parse_sha512sum(content, filename)
+
+        self.assertEqual(
+            mod._match_release_assets(
+                [
+                    {"name": f"proton-cachyos-11.0-20261203-slr/../../{filename}", "browser_download_url": "https://example.invalid/a"},
+                    {"name": f"{filename[:-7]}.sha512sum", "browser_download_url": "https://example.invalid/b"},
+                ],
+                "x86_64_v3",
+            ),
+            None,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "updater.conf"
+            config.write_text("SLOT_NAME=../../outside\n", encoding="utf-8")
+            self.assertEqual(mod.load_config(config)["SLOT_NAME"], mod.DEFAULT_SLOT_NAME)
+            with self.assertRaises(ValueError):
+                mod.atomic_swap_slot_symlink(Path(tmp), "../outside", Path(tmp))
+        with self.assertRaises(ValueError):
+            mod._open_url("http://example.invalid/archive")
+        with self.assertRaises(urllib.error.URLError):
+            mod._HTTPSRedirectHandler().redirect_request(
+                mod.urllib.request.Request("https://api.github.com/releases"),
+                None, 302, "Found", {}, "http://example.invalid/downgrade"
+            )
+        request = mod.urllib.request.Request(
+            "https://api.github.com/releases",
+            headers={"Authorization": "Bearer test-token"},
+        )
+        redirected = mod._HTTPSRedirectHandler().redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://release-assets.example.invalid/archive",
+        )
+        self.assertNotIn("Authorization", redirected.headers)
+
+    def test_download_failure_removes_partial_file(self):
+        mod = _load_updater_module()
+
+        class BrokenResponse:
+            calls = 0
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+            def read(self, _size):
+                self.calls += 1
+                if self.calls == 1:
+                    return b"partial"
+                raise TimeoutError("download timed out")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "archive.tar.xz"
+            with mock.patch.object(mod, "_open_url", return_value=BrokenResponse()):
+                with self.assertRaises(TimeoutError):
+                    mod._download_file("https://example.invalid/archive", dest)
+            self.assertFalse(dest.exists())
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
     def test_version_parsing_and_ordering(self):
         mod = _load_updater_module()
         v_old = mod.parse_proton_version("1792530497 cachyos-11.0-20261015-slr")

@@ -42,13 +42,17 @@ def parse_frametimes_ms(csv_path: Path) -> tuple[list[float], dict[str, str]]:
     if not csv_path.is_file():
         raise FileNotFoundError(f"CSV file not found: {csv_path}")
 
-    raw_lines = csv_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    raw_text = csv_path.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+    raw_lines = raw_text.splitlines()
     data_rows: list[list[str]] = []
     for line in raw_lines:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        parsed = next(csv.reader([line]), [])
+        try:
+            parsed = next(csv.reader([line], strict=True), [])
+        except csv.Error:
+            continue
         if parsed:
             data_rows.append([cell.strip() for cell in parsed])
 

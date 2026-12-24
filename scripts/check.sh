@@ -24,6 +24,8 @@ if ((${#shell_scripts[@]} > 0)); then
     shellcheck -x "${shell_scripts[@]}"
     echo "OK: shellcheck passed (${#shell_scripts[@]} script(s))"
 fi
+shellcheck -x packaging/aur/*/PKGBUILD packaging/aur/*/*.install
+echo "OK: shellcheck passed (AUR package scripts)"
 
 echo "=== [3/9] py_compile (all Python executables + tests) ==="
 mapfile -t py_scripts < <(

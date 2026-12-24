@@ -363,14 +363,14 @@ sync_wivrn_slr() {
             cp -af "$lib_entry" "$WIVRN_SLR_DIR/"
         fi
     done
-    manifest_tmp="$WIVRN_SLR_DIR/openxr_wivrn.json.tmp.$$"
     if command -v python3 >/dev/null 2>&1; then
-        python3 - "$WIVRN_SLR_DIR" "$manifest_tmp" <<'PY'
+        python3 - "$WIVRN_SLR_DIR" <<'PY'
 import json
 import os
 import sys
+import tempfile
 
-slr_dir, tmp_path = sys.argv[1], sys.argv[2]
+slr_dir = sys.argv[1]
 runtime = {
     "name": "WiVRn",
     "library_path": os.path.join(slr_dir, "libopenxr_wivrn.so"),
@@ -382,11 +382,20 @@ payload = {
     "file_format_version": "1.0.0",
     "runtime": runtime,
 }
-with open(tmp_path, "w", encoding="utf-8") as fh:
-    json.dump(payload, fh, indent=4)
-    fh.write("\n")
+fd, tmp_path = tempfile.mkstemp(prefix=".openxr_wivrn.json.", dir=slr_dir)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=4)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, os.path.join(slr_dir, "openxr_wivrn.json"))
+finally:
+    if os.path.exists(tmp_path):
+        os.unlink(tmp_path)
 PY
     else
+        manifest_tmp="$(mktemp "$WIVRN_SLR_DIR/.openxr_wivrn.json.XXXXXX")"
         cat > "$manifest_tmp" <<EOF
 {
     "file_format_version": "1.0.0",
@@ -397,8 +406,8 @@ PY
     }
 }
 EOF
+        mv -f -- "$manifest_tmp" "$WIVRN_SLR_DIR/openxr_wivrn.json"
     fi
-    mv -f "$manifest_tmp" "$WIVRN_SLR_DIR/openxr_wivrn.json"
     echo "[vr-run] Synced WiVRn SLR OpenXR libraries from ${WIVRN_LIB_DIR} -> ${WIVRN_SLR_DIR}" >&2
 }
 
@@ -418,6 +427,7 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 
 mode, paths_file, target_runtime, steam_dir, openvr_cfg_dir, state_dir = sys.argv[1:7]
 target_real = os.path.realpath(target_runtime)
@@ -466,8 +476,17 @@ if mode == "check":
     sys.exit(0)
 
 os.makedirs(openvr_cfg_dir, exist_ok=True)
-if os.path.exists(paths_file):
-    shutil.copy2(paths_file, paths_file + ".bak")
+if os.path.isfile(paths_file) and not os.path.islink(paths_file):
+    backup_fd, backup_tmp = tempfile.mkstemp(
+        prefix=".openvrpaths.vrpath.bak.", dir=openvr_cfg_dir
+    )
+    os.close(backup_fd)
+    try:
+        shutil.copy2(paths_file, backup_tmp)
+        os.replace(backup_tmp, paths_file + ".bak")
+    finally:
+        if os.path.exists(backup_tmp):
+            os.unlink(backup_tmp)
 
 def pick_valid_dirs(key, fallbacks):
     if isinstance(existing, dict):
@@ -498,11 +517,17 @@ repaired = {
     "version": 1,
 }
 
-tmp_file = f"{paths_file}.tmp.{os.getpid()}"
-with open(tmp_file, "w", encoding="utf-8") as fh:
-    json.dump(repaired, fh, indent=3)
-    fh.write("\n")
-os.replace(tmp_file, paths_file)
+tmp_fd, tmp_file = tempfile.mkstemp(prefix=".openvrpaths.vrpath.", dir=openvr_cfg_dir)
+try:
+    with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+        json.dump(repaired, fh, indent=3)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_file, paths_file)
+finally:
+    if os.path.exists(tmp_file):
+        os.unlink(tmp_file)
 print(f"repaired ({reason_str})")
 PY
 }
@@ -811,8 +836,7 @@ VR_MODE_CLEANED=0
 vr_sessions_acquire() {
     local live_count=0 pid tmp_file
     mkdir -p "$(dirname "$VR_SESSIONS_FILE")"
-    tmp_file="${VR_SESSIONS_FILE}.tmp.$$"
-    : > "$tmp_file"
+    tmp_file="$(mktemp "${VR_SESSIONS_FILE}.XXXXXX")"
     if [[ -f "$VR_SESSIONS_FILE" ]]; then
         while IFS= read -r pid || [[ -n "$pid" ]]; do
             [[ "$pid" =~ ^[0-9]+$ ]] || continue
@@ -836,8 +860,7 @@ vr_sessions_acquire() {
 
 vr_sessions_release() {
     local live_count=0 pid tmp_file
-    tmp_file="${VR_SESSIONS_FILE}.tmp.$$"
-    : > "$tmp_file"
+    tmp_file="$(mktemp "${VR_SESSIONS_FILE}.XXXXXX")"
     if [[ -f "$VR_SESSIONS_FILE" ]]; then
         while IFS= read -r pid || [[ -n "$pid" ]]; do
             [[ "$pid" =~ ^[0-9]+$ ]] || continue

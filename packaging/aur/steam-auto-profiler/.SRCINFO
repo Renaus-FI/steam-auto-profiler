@@ -1,6 +1,6 @@
 pkgbase = steam-auto-profiler
 	pkgdesc = Zero-touch Steam & Proton launch profiler for Wayland, RDNA, and VR
-	pkgver = 2.7.1
+	pkgver = 2.7.2
 	pkgrel = 1
 	url = https://github.com/Renaus-FI/steam-auto-profiler
 	install = steam-auto-profiler.install
@@ -20,7 +20,7 @@ pkgbase = steam-auto-profiler
 	optdepends = xrizer: OpenVR-to-OpenXR compatibility layer for vr-run
 	optdepends = jq: JSON processing support in shell diagnostics
 	optdepends = libnotify: desktop notifications for background updates
-	source = steam-auto-profiler-2.7.1.tar.gz::https://github.com/Renaus-FI/steam-auto-profiler/archive/refs/tags/v2.7.1.tar.gz
-	sha256sums = a5ed59993b93e758c1801216dd2454bf0bde3b2762b6ebb6068c70068b2a86f8
+	source = steam-auto-profiler-2.7.2.tar.gz::https://github.com/Renaus-FI/steam-auto-profiler/archive/refs/tags/v2.7.2.tar.gz
+	sha256sums = SKIP
 
 pkgname = steam-auto-profiler

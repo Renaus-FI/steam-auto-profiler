@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.2] - 2026-12-24
+
+### Security
+- Harden privileged helpers (`bin/steam-net-boost`, `bin/steam-auto-clean-shaders`) with an absolute Bash interpreter and trusted root `PATH`.
+- Strip GitHub `Authorization` headers across origins on HTTPS redirects and reject non-HTTPS redirect targets in `bin/steam-auto-proton-update`.
+- Guard against slot-name traversal, unsafe archive extraction, permissive SHA-512 matching, partial downloads, and symlink-following writes in `bin/steam-auto-proton-update` and `install.sh`.
+
+### Fixed
+- Harden malformed VDF parsing (`bin/steam-auto-sync`), BOM/non-finite/malformed CSV handling (`bin/steam-auto-bench`), non-interactive `--tui` handling (`bin/steam-auto-ui`), and atomic same-directory temp files (`bin/vr-run`, `install.sh`).
+- Fix shellcheck control-flow edge cases in `bin/steam-auto-detect` and `bin/steam-auto-run`.
+
+### CI & Tests
+- Add `.github/copilot-instructions.md`, AUR ShellCheck coverage in `scripts/check.sh`, and cross-repo CLI/completions/man/AUR/rules parity tests (`tests/test_cli_parity.py`).
+
 ## [2.7.1] - 2026-12-21
 
 ### Fixed

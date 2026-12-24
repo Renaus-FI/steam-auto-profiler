@@ -21,6 +21,6 @@ pkgbase = steam-auto-profiler
 	optdepends = jq: JSON processing support in shell diagnostics
 	optdepends = libnotify: desktop notifications for background updates
 	source = steam-auto-profiler-2.7.2.tar.gz::https://github.com/Renaus-FI/steam-auto-profiler/archive/refs/tags/v2.7.2.tar.gz
-	sha256sums = SKIP
+	sha256sums = 902580beb9cf4f63992dd7610641bc4af506a7121a15a955002cc5f7101fd4bb
 
 pkgname = steam-auto-profiler

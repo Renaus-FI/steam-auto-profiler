@@ -58,6 +58,20 @@ def _isolated_env(tmp: Path, extra: dict[str, str] | None = None) -> dict[str, s
 
 
 class Audit2026Tests(unittest.TestCase):
+    def test_privileged_helpers_use_a_trusted_path(self):
+        trusted_path = "/usr/sbin:/usr/bin:/sbin:/bin"
+        for name in ("steam-net-boost", "steam-auto-clean-shaders"):
+            with self.subTest(script=name):
+                source = (ROOT / "bin" / name).read_text(encoding="utf-8")
+                path_setup = source.split("export PATH", 1)[0]
+                root_branch, user_branch = path_setup.split("else", 1)
+                self.assertEqual(source.splitlines()[0], "#!/usr/bin/bash")
+                self.assertIn("if (( EUID == 0 )); then", root_branch)
+                self.assertIn(f'PATH="{trusted_path}"', root_branch)
+                self.assertIn("for _", user_branch)
+                self.assertIn('PATH="${PATH:+${PATH}:}', user_branch)
+                self.assertNotIn("id -u", path_setup)
+
     def test_rules_registry_schema_and_cross_script_parity(self):
         data = json.loads(RULES_JSON.read_text(encoding="utf-8"))
         self.assertEqual(data["schema_version"], 1)

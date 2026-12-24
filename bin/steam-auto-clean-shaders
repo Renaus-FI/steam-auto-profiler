@@ -1,12 +1,12 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 
 # Safe Mesa / RADV / Vulkan / Steam shader cache cleaner for Steam Auto-Profiler.
 # Callable manually or from the automatic Mesa upgrade pacman hook.
 
 set -euo pipefail
 
-if [[ "$(id -u)" -eq 0 ]]; then
-    export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+if (( EUID == 0 )); then
+    PATH="/usr/sbin:/usr/bin:/sbin:/bin"
 else
     for _sap_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
         case ":${PATH:-}:" in
@@ -14,8 +14,8 @@ else
             *) PATH="${PATH:+${PATH}:}$_sap_dir" ;;
         esac
     done
-    export PATH
 fi
+export PATH
 
 DRY_RUN=0
 REPORT_MODE=0
@@ -165,11 +165,11 @@ discover_steam_libraries() {
 is_steam_running() {
     local target_user="${1:-}"
     command -v pgrep >/dev/null 2>&1 || return 1
+    pgrep -x steam >/dev/null 2>&1 && return 0
     if [[ "$(id -u)" -eq 0 && -n "$target_user" ]]; then
         pgrep -u "$target_user" -x steam >/dev/null 2>&1
-    else
-        pgrep -x steam >/dev/null 2>&1
     fi
+    return 1
 }
 
 clean_user_shaders() {
@@ -573,7 +573,7 @@ run_as_target_user() {
     fi
 }
 
-if [[ "$REPORT_MODE" -eq 0 && "$DRY_RUN" -eq 0 && "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1 && [[ "$(id -u)" -ne 0 ]]; then
+if [[ "$REPORT_MODE" -eq 0 && "$DRY_RUN" -eq 0 && "$USER_ONLY_MODE" -eq 0 ]] && command -v flock >/dev/null 2>&1; then
     _sap_clean_lock_dir="${XDG_STATE_HOME:-${HOME:-/tmp}/.local/state}/steam-auto-profiler"
     mkdir -p "$_sap_clean_lock_dir" 2>/dev/null || true
     if [[ -d "$_sap_clean_lock_dir" && -w "$_sap_clean_lock_dir" ]]; then
@@ -601,6 +601,13 @@ elif [[ "$(id -u)" -eq 0 ]]; then
     if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != "root" ]]; then
         SUDO_HOME="$(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6 || true)"
         [[ -n "$SUDO_HOME" ]] && run_as_target_user "$SUDO_USER" "$SUDO_HOME"
+    elif [[ "$REPORT_MODE" -eq 1 || "$DRY_RUN" -eq 1 || "$HOOK_MODE" -eq 1 || "$USER_ONLY_MODE" -eq 1 ||
+            -n "${XDG_CACHE_HOME:-}" || -n "${XDG_STATE_HOME:-}" ]]; then
+        if [[ "$REPORT_MODE" -eq 1 ]]; then
+            report_user_shaders "$CURRENT_USER" "${HOME:-}"
+        else
+            clean_user_shaders "$CURRENT_USER" "${HOME:-}"
+        fi
     else
         while IFS=: read -r pw_user _ pw_uid _ _ pw_home _; do
             [[ "$pw_uid" =~ ^[0-9]+$ ]] || continue

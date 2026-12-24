@@ -2786,6 +2786,19 @@ print(json.dumps({
 }, indent=2))
 PY
 elif [[ "$INSPECT_MODE" -eq 1 ]]; then
+    if [[ "$AUTO_PIPEWIRE" -eq 1 ]]; then audio_stack="Native PipeWire (PROTON_USE_PIPEWIRE=1)"; else audio_stack="Override disabled"; fi
+    if [[ "$NTFS_MOUNT" -eq 1 ]]; then ntfs_mount_text="WARNING: Proton prefix/games on NTFS are unsupported or unsafe"; else ntfs_mount_text="No"; fi
+    if [[ "$AUTO_NATIVE_LINUX" -eq 1 ]]; then runtime_text="Native Linux"; else runtime_text="Proton / Windows"; fi
+    toolchain_suffix=""
+    if [[ "$AUTO_PROTON_TOOLCHAIN" == "llvm" ]]; then toolchain_suffix=" [llvm]"; fi
+    spatial_reason="$AUTO_SPATIAL_REASON"
+    if [[ "$AUTO_BUILTIN_BINAURAL" -eq 1 ]]; then spatial_reason="builtin-binaural"; fi
+    spatial_note=""
+    if [[ "$AUTO_SPATIAL_SOUND" -eq 1 ]]; then spatial_note=" [note: avoid stacking external PipeWire SOFA/binaural engines; PEQ OK]"; fi
+    binaural_note=""
+    if [[ "$AUTO_BUILTIN_BINAURAL" -eq 1 ]]; then binaural_note=" [note: built-in binaural title; keep USE_SPATIAL_SOUND=0]"; fi
+    dxvk_sarek="0 (Vulkan 1.$AUTO_VULKAN_API_MINOR)"
+    if [[ "$AUTO_DXVK_SAREK" -eq 1 ]]; then dxvk_sarek="1 (Vulkan 1.$AUTO_VULKAN_API_MINOR)"; fi
     cat <<EOF
 === Steam Auto-Profiler Inspection ===
 AppID        : ${APPID:-N/A}
@@ -2793,13 +2806,13 @@ Game         : $GAME_NAME
 Source       : $AUTO_SOURCE
 Launcher     : $AUTO_LAUNCHER_CLIENT
 Overlay Mode : $AUTO_OVERLAY_MODE
-Audio Stack  : $([[ "$AUTO_PIPEWIRE" -eq 1 ]] && echo "Native PipeWire (PROTON_USE_PIPEWIRE=1)" || echo "Override disabled")
+Audio Stack  : $audio_stack
 Install Dir  : ${GAME_DIR:-Not found locally}
-NTFS Mount   : $([[ "$NTFS_MOUNT" -eq 1 ]] && echo "WARNING: Proton prefix/games on NTFS are unsupported or unsafe" || echo "No")
-Runtime      : $([[ "$AUTO_NATIVE_LINUX" -eq 1 ]] && echo "Native Linux" || echo "Proton / Windows")
-Proton Flavor: $AUTO_PROTON_FLAVOR${AUTO_PROTON_VERSION:+ ($AUTO_PROTON_VERSION)}$([[ "$AUTO_PROTON_TOOLCHAIN" == "llvm" ]] && echo " [llvm]" || true)
-Spatial Sound: $AUTO_SPATIAL_SOUND (reason=$([[ "$AUTO_BUILTIN_BINAURAL" -eq 1 ]] && echo "builtin-binaural" || echo "$AUTO_SPATIAL_REASON"), sink=${AUTO_DEFAULT_AUDIO_SINK:-none}${AUTO_AUDIO_SINK_PARENT:+, parent=$AUTO_AUDIO_SINK_PARENT})$([[ "$AUTO_SPATIAL_SOUND" -eq 1 ]] && echo " [note: avoid stacking external PipeWire SOFA/binaural engines; PEQ OK]" || true)$([[ "$AUTO_BUILTIN_BINAURAL" -eq 1 ]] && echo " [note: built-in binaural title; keep USE_SPATIAL_SOUND=0]" || true)
-DXVK Sarek   : $([[ "$AUTO_DXVK_SAREK" -eq 1 ]] && echo "1 (Vulkan 1.$AUTO_VULKAN_API_MINOR)" || echo "0 (Vulkan 1.$AUTO_VULKAN_API_MINOR)")
+NTFS Mount   : $ntfs_mount_text
+Runtime      : $runtime_text
+Proton Flavor: $AUTO_PROTON_FLAVOR${AUTO_PROTON_VERSION:+ ($AUTO_PROTON_VERSION)}$toolchain_suffix
+Spatial Sound: $AUTO_SPATIAL_SOUND (reason=$spatial_reason, sink=${AUTO_DEFAULT_AUDIO_SINK:-none}${AUTO_AUDIO_SINK_PARENT:+, parent=$AUTO_AUDIO_SINK_PARENT})$spatial_note$binaural_note
+DXVK Sarek   : $dxvk_sarek
 NTSync       : $([[ "$AUTO_NTSYNC_AVAILABLE" -eq 1 ]] && echo "Available (/dev/ntsync)" || echo "Unavailable")
 Game Perf    : $AUTO_GAME_PERFORMANCE
 VR Title     : $AUTO_IS_VR

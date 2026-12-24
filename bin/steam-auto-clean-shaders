@@ -1,16 +1,20 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 
 # Safe Mesa / RADV / Vulkan / Steam shader cache cleaner for Steam Auto-Profiler.
 # Callable manually or from the automatic Mesa upgrade pacman hook.
 
 set -euo pipefail
 
-for _sap_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
-    case ":${PATH:-}:" in
-        *:"$_sap_dir":*) ;;
-        *) PATH="${PATH:+${PATH}:}$_sap_dir" ;;
-    esac
-done
+if (( EUID == 0 )); then
+    PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+else
+    for _sap_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+        case ":${PATH:-}:" in
+            *:"$_sap_dir":*) ;;
+            *) PATH="${PATH:+${PATH}:}$_sap_dir" ;;
+        esac
+    done
+fi
 export PATH
 
 DRY_RUN=0

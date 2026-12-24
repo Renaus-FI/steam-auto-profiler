@@ -1,13 +1,17 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
 
 set -euo pipefail
 
-for _snb_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
-    case ":${PATH:-}:" in
-        *:"$_snb_dir":*) ;;
-        *) PATH="${PATH:+${PATH}:}$_snb_dir" ;;
-    esac
-done
+if (( EUID == 0 )); then
+    PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+else
+    for _snb_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+        case ":${PATH:-}:" in
+            *:"$_snb_dir":*) ;;
+            *) PATH="${PATH:+${PATH}:}$_snb_dir" ;;
+        esac
+    done
+fi
 export PATH
 
 STATE_DIR="${STEAM_NET_BOOST_STATE_DIR:-/run/steam-net-boost}"

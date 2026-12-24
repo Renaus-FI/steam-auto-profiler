@@ -1636,18 +1636,18 @@ clean_stale_user_state() {
     local removed=0 f
     for f in "$state_dir"/*.tmp.* "$cache_dir"/*.tmp.* "$cache_dir"/cache-v1/*.tmp.*; do
         [[ -e "$f" ]] || continue
-        rm -f "$f" 2>/dev/null && removed=$((removed + 1)) || true
+        if rm -f "$f" 2>/dev/null; then removed=$((removed + 1)); fi
     done
     if [[ -d "$cache_dir/cache-v1" ]]; then
         local cfile
         for cfile in "$cache_dir/cache-v1"/*.env; do
             [[ -f "$cfile" ]] || continue
-            rm -f "$cfile" 2>/dev/null && removed=$((removed + 1)) || true
+            if rm -f "$cfile" 2>/dev/null; then removed=$((removed + 1)); fi
         done
     fi
     if [[ -d "$state_dir/recovery-archive" ]]; then
         while IFS= read -r -d '' f; do
-            rm -f "$f" 2>/dev/null && removed=$((removed + 1)) || true
+            if rm -f "$f" 2>/dev/null; then removed=$((removed + 1)); fi
         done < <(find "$state_dir/recovery-archive" -maxdepth 1 -type f -mtime +90 -print0 2>/dev/null || true)
     fi
     echo "[OK] Safe user-space cleanup complete (${removed} stale temp/cache/archive file(s) pruned)"
@@ -2233,7 +2233,7 @@ get_kscreen_output() {
         local disp_tag="${WAYLAND_DISPLAY:-${DISPLAY:-default}}"
         disp_tag="${disp_tag//[^A-Za-z0-9_.-]/_}"
         local cache_dir="$rt_base/steam-auto-profiler-kscreen"
-        mkdir -p "$cache_dir" 2>/dev/null && chmod 700 "$cache_dir" 2>/dev/null || true
+        if mkdir -p "$cache_dir" 2>/dev/null; then chmod 700 "$cache_dir" 2>/dev/null || true; fi
         cache_file="$cache_dir/kscreen-${disp_tag}.cache"
         if [[ -f "$cache_file" ]]; then
             local now mtime
@@ -4851,7 +4851,7 @@ write_recovery_state() {
 
 clear_recovery_stage() {
     local state_file="$1"
-    [[ -n "$state_file" ]] && rm -f "$state_file" 2>/dev/null || true
+    if [[ -n "$state_file" ]]; then rm -f "$state_file" 2>/dev/null || true; fi
 }
 
 list_steam_library_paths() {

@@ -2,17 +2,13 @@
 
 set -euo pipefail
 
-if [[ "$(id -u)" -eq 0 ]]; then
-    export PATH="/usr/sbin:/usr/bin:/sbin:/bin"
-else
-    for _snb_dir in /usr/sbin /usr/bin /sbin /bin; do
-        case ":${PATH:-}:" in
-            *:"$_snb_dir":*) ;;
-            *) PATH="${PATH:+${PATH}:}$_snb_dir" ;;
-        esac
-    done
-    export PATH
-fi
+for _snb_dir in /usr/local/sbin /usr/local/bin /usr/sbin /usr/bin /sbin /bin; do
+    case ":${PATH:-}:" in
+        *:"$_snb_dir":*) ;;
+        *) PATH="${PATH:+${PATH}:}$_snb_dir" ;;
+    esac
+done
+export PATH
 
 STATE_DIR="${STEAM_NET_BOOST_STATE_DIR:-/run/steam-net-boost}"
 MODE=""

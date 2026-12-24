@@ -53,6 +53,23 @@ class UiTests(unittest.TestCase):
             self.assertTrue(payload["mutual_exclusion_verified"])
             self.assertTrue(payload["curses_available"])
 
+    def test_explicit_tui_fails_cleanly_without_terminal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {
+                **os.environ,
+                "HOME": tmp,
+                "XDG_CONFIG_HOME": f"{tmp}/.config",
+                "XDG_STATE_HOME": f"{tmp}/.local/state",
+            }
+            env.pop("DISPLAY", None)
+            env.pop("WAYLAND_DISPLAY", None)
+            result = subprocess.run(
+                [str(UI), "--tui"], env=env, text=True, capture_output=True, check=False,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("requires an interactive terminal", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
     def test_profile_validation_mutual_exclusion(self):
         ui = _load_ui_module()
 

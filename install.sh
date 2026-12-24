@@ -245,6 +245,19 @@ fix_user_owner() {
     fi
 }
 
+atomic_write_file() {
+    local target="$1" mode="$2" tmp_path
+    tmp_path="$(mktemp "${target}.XXXXXX")"
+    if ! cat >"$tmp_path"; then
+        rm -f -- "$tmp_path"
+        return 1
+    fi
+    if ! chmod "$mode" "$tmp_path" || ! mv -fT -- "$tmp_path" "$target"; then
+        rm -f -- "$tmp_path"
+        return 1
+    fi
+}
+
 install_vkbasalt_preset() {
     local target="$1" legacy_marker="$2" content="$3" alt_marker="${4:-}"
     local should_write=0
@@ -260,7 +273,7 @@ install_vkbasalt_preset() {
         fi
     fi
     if [[ "$should_write" -eq 1 ]]; then
-        printf '%s\n' "$content" >"$target"
+        printf '%s\n' "$content" | atomic_write_file "$target" 644
     fi
 }
 
@@ -309,28 +322,26 @@ toggleKey = ${VKBASALT_TOGGLE_KEY}" \
 "# High-clarity denoised sharpening + light deband preset (no gamma/tonemap/depth filters)."
 
 if [[ ! -e "$VK_BASALT_PRESET_DIR/shooter.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/shooter.conf" <<EOF
-# Clean denoised shooter sharpening preset (no gamma/tonemap/depth filters).
+    install_vkbasalt_preset "$VK_BASALT_PRESET_DIR/shooter.conf" "" \
+"# Clean denoised shooter sharpening preset (no gamma/tonemap/depth filters).
 effects = dls:cas
 dlsSharpness = 0.65
 dlsDenoise = 0.25
 casSharpness = 0.55
 depthCapture = off
 enableOnLaunch = True
-toggleKey = ${VKBASALT_TOGGLE_KEY}
-EOF
+toggleKey = ${VKBASALT_TOGGLE_KEY}"
 fi
 if [[ ! -e "$VK_BASALT_PRESET_DIR/oled-clean.conf" ]]; then
-    cat >"$VK_BASALT_PRESET_DIR/oled-clean.conf" <<EOF
-# OLED-clean denoised sharpening preset (no gamma/tonemap/depth filters).
+    install_vkbasalt_preset "$VK_BASALT_PRESET_DIR/oled-clean.conf" "" \
+"# OLED-clean denoised sharpening preset (no gamma/tonemap/depth filters).
 effects = dls:cas
 dlsSharpness = 0.50
 dlsDenoise = 0.20
 casSharpness = 0.45
 depthCapture = off
 enableOnLaunch = True
-toggleKey = ${VKBASALT_TOGGLE_KEY}
-EOF
+toggleKey = ${VKBASALT_TOGGLE_KEY}"
 fi
 
 for script in steam-auto-run steam-auto-detect steam-auto-sync steam-net-boost vr-run steam-auto-ui steam-auto-clean-shaders steam-auto-proton-update steam-auto-bench; do
@@ -345,7 +356,7 @@ if [[ -f "$REPO_DIR/share/rules.json" ]]; then
 fi
 
 mkdir -p "$APPLICATIONS_DIR"
-cat >"$APPLICATIONS_DIR/steam-auto-profiler.desktop" <<EOF
+atomic_write_file "$APPLICATIONS_DIR/steam-auto-profiler.desktop" 644 <<EOF
 [Desktop Entry]
 Type=Application
 Name=Steam Auto-Profiler
@@ -360,7 +371,6 @@ Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;
 StartupNotify=true
 StartupWMClass=steam-auto-profiler
 EOF
-chmod 644 "$APPLICATIONS_DIR/steam-auto-profiler.desktop"
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APPLICATIONS_DIR" 2>/dev/null || true
 fi
@@ -443,11 +453,10 @@ if [[ "$COMPAT_CACHY_RUN" -eq 1 ]]; then
     if [[ -n "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]]; then
         mkdir -p "$SYSTEM_BIN_DIR"
         rm -f "$SYSTEM_BIN_DIR/cachy-run.bak"
-        cat >"$SYSTEM_BIN_DIR/cachy-run" <<'EOF'
+        atomic_write_file "$SYSTEM_BIN_DIR/cachy-run" 755 <<'EOF'
 #!/usr/bin/env bash
 exec steam-auto-run "$@"
 EOF
-        chmod 755 "$SYSTEM_BIN_DIR/cachy-run"
     else
         sudo mkdir -p "$SYSTEM_BIN_DIR"
         sudo rm -f "$SYSTEM_BIN_DIR/cachy-run.bak"
@@ -463,7 +472,7 @@ fi
 if [[ "$WITH_AUTO_SYNC" -eq 1 ]]; then
     SYSTEMD_USER_DIR="$CONFIG_HOME/systemd/user"
     mkdir -p "$SYSTEMD_USER_DIR"
-    cat >"$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" <<EOF
+    atomic_write_file "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" 644 <<EOF
 [Unit]
 Description=Synchronize Steam launch options with Steam Auto-Profiler
 
@@ -494,7 +503,7 @@ Unit=steam-auto-profiler-sync.service
 [Install]
 WantedBy=default.target
 EOF
-    } >"$SYSTEMD_USER_DIR/steam-auto-profiler-sync.path"
+    } | atomic_write_file "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.path" 644
     if [[ -z "${STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR:-}" ]] &&
        command -v systemctl >/dev/null 2>&1 &&
        systemctl --user daemon-reload 2>/dev/null &&
@@ -521,8 +530,7 @@ ACTION!="remove", SUBSYSTEM=="hidraw", KERNEL=="hidraw*", KERNELS=="*28DE:1302*|
 ACTION!="remove", SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="28de", ATTRS{idProduct}=="1302|1303|1304|1305|1005|1007", MODE="0660", GROUP="uucp", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"'
     if [[ -n "${STEAM_AUTO_PROFILER_UDEV_DIR:-}" ]]; then
         mkdir -p "$UDEV_RULES_DIR"
-        printf '%s\n' "$UDEV_CONTENT" >"$UDEV_RULE_FILE"
-        chmod 644 "$UDEV_RULE_FILE"
+        printf '%s\n' "$UDEV_CONTENT" | atomic_write_file "$UDEV_RULE_FILE" 644
     else
         sudo mkdir -p "$UDEV_RULES_DIR"
         printf '%s\n' "$UDEV_CONTENT" | sudo tee "$UDEV_RULE_FILE" >/dev/null
@@ -552,8 +560,7 @@ Exec = ${SYSTEM_BIN_DIR}/steam-auto-clean-shaders --hook"
     if [[ -n "${STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR:-}" ]]; then
         mkdir -p "$SYSTEM_BIN_DIR" "$PACMAN_HOOKS_DIR"
         install -m 755 "$REPO_DIR/bin/steam-auto-clean-shaders" "$SYSTEM_BIN_DIR/steam-auto-clean-shaders"
-        printf '%s\n' "$MESA_HOOK_CONTENT" >"$MESA_HOOK_FILE"
-        chmod 644 "$MESA_HOOK_FILE"
+        printf '%s\n' "$MESA_HOOK_CONTENT" | atomic_write_file "$MESA_HOOK_FILE" 644
     else
         sudo mkdir -p "$SYSTEM_BIN_DIR" "$PACMAN_HOOKS_DIR"
         sudo install -m 755 "$REPO_DIR/bin/steam-auto-clean-shaders" "$SYSTEM_BIN_DIR/steam-auto-clean-shaders"
@@ -567,7 +574,7 @@ fi
 if [[ "$WITH_PROTON_UPDATER" -eq 1 ]]; then
     SYSTEMD_USER_DIR="$CONFIG_HOME/systemd/user"
     mkdir -p "$SYSTEMD_USER_DIR"
-    cat >"$SYSTEMD_USER_DIR/steam-auto-proton-update.service" <<EOF
+    atomic_write_file "$SYSTEMD_USER_DIR/steam-auto-proton-update.service" 644 <<EOF
 [Unit]
 Description=Auto-update Proton-CachyOS SLR compatibility tool (user-space)
 After=network-online.target
@@ -579,7 +586,7 @@ ExecStart=$TARGET_DIR/steam-auto-proton-update
 Nice=10
 IOSchedulingClass=idle
 EOF
-    cat >"$SYSTEMD_USER_DIR/steam-auto-proton-update.timer" <<'EOF'
+    atomic_write_file "$SYSTEMD_USER_DIR/steam-auto-proton-update.timer" 644 <<'EOF'
 [Unit]
 Description=Daily check for Proton-CachyOS SLR updates
 

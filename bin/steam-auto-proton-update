@@ -21,6 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 DEFAULT_API_URL = "https://api.github.com/repos/CachyOS/proton-cachyos/releases?per_page=15"
 DEFAULT_SLOT_NAME = "proton-cachyos-auto-slr"
@@ -29,6 +30,7 @@ DEFAULT_ARCH = "auto"
 DEFAULT_TOOLCHAIN = "gcc"
 DEFAULT_KEEP_FALLBACKS = 1
 USER_AGENT = "steam-auto-profiler/steam-auto-proton-update"
+SLOT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 VERSION_RE = re.compile(
     r"cachyos-(\d+)\.(\d+)-(\d{8})(?:-(base)-(\d+)-g([0-9a-fA-F]+)|-(slr|native|nightly))?",
@@ -108,6 +110,10 @@ def _updater_lock(store_dir: Path):
             yield
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _valid_slot_name(name: str) -> bool:
+    return name not in (".", "..") and SLOT_NAME_RE.fullmatch(name) is not None
 
 
 def audit_proton_contract(
@@ -221,6 +227,8 @@ def load_config(path: Path) -> dict[str, str]:
         cfg["KEEP_FALLBACKS"] = str(max(1, int(cfg["KEEP_FALLBACKS"])))
     except ValueError:
         cfg["KEEP_FALLBACKS"] = str(DEFAULT_KEEP_FALLBACKS)
+    if not _valid_slot_name(cfg["SLOT_NAME"]):
+        cfg["SLOT_NAME"] = DEFAULT_SLOT_NAME
     return cfg
 
 
@@ -411,13 +419,40 @@ def read_build_version_info(entry: Path) -> dict[str, Any] | None:
     }
 
 
-def _open_url(url: str, timeout: int = 30) -> Any:
+class _HTTPSRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old_url = urlsplit(req.full_url)
+        new_url = urlsplit(newurl)
+        scheme = new_url.scheme.lower()
+        if scheme != "https":
+            raise urllib.error.URLError("Refusing non-HTTPS redirect")
+        if scheme == "https" and (
+            not new_url.hostname or new_url.username or new_url.password
+        ):
+            raise urllib.error.URLError("Invalid HTTPS redirect URL")
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            old_origin = (old_url.scheme.lower(), old_url.hostname, old_url.port or 443)
+            new_origin = (new_url.scheme.lower(), new_url.hostname, new_url.port or 443)
+            if old_origin != new_origin:
+                redirected.remove_header("Authorization")
+                redirected.unredirected_hdrs.pop("Authorization", None)
+        return redirected
+
+
+def _open_url(url: str, timeout: int = 30, allow_file: bool = False) -> Any:
+    parsed = urlsplit(url)
+    if parsed.scheme.lower() != "https" and not (allow_file and parsed.scheme.lower() == "file"):
+        raise ValueError("Refusing non-HTTPS URL")
+    if parsed.scheme.lower() == "https" and (not parsed.hostname or parsed.username or parsed.password):
+        raise ValueError("Invalid HTTPS URL")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token and url.startswith("https://api.github.com/"):
+    if token and parsed.hostname == "api.github.com" and parsed.port in (None, 443):
         req.add_header("Authorization", f"Bearer {token}")
         req.add_header("Accept", "application/vnd.github+json")
-    return urllib.request.urlopen(req, timeout=timeout)
+    opener = urllib.request.build_opener(_HTTPSRedirectHandler())
+    return opener.open(req, timeout=timeout)
 
 
 def fetch_releases(api_url: str, releases_file: Path | None) -> list[dict[str, Any]]:
@@ -449,6 +484,8 @@ def _match_release_assets(
         suffix = f"-{candidate_arch}-llvm.tar.xz" if want_llvm else f"-{candidate_arch}.tar.xz"
         for name, asset in by_name.items():
             low = name.lower()
+            if Path(name).name != name or "\\" in name:
+                continue
             if not low.startswith("proton-cachyos-"):
                 continue
             if "-arm64" in low or "-native" in low:
@@ -742,13 +779,29 @@ def _build_matches_upstream(local_info: dict[str, Any], upstream: dict[str, Any]
     return True
 
 
-def _download_file(url: str, dest: Path) -> None:
-    with _open_url(url, timeout=120) as resp, dest.open("wb") as out:
-        while True:
-            chunk = resp.read(1024 * 1024)
-            if not chunk:
-                break
-            out.write(chunk)
+def _download_file(url: str, dest: Path, allow_file: bool = False) -> None:
+    tmp_path: str | None = None
+    try:
+        with _open_url(url, timeout=120, allow_file=allow_file) as resp:
+            with tempfile.NamedTemporaryFile(
+                "wb", dir=dest.parent, prefix=f".{dest.name}.", suffix=".part", delete=False
+            ) as out:
+                tmp_path = out.name
+                while True:
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                out.flush()
+                os.fsync(out.fileno())
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
 
 
 def _parse_sha512sum(text: str, expected_filename: str) -> str:
@@ -756,15 +809,12 @@ def _parse_sha512sum(text: str, expected_filename: str) -> str:
         line = line.strip()
         if not line:
             continue
-        parts = line.split()
-        digest = parts[0].lower()
-        if len(digest) != 128 or any(ch not in "0123456789abcdef" for ch in digest):
+        match = re.fullmatch(r"([0-9a-fA-F]{128})[ \t]+(\*?)([^ \t]+)", line)
+        if match is None:
             continue
-        if len(parts) == 1:
-            return digest
-        fname = parts[-1].lstrip("*")
-        if Path(fname).name == expected_filename:
-            return digest
+        digest, _, filename = match.groups()
+        if filename == expected_filename:
+            return digest.lower()
     raise ValueError(f"Could not find valid SHA-512 digest for {expected_filename}")
 
 
@@ -810,7 +860,7 @@ def safe_extract_tar_xz(tar_path: Path, extract_root: Path) -> Path:
                 raise ValueError(f"Unsupported special file in tar: {raw_name}")
             if member.mode & (stat.S_ISUID | stat.S_ISGID):
                 member.mode &= ~(stat.S_ISUID | stat.S_ISGID)
-        tf.extractall(extract_root_resolved, filter="fully_trusted")
+        tf.extractall(extract_root_resolved, filter="data")
 
     top_dirs = [p for p in extract_root_resolved.iterdir() if p.is_dir()]
     if len(top_dirs) == 1 and (top_dirs[0] / "proton").exists():
@@ -850,6 +900,8 @@ def validate_proton_build_dir(build_dir: Path) -> None:
 
 
 def atomic_swap_slot_symlink(compat_dir: Path, slot_name: str, target_build_dir: Path) -> None:
+    if not _valid_slot_name(slot_name):
+        raise ValueError("Invalid managed Proton slot name")
     compat_dir.mkdir(parents=True, exist_ok=True)
     slot_path = compat_dir / slot_name
     if slot_path.exists() and not slot_path.is_symlink():
@@ -943,6 +995,7 @@ def stage_and_install_release(
     store_dir: Path,
     slot_name: str,
     channel: str,
+    allow_file_urls: bool = False,
 ) -> Path:
     builds_dir = store_dir / "builds"
     staging_parent = store_dir / "staging"
@@ -959,9 +1012,9 @@ def stage_and_install_release(
     try:
         sha_path = stage_dir / str(sha_asset["name"])
         tar_path = stage_dir / tar_name
-        _download_file(str(sha_asset["browser_download_url"]), sha_path)
+        _download_file(str(sha_asset["browser_download_url"]), sha_path, allow_file=allow_file_urls)
         expected_digest = _parse_sha512sum(sha_path.read_text(encoding="utf-8", errors="ignore"), tar_name)
-        _download_file(str(tar_asset["browser_download_url"]), tar_path)
+        _download_file(str(tar_asset["browser_download_url"]), tar_path, allow_file=allow_file_urls)
         actual_digest = verify_sha512(tar_path, expected_digest)
 
         extract_root = stage_dir / "extracted"
@@ -1332,7 +1385,13 @@ def run_update_workflow(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     f"Deferred forced replacement of {existing_build_dir.name} while game is running ({proc_info})."
                 ),
             }
-        installed_dir = stage_and_install_release(upstream, store_dir, slot_name, channel)
+        installed_dir = stage_and_install_release(
+            upstream,
+            store_dir,
+            slot_name,
+            channel,
+            allow_file_urls=releases_file is not None,
+        )
         contract_summary = {}
         try:
             meta_json = json.loads((installed_dir / MANAGED_META_FILE).read_text(encoding="utf-8"))

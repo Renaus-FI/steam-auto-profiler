@@ -86,6 +86,47 @@ class InstallTests(unittest.TestCase):
                 self.assertFalse((bin_dir / name).exists(), f"Failed to uninstall: {name}")
             self.assertFalse(desktop.exists(), "Failed to uninstall desktop entry")
 
+    def test_preset_install_replaces_legacy_symlink_without_following_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            home = tmp_path / "home"
+            preset_dir = home / ".config" / "vkBasalt" / "presets"
+            preset_dir.mkdir(parents=True)
+            applications_dir = home / ".local" / "share" / "applications"
+            applications_dir.mkdir(parents=True)
+            protected = tmp_path / "outside.conf"
+            protected.write_text(
+                "# Safe competitive preset: low-cost contrast sharpening only.\nold\n",
+                encoding="utf-8",
+            )
+            desktop_protected = tmp_path / "outside.desktop"
+            desktop_protected.write_text("preserve\n", encoding="utf-8")
+            (preset_dir / "competitive.conf").symlink_to(protected)
+            (applications_dir / "steam-auto-profiler.desktop").symlink_to(desktop_protected)
+            env = {
+                **os.environ,
+                "HOME": str(home),
+                "XDG_CONFIG_HOME": str(home / ".config"),
+                "XDG_DATA_HOME": str(home / ".local" / "share"),
+                "SAP_SKIP_GUI_VENV": "1",
+            }
+
+            result = subprocess.run(
+                [str(ROOT / "install.sh")], env=env, text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            installed_preset = preset_dir / "competitive.conf"
+            self.assertFalse(installed_preset.is_symlink())
+            self.assertIn("depthCapture = off", installed_preset.read_text(encoding="utf-8"))
+            desktop = applications_dir / "steam-auto-profiler.desktop"
+            self.assertFalse(desktop.is_symlink())
+            self.assertEqual(desktop.stat().st_mode & 0o777, 0o644)
+            self.assertEqual(
+                protected.read_text(encoding="utf-8"),
+                "# Safe competitive preset: low-cost contrast sharpening only.\nold\n",
+            )
+            self.assertEqual(desktop_protected.read_text(encoding="utf-8"), "preserve\n")
+
     def test_with_steam_controller_installs_and_uninstalls_udev_rules(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -248,6 +289,11 @@ class InstallTests(unittest.TestCase):
             tmp_path = Path(tmp)
             home = tmp_path / "home"
             home.mkdir()
+            unit_dir = home / ".config" / "systemd" / "user"
+            unit_dir.mkdir(parents=True)
+            protected_service = tmp_path / "service-target"
+            protected_service.write_text("preserve\n", encoding="utf-8")
+            (unit_dir / "steam-auto-proton-update.service").symlink_to(protected_service)
             env = {
                 **os.environ,
                 "HOME": str(home),
@@ -266,6 +312,8 @@ class InstallTests(unittest.TestCase):
             svc = unit_dir / "steam-auto-proton-update.service"
             tmr = unit_dir / "steam-auto-proton-update.timer"
             self.assertTrue(svc.is_file(), "Missing steam-auto-proton-update.service")
+            self.assertFalse(svc.is_symlink())
+            self.assertEqual(protected_service.read_text(encoding="utf-8"), "preserve\n")
             self.assertTrue(tmr.is_file(), "Missing steam-auto-proton-update.timer")
             self.assertIn("steam-auto-proton-update", svc.read_text(encoding="utf-8"))
             self.assertIn("Persistent=true", tmr.read_text(encoding="utf-8"))

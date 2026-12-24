@@ -77,6 +77,23 @@ class SyncTests(unittest.TestCase):
         self.assertIn("steam-auto-run %command%", output)
         self.assertIn('"OtherSetting"         "preserved"', output)
 
+    def test_vdf_escaped_values_empty_values_comments_and_malformed_blocks(self):
+        loader = importlib.machinery.SourceFileLoader("steam_auto_sync_vdf", str(SYNC))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        tokens = module.parse_vdf(r'"Path" "C:\\Games\\Steam \"Proton\" \q" // comment' + "\n" + '"Empty" ""')
+        self.assertEqual([token[1] for token in tokens if token[0] == "STR"], [
+            "Path", 'C:\\Games\\Steam "Proton" \\q', "Empty", "",
+        ])
+        with self.assertRaisesRegex(ValueError, "Unterminated"):
+            module.parse_vdf('"key" "unterminated')
+        with self.assertRaisesRegex(ValueError, "Unclosed"):
+            module.find_launch_options('"key" {')
+        with self.assertRaisesRegex(ValueError, "Unexpected closing"):
+            module.find_launch_options("}")
+
     def test_dry_run_cli(self):
         result = self.run_sync("--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)

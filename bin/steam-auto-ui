@@ -4557,6 +4557,9 @@ def run_qt_gui(backend: ProfilerBackend, lang: str = "en") -> int:
 
 def run_curses_tui(backend: ProfilerBackend, lang: str = "en") -> int:
     """Zero-dependency stdlib curses 5-view TUI with live 27-language switching."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("Error: --tui requires an interactive terminal.", file=sys.stderr)
+        return 1
 
     def _main(stdscr: Any) -> int:
         curses.curs_set(0)

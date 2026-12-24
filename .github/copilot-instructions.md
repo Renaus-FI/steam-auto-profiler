@@ -11,3 +11,4 @@
 - Keep all 9 executable names, Bash/Zsh/Fish completions, and man pages in parity. `bin/steam-auto-ui` must keep identical key sets and placeholders across all 27 `_I18N_PACKS` locales.
 - Privacy is mandatory: no hardcoded `/home/<user>` paths, personal usernames, emails, SteamIDs, hostnames, private IP/MAC/device strings, or test fixtures tied to a real host. Use temp homes and mocks.
 - Prefer narrow, tested fixes with isolated temp-`HOME` runs. Never require a live Steam client, GPU, display, Qt, sudo, or privileged network operations for tests.
+- Keep AUR `PKGBUILD` and `.install` scripts in the `./scripts/check.sh` ShellCheck gate.

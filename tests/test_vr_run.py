@@ -42,6 +42,7 @@ class VrRunTests(unittest.TestCase):
             "VR_READY_TIMEOUT",
             "VR_FORCE_LAUNCH",
             "VR_NO_DIALOG",
+            "VR_RUN_WIVRN_BIN",
             "DISPLAY",
             "WAYLAND_DISPLAY",
         ):
@@ -54,6 +55,7 @@ class VrRunTests(unittest.TestCase):
         env["VR_RUN_XRIZER_DIR"] = str(tmp_path / "opt" / "xrizer")
         env["VR_RUN_SYSTEM_OPENXR_JSON"] = str(tmp_path / "usr" / "share" / "openxr" / "1" / "openxr_wivrn.json")
         env["VR_RUN_WIVRN_LIB_DIR"] = str(tmp_path / "usr" / "lib" / "wivrn")
+        env["VR_RUN_WIVRN_BIN"] = str(tmp_path / "usr" / "bin" / "wivrn-server")
         env["VR_RUN_STEAM_DIR"] = str(tmp_path / ".local" / "share" / "Steam")
         env["VR_RUN_DRM_DIR"] = str(tmp_path / "drm")
         env["VR_READY_TIMEOUT"] = "0"
@@ -771,6 +773,218 @@ esac
             )
             self.assertEqual(res_lact.returncode, 0, res_lact.stderr)
             self.assertEqual(lact_log.read_text(encoding="utf-8").splitlines(), ["set:VR", "set:Default"])
+
+    def test_wivrn_diagnostics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+            env["VR_NO_DIALOG"] = "1"
+
+            xrizer = tmp_path / "opt" / "xrizer"
+            xrizer.mkdir(parents=True)
+
+            mock_bin = tmp_path / "mock-bin"
+            mock_bin.mkdir()
+            env_mock = {**env, "PATH": f"{mock_bin}:/usr/bin:/bin"}
+
+            # 1) Failed service with missing shared library
+            _write_exe(
+                mock_bin / "systemctl",
+                '''#!/bin/sh
+case "$*" in
+  *"show -p LoadState"*)
+    printf "loaded\\n"
+    exit 0
+    ;;
+  *"is-active"*"wivrn.service"*)
+    printf "failed\\n"
+    exit 3
+    ;;
+  *"show -p ExecMainStatus"*)
+    printf "127\\n"
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+''',
+            )
+            _write_exe(
+                mock_bin / "journalctl",
+                '''#!/bin/sh
+printf "/usr/bin/wivrn-server: error while loading shared libraries: libboost_iostreams.so.1.92.0: cannot open shared object file: No such file or directory\\n"
+''',
+            )
+            _write_exe(mock_bin / "pgrep", "#!/bin/sh\nexit 1\n")
+
+            res_dry_failed = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry_failed.returncode, 0, res_dry_failed.stderr)
+            self.assertIn(
+                "not-ready (wivrn.service failed: missing libboost_iostreams.so.1.92.0; rebuild wivrn-server)",
+                res_dry_failed.stdout,
+            )
+
+            res_run_failed = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_run_failed.returncode, 1)
+            self.assertIn("libboost_iostreams.so.1.92.0", res_run_failed.stderr)
+            self.assertIn("rebuild", res_run_failed.stderr.lower())
+            self.assertIn("105", res_run_failed.stderr)
+
+            # 2) Active service waiting for headset connection
+            _write_exe(
+                mock_bin / "systemctl",
+                '''#!/bin/sh
+case "$*" in
+  *"show -p LoadState"*)
+    printf "loaded\\n"
+    exit 0
+    ;;
+  *"is-active"*"wivrn.service"*)
+    printf "active\\n"
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+''',
+            )
+            _write_exe(mock_bin / "pgrep", "#!/bin/sh\nexit 0\n")
+
+            res_dry_active = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry_active.returncode, 0, res_dry_active.stderr)
+            self.assertIn("waiting for headset connection", res_dry_active.stdout)
+
+            res_run_active = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_run_active.returncode, 1)
+            self.assertIn("no headset is connected", res_run_active.stderr)
+            self.assertIn("105", res_run_active.stderr)
+
+            # 3) Inactive service
+            _write_exe(
+                mock_bin / "systemctl",
+                '''#!/bin/sh
+case "$*" in
+  *"show -p LoadState"*)
+    printf "loaded\\n"
+    exit 0
+    ;;
+  *"is-active"*"wivrn.service"*)
+    printf "inactive\\n"
+    exit 3
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+''',
+            )
+            _write_exe(mock_bin / "pgrep", "#!/bin/sh\nexit 1\n")
+
+            res_dry_inactive = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry_inactive.returncode, 0, res_dry_inactive.stderr)
+            self.assertIn("not-ready (wivrn.service inactive)", res_dry_inactive.stdout)
+
+            res_run_inactive = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_run_inactive.returncode, 1)
+            self.assertIn("systemctl --user start wivrn.service", res_run_inactive.stderr)
+            self.assertIn("105", res_run_inactive.stderr)
+
+            # 4) Stale missing-lib log followed by Address already in use (exit 1)
+            _write_exe(
+                mock_bin / "systemctl",
+                '''#!/bin/sh
+case "$*" in
+  *"show -p LoadState"*)
+    printf "loaded\\n"
+    exit 0
+    ;;
+  *"is-active"*"wivrn.service"*)
+    printf "failed\\n"
+    exit 3
+    ;;
+  *"show -p ExecMainStatus"*)
+    printf "1\\n"
+    exit 0
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+''',
+            )
+            _write_exe(
+                mock_bin / "journalctl",
+                '''#!/bin/sh
+printf "/usr/bin/wivrn-server: error while loading shared libraries: libboost_iostreams.so.1.92.0: cannot open shared object file: No such file or directory\\n"
+printf "ERROR [ipc_server_main] Failed to bind socket: Address already in use\\n"
+''',
+            )
+            _write_exe(mock_bin / "pgrep", "#!/bin/sh\nexit 1\n")
+
+            res_dry_stale = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry_stale.returncode, 0, res_dry_stale.stderr)
+            self.assertIn("not-ready (wivrn.service failed: exit 1)", res_dry_stale.stdout)
+            self.assertNotIn("libboost_iostreams", res_dry_stale.stdout)
+            self.assertNotIn("rebuild wivrn-server", res_dry_stale.stdout)
+
+            res_run_stale = subprocess.run(
+                [str(VR_RUN), "/bin/true"],
+                env=env_mock,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_run_stale.returncode, 1)
+            self.assertIn("Address already in use", res_run_stale.stderr)
+            self.assertIn("exit 1", res_run_stale.stderr)
+            self.assertNotIn("libboost_iostreams", res_run_stale.stderr)
+            self.assertNotIn("Missing shared library", res_run_stale.stderr)
+            self.assertIn("105", res_run_stale.stderr)
 
 
 if __name__ == "__main__":

@@ -250,6 +250,7 @@ OPENVR_PATHS_FILE="$OPENVR_CONFIG_DIR/openvrpaths.vrpath"
 WIVRN_RUNTIME_DIR="$RUNTIME_DIR/wivrn"
 WIVRN_IPC_SOCKET="$WIVRN_RUNTIME_DIR/comp_ipc"
 WIVRN_LEGACY_SOCKET="$RUNTIME_DIR/wivrn_comp_ipc"
+WIVRN_SERVER_BIN="${VR_RUN_WIVRN_BIN:-$(command -v wivrn-server 2>/dev/null || true)}"
 SYSTEM_OPENXR_JSON="${VR_RUN_SYSTEM_OPENXR_JSON:-/usr/share/openxr/1/openxr_wivrn.json}"
 STEAM_DIR="${VR_RUN_STEAM_DIR:-$XDG_DATA_DIR/Steam}"
 
@@ -615,10 +616,110 @@ wait_for_vr_runtime() {
     return 1
 }
 
+inspect_wivrn_status() {
+    WIVRN_SERVICE_STATE="unknown"
+    WIVRN_PROCESS_RUNNING=0
+    WIVRN_EXIT_STATUS=""
+    WIVRN_MISSING_LIB=""
+    WIVRN_FAILURE_REASON=""
+
+    if command -v pgrep >/dev/null 2>&1 &&
+       pgrep -u "$(id -u)" -x wivrn-server >/dev/null 2>&1; then
+        WIVRN_PROCESS_RUNNING=1
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        local load_state="" active_state="" jline="" lib_part="" ldd_missing=""
+        load_state="$(systemctl --user show -p LoadState --value wivrn.service 2>/dev/null | head -n 1 || true)"
+        if [[ "$load_state" == "not-found" ]]; then
+            WIVRN_SERVICE_STATE="not-found"
+        else
+            active_state="$(systemctl --user is-active wivrn.service 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$active_state" ]]; then
+                WIVRN_SERVICE_STATE="$active_state"
+            fi
+        fi
+
+        if [[ "$WIVRN_SERVICE_STATE" == "failed" ]]; then
+            WIVRN_EXIT_STATUS="$(systemctl --user show -p ExecMainStatus --value wivrn.service 2>/dev/null | head -n 1 || true)"
+            [[ "$WIVRN_EXIT_STATUS" =~ ^[0-9]+$ && "$WIVRN_EXIT_STATUS" != "0" ]] || WIVRN_EXIT_STATUS=""
+
+            if command -v journalctl >/dev/null 2>&1; then
+                while IFS= read -r jline; do
+                    if [[ "$jline" == *"error while loading shared libraries:"* ]]; then
+                        if [[ "$WIVRN_EXIT_STATUS" == "127" ]]; then
+                            WIVRN_FAILURE_REASON="$jline"
+                            lib_part="${jline#*error while loading shared libraries: }"
+                            lib_part="${lib_part%%:*}"
+                            lib_part="${lib_part//[[:space:]]/}"
+                            [[ -n "$lib_part" ]] && WIVRN_MISSING_LIB="$lib_part"
+                        fi
+                    elif [[ "$jline" == *"Address already in use"* ||
+                            "$jline" == *"XRT_ERROR_IPC_SERVICE_ALREADY_RUNNING"* ||
+                            "$jline" == *"cannot open shared object file"* ]]; then
+                        WIVRN_MISSING_LIB=""
+                        WIVRN_FAILURE_REASON="$jline"
+                    fi
+                done < <(journalctl --user -u wivrn.service -n 20 --no-pager -o cat 2>/dev/null || true)
+            fi
+
+            if [[ -z "$WIVRN_MISSING_LIB" && -n "$WIVRN_SERVER_BIN" && -x "$WIVRN_SERVER_BIN" ]] &&
+               command -v ldd >/dev/null 2>&1; then
+                ldd_missing="$(ldd "$WIVRN_SERVER_BIN" 2>/dev/null | awk '/=> not found/ {print $1; exit}' || true)"
+                if [[ -n "$ldd_missing" ]]; then
+                    WIVRN_MISSING_LIB="$ldd_missing"
+                    WIVRN_FAILURE_REASON="${WIVRN_FAILURE_REASON:-missing shared library: ${ldd_missing}}"
+                fi
+            fi
+        fi
+    fi
+}
+
 show_vr_not_ready_warning() {
-    local msg
+    local msg rebuild_hint=""
     if [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]]; then
-        msg="WiVRn VR server is not reachable (missing IPC socket at ${WIVRN_IPC_SOCKET}).
+        inspect_wivrn_status
+        if [[ "$WIVRN_SERVICE_STATE" == "failed" && -n "$WIVRN_MISSING_LIB" ]]; then
+            if command -v paru >/dev/null 2>&1; then
+                rebuild_hint="paru -S --rebuild wivrn-server wivrn-dashboard"
+            elif command -v yay >/dev/null 2>&1; then
+                rebuild_hint="yay -S --rebuild wivrn-server wivrn-dashboard"
+            else
+                rebuild_hint="Rebuild or reinstall wivrn-server (and wivrn-dashboard) using your package manager / AUR helper"
+            fi
+            msg="WiVRn VR server (wivrn.service) failed to start${WIVRN_EXIT_STATUS:+ (exit ${WIVRN_EXIT_STATUS})}.
+Missing shared library: ${WIVRN_MISSING_LIB}
+
+Rebuild WiVRn against the current system libraries before launching:
+  • ${rebuild_hint}
+  • systemctl --user reset-failed wivrn.service && systemctl --user start wivrn.service
+  • Connect your headset in WiVRn
+  • Details: journalctl --user -u wivrn.service -n 30 --no-pager
+
+Launching aborted to prevent SteamVR VRInitError_Init_InterfaceNotFound (105).
+Set VR_FORCE_LAUNCH=1 to bypass this check."
+        elif [[ "$WIVRN_SERVICE_STATE" == "failed" ]]; then
+            msg="WiVRn VR server (wivrn.service) failed to start${WIVRN_EXIT_STATUS:+ (exit ${WIVRN_EXIT_STATUS})}.${WIVRN_FAILURE_REASON:+
+Reason: ${WIVRN_FAILURE_REASON}}
+
+Diagnose and restart WiVRn before launching your VR game:
+  • journalctl --user -u wivrn.service -n 30 --no-pager
+  • systemctl --user reset-failed wivrn.service && systemctl --user restart wivrn.service
+  • Connect your headset in WiVRn
+
+Launching aborted to prevent SteamVR VRInitError_Init_InterfaceNotFound (105).
+Set VR_FORCE_LAUNCH=1 to bypass this check."
+        elif [[ "$WIVRN_SERVICE_STATE" == "active" || "$WIVRN_PROCESS_RUNNING" -eq 1 ]]; then
+            msg="WiVRn VR server is running, but no headset is connected yet (missing IPC socket at ${WIVRN_IPC_SOCKET}).
+
+WiVRn only creates its OpenXR IPC socket once a headset connects:
+  • Open WiVRn on your headset and connect to this PC
+  • Verify the WiVRn client and server versions match
+
+Launching aborted to prevent SteamVR VRInitError_Init_InterfaceNotFound (105).
+Set VR_FORCE_LAUNCH=1 to bypass this check."
+        else
+            msg="WiVRn VR server is not reachable (missing IPC socket at ${WIVRN_IPC_SOCKET}).
 
 Start WiVRn before launching your VR game:
   • systemctl --user start wivrn.service   (or open WiVRn Dashboard)
@@ -626,6 +727,7 @@ Start WiVRn before launching your VR game:
 
 Launching aborted to prevent SteamVR VRInitError_Init_InterfaceNotFound (105).
 Set VR_FORCE_LAUNCH=1 to bypass this check."
+        fi
     else
         msg="No active VR runtime was found (${ACTIVE_VR_BACKEND}).
 
@@ -810,6 +912,18 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     ready_status="ready"
     if [[ "$ACTIVE_VR_BACKEND" != "none" ]] && ! is_vr_runtime_ready; then
         ready_status="not-ready"
+        if [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]]; then
+            inspect_wivrn_status
+            if [[ "$WIVRN_SERVICE_STATE" == "failed" && -n "$WIVRN_MISSING_LIB" ]]; then
+                ready_status="not-ready (wivrn.service failed: missing ${WIVRN_MISSING_LIB}; rebuild wivrn-server)"
+            elif [[ "$WIVRN_SERVICE_STATE" == "failed" ]]; then
+                ready_status="not-ready (wivrn.service failed${WIVRN_EXIT_STATUS:+: exit ${WIVRN_EXIT_STATUS}})"
+            elif [[ "$WIVRN_SERVICE_STATE" == "active" || "$WIVRN_PROCESS_RUNNING" -eq 1 ]]; then
+                ready_status="not-ready (wivrn-server running, waiting for headset connection)"
+            elif [[ "$WIVRN_SERVICE_STATE" == "inactive" ]]; then
+                ready_status="not-ready (wivrn.service inactive)"
+            fi
+        fi
     fi
     echo "Steam Auto-Profiler VR dry run"
     echo "GPU: ${GPU_VENDOR}"

@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.1] - 2026-12-27
+
+### Fixed
+- **Critical Steam Launch Regression (`sap run` / `steam-auto-run` / `sap vr` / `vr-run`):** Fixed argument parsers in `blood/sap/commands_run.blood` that swallowed `--` separators after the first game command token (`steam-launch-wrapper -- reaper SteamLaunch AppId=<N> -- ...`). Valve's `steam-launch-wrapper` received `reaper` as `argv[1]` and aborted with `Unrecognised option .../reaper` (exit code `1` in `0s`), preventing all Steam games from launching and falsely escalating titles into crash-recovery stages 1–3.
+- **POSIX Stop-at-First-Command Parsing:** Unified the three duplicated `cmd_run` parsers into a single `parse_run_args` helper (plus matching `parse_vr_args`) that treats `--` and SAP flags strictly as SAP options *before* the first game command token and forwards all subsequent arguments (`--`, `--verb=...`, `-vulkan`, `-h`, `--dry-run`) verbatim.
+- **Child `stdin` Inheritance & Raw `EnvMap` Semantics:** Replaced `std.sys.Process.run_status` with `std.sys.run_raw_inherit` (`stdin: .Inherit`, `stdout: .Inherit`, `stderr: .Inherit`, `own_group: false`, `reset_sigpipe: true`) using `std.sys.Env.snapshot()` + `std.sys.EnvPatch`.
+- **Fallback `AppId=` Extraction:** Added `extract_appid_from_cmd_args` to resolve numeric AppIDs from `SteamLaunch AppId=<N>` when `SteamAppId`/`STEAM_COMPAT_APP_ID`/`GAMEID` environment variables are absent.
+- **Strict Fail-Open Wrapper/Env Fallback & Diagnostics:** Added `exec_game_fail_open` and `log_launch_error` (stderr + `~/.local/state/steam-auto-profiler/last-error.log`) so wrapper or computed-env spawn failures retry the raw game command directly and fall back to the unmodified host environment.
+
+### Changed
+- Wired runtime banners (`sap run --dry-run`, `sap vr --dry-run`, `sap doctor`, `sap stats`, `--explain`, `sap tui`, `sap-gui`) to `sap_core.VERSION` so version strings never drift (fixing the stale `v3.1` stats banner).
+
+### Tests
+- Added unit tests for `parse_run_args`, `parse_vr_args`, `extract_appid_from_cmd_args`, and VDF `--migrate-to-sap` span-edit round-tripping (`blood/sap/run_launch_tests.blood`).
+- Added real-execution E2E regression tests (`blood/sap/cli_e2e_tests.blood`) covering fake `steam-launch-wrapper` + `reaper` + Proton-shaped `%command%` chains, trailing `-vulkan`/`-h`/`--`, inherited Steam & computed SAP env vars, `stdin` piping, exit-code propagation, `AppId=` fallback, `sap vr`/`vr-run`, and fail-open `game-performance` wrapper fallback.
+
 ## [4.0.0] - 2026-12-27
 
 ### Highlights
@@ -277,7 +293,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial release: `steam-auto-run`, `steam-auto-detect`, and `steam-auto-sync` with a CachyOS system doctor, self-healing launch profiles, FSR 4 detection, Steam library sync, and CI.
 
-[Unreleased]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v4.0.1...HEAD
+[4.0.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v4.0.0...v4.0.1
+[4.0.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v3.1.0...v4.0.0
+[3.1.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.7.2...v3.0.0
 [2.7.2]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.7.1...v2.7.2
 [2.7.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.7.0...v2.7.1

@@ -18,7 +18,7 @@ pub enum GuiTab {
 pub fn tr(lang: GuiLang, key: str) -> str {
     match lang {
         .En => match key {
-            "app_title" => "SAP v4.0.0 — Steam Auto-Profiler"
+            "app_title" => "SAP v${sap_core.VERSION} — Steam Auto-Profiler"
             "app_subtitle" => "100% Pure Blood · Native Vulkan (wgpu) · machine.db v2"
             "tab_dashboard" => "Dashboard"
             "tab_games" => "Games & Profiles"
@@ -58,7 +58,7 @@ pub fn tr(lang: GuiLang, key: str) -> str {
             _ => key.clone()
         }
         .Ru => match key {
-            "app_title" => "SAP v4.0.0 — Steam Auto-Profiler"
+            "app_title" => "SAP v${sap_core.VERSION} — Steam Auto-Profiler"
             "app_subtitle" => "100% Pure Blood · Нативный Vulkan (wgpu) · machine.db v2"
             "tab_dashboard" => "Обзор и БД"
             "tab_games" => "Игры и профили"

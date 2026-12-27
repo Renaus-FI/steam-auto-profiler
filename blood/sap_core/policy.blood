@@ -1063,7 +1063,7 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
 
 /// Format rich human-readable --explain decision trace.
 pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
-    let out = "=== SAP v4.0.0 — Steam Auto-Profiler (Pure Blood) — Decision Trace ===\n"
+    let out = "=== SAP v${VERSION} — Steam Auto-Profiler (Pure Blood) — Decision Trace ===\n"
     out.push("[1] Target\n")
     out.push("  AppID:           ${p.appid} (${p.game_name})\n")
     out.push("  Runtime / Class: ${p.runtime_target} / ${p.game_class}\n")

@@ -111,28 +111,15 @@ class CliParityTests(unittest.TestCase):
                     self.assertTrue(rule.get("spatial_audio_source"))
 
     def test_every_rules_consumer_keeps_all_lookup_fallbacks(self):
-        bash_fallbacks = (
-            "$SCRIPT_DIR/../share/rules.json",
-            "${XDG_DATA_HOME:-$HOME/.local/share}/steam-auto-profiler/rules.json",
+        blood_fallbacks = (
+            "share/rules.json",
+            "${data_home}/steam-auto-profiler/rules.json",
             "/usr/local/share/steam-auto-profiler/rules.json",
             "/usr/share/steam-auto-profiler/rules.json",
         )
-        python_fallbacks = (
-            'script_dir.parent / "share" / "rules.json"',
-            'data_base / "steam-auto-profiler" / "rules.json"',
-            'Path("/usr/local/share/steam-auto-profiler/rules.json")',
-            'Path("/usr/share/steam-auto-profiler/rules.json")',
-        )
-        for command in ("steam-auto-run", "steam-auto-detect"):
-            text = (ROOT / "bin" / command).read_text(encoding="utf-8")
-            self.assertTrue(all(fallback in text for fallback in bash_fallbacks), command)
-        for command in (
-            "steam-auto-proton-update",
-            "steam-auto-sync",
-            "steam-auto-ui",
-        ):
-            text = (ROOT / "bin" / command).read_text(encoding="utf-8")
-            self.assertTrue(all(fallback in text for fallback in python_fallbacks), command)
+        sync_engine = (ROOT / "blood" / "sap_probe" / "sync_engine.blood").read_text(encoding="utf-8")
+        for fallback in blood_fallbacks:
+            self.assertIn(fallback, sync_engine, f"Missing rules.json fallback: {fallback}")
 
 
 if __name__ == "__main__":

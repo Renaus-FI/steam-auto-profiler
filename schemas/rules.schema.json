@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Renaus-FI/steam-auto-profiler/schemas/rules.schema.json",
+  "title": "Steam Auto-Profiler Rules Registry",
+  "description": "Declarative single source of truth for GPU PCI IDs, anti-cheat AppIDs, retired/managed Proton variables, vkBasalt presets, and per-AppID guards.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "gpu_pci",
+    "ignored_appids",
+    "tool_or_2d_extra_appids",
+    "anticheat_appids",
+    "retired_proton_vars",
+    "managed_proton_vars",
+    "vkbasalt_presets",
+    "per_appid_rules"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "gpu_pci": {
+      "type": "object",
+      "required": ["vendors", "rdna3_ids", "rdna4_ids", "steam_controller_2026"],
+      "properties": {
+        "vendors": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "rdna3_ids": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9A-Fa-f]{4}$" }
+        },
+        "rdna4_ids": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9A-Fa-f]{4}$" }
+        },
+        "steam_controller_2026": {
+          "type": "object",
+          "required": ["vendor", "pids"],
+          "properties": {
+            "vendor": { "type": "string", "pattern": "^[0-9A-Fa-f]{4}$" },
+            "pids": {
+              "type": "array",
+              "items": { "type": "string", "pattern": "^[0-9A-Fa-f]{4}$" }
+            }
+          }
+        }
+      }
+    },
+    "ignored_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
+    "tool_or_2d_extra_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
+    "anticheat_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
+    "retired_proton_vars": { "type": "array", "items": { "type": "string" } },
+    "debug_only_proton_vars": { "type": "array", "items": { "type": "string" } },
+    "managed_proton_vars": { "type": "array", "items": { "type": "string" } },
+    "vkbasalt_presets": { "type": "array", "items": { "type": "string" } },
+    "per_appid_rules": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[0-9]+$" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "builtin_binaural": { "type": "boolean" },
+          "spatial_audio_engine": { "type": "string" },
+          "spatial_audio_api": { "type": "string" },
+          "spatial_audio_source": { "type": "string" },
+          "no_bleeding_edge": { "type": "boolean" },
+          "force_xwayland": { "type": "boolean" },
+          "force_safedx12": { "type": "boolean" },
+          "force_cef_fix": { "type": "boolean" },
+          "lock_afmf": { "type": "boolean" },
+          "default_sharpen_preset": { "type": "string" },
+          "issue": { "type": "string" },
+          "proton_flavor_prefix": { "type": "string" },
+          "affected_version_regex": { "type": "string" },
+          "affected_version_contains": { "type": "array", "items": { "type": "string" } },
+          "default_xwayland_when_affected": { "type": "boolean" },
+          "vkd3d_config": { "type": "string" },
+          "auto_optiscaler_rdna34": { "type": "boolean" },
+          "optiscaler_dll": { "type": "string" },
+          "rockstar": { "type": "boolean" },
+          "target_exe": { "type": "string" },
+          "engine": { "type": "string" },
+          "godot_windows_guard": { "type": "boolean" },
+          "not_vr": { "type": "boolean" },
+          "hybrid_vr": { "type": "boolean" },
+          "anticheat": { "type": "string" },
+          "native_linux_preferred": { "type": "boolean" },
+          "doctor_min_build_date": { "type": "integer", "minimum": 20000101 }
+        }
+      }
+    }
+  }
+}

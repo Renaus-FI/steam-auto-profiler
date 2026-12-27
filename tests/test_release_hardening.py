@@ -504,6 +504,59 @@ class ReleaseHardeningTests(unittest.TestCase):
             self.assertEqual(res_no_rt.returncode, 0, res_no_rt.stderr)
             self.assertNotIn("Failed to create wl_display", res_no_rt.stdout + res_no_rt.stderr)
 
+    def test_doctor_wivrn_encoder_and_slr_parity_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            env = self._base_env(tmp_path)
+
+            wivrn_cfg = tmp_path / "wivrn-config.json"
+            slr_dir = tmp_path / "wivrn-slr"
+            lib_dir = tmp_path / "usr-lib-wivrn"
+            drm_dir = tmp_path / "drm"
+            slr_dir.mkdir(parents=True)
+            lib_dir.mkdir(parents=True)
+            (drm_dir / "card1" / "device").mkdir(parents=True)
+            (drm_dir / "card1" / "device" / "vendor").write_text("0x1002\n", encoding="utf-8")
+
+            env.update({
+                "SAP_WIVRN_CONFIG": str(wivrn_cfg),
+                "SAP_WIVRN_SLR_DIR": str(slr_dir),
+                "SAP_WIVRN_LIB_DIR": str(lib_dir),
+                "SAP_DRM_DIR": str(drm_dir),
+            })
+
+            # Clean state: vulkan + h265 10-bit + synced SLR libraries
+            wivrn_cfg.write_text(
+                '{"bit-depth": 10, "encoder": {"encoder": "vulkan", "codec": "h265"}}\n',
+                encoding="utf-8",
+            )
+            (lib_dir / "libopenxr_wivrn.so").write_bytes(b"ELF-wivrn-v26.11")
+            (slr_dir / "libopenxr_wivrn.so").write_bytes(b"ELF-wivrn-v26.11")
+
+            res_ok = subprocess.run(
+                [str(BIN_DIR / "steam-auto-run"), "--doctor"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+            self.assertIn("[OK] WiVRn SLR OpenXR libraries: up-to-date", res_ok.stdout)
+            self.assertIn("[OK] WiVRn encoder config: vulkan (h265, 10-bit)", res_ok.stdout)
+
+            # Degraded state: vaapi on AMD + stale SLR libraries
+            wivrn_cfg.write_text(
+                '{"bit-depth": 10, "encoder": {"encoder": "vaapi", "codec": "h265"}}\n',
+                encoding="utf-8",
+            )
+            (slr_dir / "libopenxr_wivrn.so").write_bytes(b"ELF-wivrn-stale")
+
+            res_warn = subprocess.run(
+                [str(BIN_DIR / "steam-auto-run"), "--doctor"],
+                capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(res_warn.returncode, 0, res_warn.stderr)
+            self.assertIn("[WARN] WiVRn SLR OpenXR libraries are stale", res_warn.stdout)
+            self.assertIn("[WARN] WiVRn encoder config: vaapi (h265, 10-bit)", res_warn.stdout)
+            self.assertIn("WiVRn#813", res_warn.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

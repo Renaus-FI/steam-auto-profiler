@@ -1579,6 +1579,99 @@ PY
         echo "[OK] Non-VR OpenXR/OpenVR runtime isolation enabled (vr-run manages VR sessions)"
     fi
 
+    # Read-only WiVRn / VR stack health checks (gated for clean temp-HOME test isolation)
+    local _wivrn_cfg="${SAP_WIVRN_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/wivrn/config.json}"
+    local _wivrn_slr="${SAP_WIVRN_SLR_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/wivrn-slr}"
+    local _wivrn_lib="${SAP_WIVRN_LIB_DIR:-}"
+    if [[ -z "$_wivrn_lib" ]]; then
+        for _wcand in /usr/lib/wivrn /usr/lib64/wivrn; do
+            if [[ -f "$_wcand/libopenxr_wivrn.so" ]]; then
+                _wivrn_lib="$_wcand"
+                break
+            fi
+        done
+    fi
+    if [[ -f "$_wivrn_cfg" || -d "$_wivrn_slr" ]]; then
+        if command -v systemctl >/dev/null 2>&1; then
+            local _wivrn_load="" _wivrn_state=""
+            _wivrn_load="$(systemctl --user show -p LoadState --value wivrn.service 2>/dev/null | head -n 1 || true)"
+            if [[ "$_wivrn_load" == "loaded" ]]; then
+                _wivrn_state="$(systemctl --user is-active wivrn.service 2>/dev/null | head -n 1 || true)"
+                if [[ "$_wivrn_state" == "active" ]]; then
+                    echo "[OK] WiVRn service: active"
+                else
+                    echo "[WARN] WiVRn service: ${_wivrn_state:-unknown} (start or inspect with 'systemctl --user status wivrn.service')"
+                fi
+            fi
+        fi
+
+        if [[ -f "$_wivrn_slr/libopenxr_wivrn.so" && -n "$_wivrn_lib" && -f "$_wivrn_lib/libopenxr_wivrn.so" ]]; then
+            if cmp -s "$_wivrn_lib/libopenxr_wivrn.so" "$_wivrn_slr/libopenxr_wivrn.so"; then
+                echo "[OK] WiVRn SLR OpenXR libraries: up-to-date"
+            else
+                echo "[WARN] WiVRn SLR OpenXR libraries are stale (run vr-run to resync from $_wivrn_lib)"
+            fi
+        fi
+
+        if [[ -f "$_wivrn_cfg" ]] && command -v python3 >/dev/null 2>&1; then
+            local _wivrn_is_amd=0
+            local _wivrn_drm_dir="${SAP_DRM_DIR:-/sys/class/drm}"
+            if [[ "${AUTO_GPU:-}" == "amd" ]] || grep -qx '0x1002' "$_wivrn_drm_dir"/card[0-9]*/device/vendor 2>/dev/null; then
+                _wivrn_is_amd=1
+            fi
+            python3 - "$_wivrn_cfg" "$_wivrn_is_amd" <<'PYWIVRN' 2>/dev/null || true
+import json, sys
+
+cfg_path, is_amd = sys.argv[1], sys.argv[2] == "1"
+try:
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+except Exception:
+    print(f"[WARN] WiVRn config ({cfg_path}): invalid JSON")
+    sys.exit(0)
+
+bit_depth = data.get("bit-depth")
+enc = data.get("encoder")
+entries = []
+if isinstance(enc, str):
+    entries.append((enc, None))
+elif isinstance(enc, dict):
+    entries.append((enc.get("encoder", "auto"), enc.get("codec")))
+elif isinstance(enc, list):
+    for item in enc:
+        if isinstance(item, str):
+            entries.append((item, None))
+        elif isinstance(item, dict):
+            entries.append((item.get("encoder", "auto"), item.get("codec")))
+else:
+    entries.append(("default", None))
+
+parts = []
+has_vaapi = False
+for name, codec in entries:
+    if str(name).lower() == "vaapi":
+        has_vaapi = True
+    details = []
+    if codec:
+        details.append(str(codec))
+    if bit_depth:
+        details.append(f"{bit_depth}-bit")
+    if details:
+        parts.append(f"{name} ({', '.join(details)})")
+    else:
+        parts.append(str(name))
+
+summary = ", ".join(dict.fromkeys(parts))
+if is_amd and has_vaapi:
+    print(f"[WARN] WiVRn encoder config: {summary} (prefer vulkan + h265 10-bit on AMD GPUs; see WiVRn#813)")
+else:
+    print(f"[OK] WiVRn encoder config: {summary}")
+PYWIVRN
+        fi
+    fi
+
     # Read-only Proton contract drift check (scans active proton-cachyos* script)
     if command -v python3 >/dev/null 2>&1; then
         local _drift_out=""

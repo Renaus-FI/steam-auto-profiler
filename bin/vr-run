@@ -75,9 +75,12 @@ unset PROTON_DXVK_LOWLATENCY PROTON_VKD3D_LOWLATENCY
 unset DXVK_HDR ENABLE_HDR_WSI
 unset LOW_LATENCY_LAYER LOW_LATENCY_LAYER_REFLEX
 unset ENABLE_LAYER_MESA_ANTI_LAG ENABLE_VKBASALT
+unset ENABLE_MAKO ENABLE_MAKO_SPATIAL_SCALING
+unset PROTON_SPATIAL_SOUND WINE_SPATIAL_SOUND
 unset PROTON_MLFG_UPGRADE MLFG_UPGRADE
 unset AFMF_ENABLE AFMF_GAMESCOPE AFMF_PACING AFMF_PRESENT_MODE
 export DISABLE_AFMF=1
+export DISABLE_MAKO=1
 
 DRM_SYSFS_DIR="${VR_RUN_DRM_DIR:-/sys/class/drm}"
 
@@ -248,6 +251,7 @@ XDG_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 WIVRN_SLR_DIR="$XDG_DATA_DIR/wivrn-slr"
+WIVRN_CONFIG_FILE="${VR_RUN_WIVRN_CONFIG:-$XDG_CONFIG_DIR/wivrn/config.json}"
 OPENVR_CONFIG_DIR="$XDG_CONFIG_DIR/openvr"
 OPENVR_PATHS_FILE="$OPENVR_CONFIG_DIR/openvrpaths.vrpath"
 WIVRN_RUNTIME_DIR="$RUNTIME_DIR/wivrn"
@@ -901,6 +905,79 @@ vr_mode_status_label() {
     fi
 }
 
+inspect_wivrn_encoder_config() {
+    WIVRN_ENCODER_LABEL="n/a"
+    WIVRN_ENCODER_WARNING=""
+    [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]] || return 0
+    if [[ ! -f "$WIVRN_CONFIG_FILE" ]]; then
+        WIVRN_ENCODER_LABEL="default (vulkan auto)"
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        WIVRN_ENCODER_LABEL="unknown (python3 missing)"
+        return 0
+    fi
+    local parsed="" status="" label="" warn=""
+    parsed="$(python3 - "$WIVRN_CONFIG_FILE" "$GPU_VENDOR" <<'PY' 2>/dev/null || printf 'error\tunreadable config.json\tWiVRn config (%s) could not be read\n' "$WIVRN_CONFIG_FILE"
+import json, sys
+
+cfg_path, gpu_vendor = sys.argv[1], sys.argv[2]
+try:
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    print(f"invalid\tinvalid config.json\tWiVRn config ({cfg_path}) is invalid JSON; fix or remove it so wivrn-server does not fall back unexpectedly")
+    sys.exit(0)
+
+if not isinstance(data, dict):
+    print(f"invalid\tinvalid config.json\tWiVRn config ({cfg_path}) is invalid JSON; fix or remove it so wivrn-server does not fall back unexpectedly")
+    sys.exit(0)
+
+bit_depth = data.get("bit-depth")
+enc = data.get("encoder")
+entries = []
+if isinstance(enc, str):
+    entries.append((enc, None))
+elif isinstance(enc, dict):
+    entries.append((enc.get("encoder", "auto"), enc.get("codec")))
+elif isinstance(enc, list):
+    for item in enc:
+        if isinstance(item, str):
+            entries.append((item, None))
+        elif isinstance(item, dict):
+            entries.append((item.get("encoder", "auto"), item.get("codec")))
+else:
+    entries.append(("default", None))
+
+parts = []
+has_vaapi = False
+for name, codec in entries:
+    if str(name).lower() == "vaapi":
+        has_vaapi = True
+    details = []
+    if codec:
+        details.append(str(codec))
+    if bit_depth:
+        details.append(f"{bit_depth}-bit")
+    if details:
+        parts.append(f"{name} ({', '.join(details)})")
+    else:
+        parts.append(str(name))
+
+summary = ", ".join(dict.fromkeys(parts))
+if gpu_vendor == "amd" and has_vaapi:
+    print(f"warn\t{summary}\tWiVRn uses vaapi on AMD GPU; prefer vulkan + h265 10-bit to avoid VA-API IDR churn / eye artifacts (WiVRn#813)")
+else:
+    print(f"ok\t{summary}\t")
+PY
+)"
+    IFS=$'\t' read -r status label warn <<< "$parsed"
+    WIVRN_ENCODER_LABEL="${label:-unknown}"
+    if [[ "$status" == "warn" || "$status" == "invalid" || "$status" == "error" ]]; then
+        WIVRN_ENCODER_WARNING="$warn"
+    fi
+}
+
 if [[ "$DRY_RUN" -eq 1 ]]; then
     export_vr_env
     slr_status="n/a"
@@ -911,6 +988,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
             slr_status="up-to-date"
         fi
     fi
+    inspect_wivrn_encoder_config
     openvr_status="$(check_or_heal_openvrpaths check)"
     ready_status="ready"
     if [[ "$ACTIVE_VR_BACKEND" != "none" ]] && ! is_vr_runtime_ready; then
@@ -934,13 +1012,16 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     echo "VR runtime ready: ${ready_status}"
     echo "OpenVR config: ${openvr_status}"
     echo "WiVRn SLR sync: ${slr_status}"
+    if [[ "$ACTIVE_VR_BACKEND" == "wivrn" ]]; then
+        echo "WiVRn encoder: ${WIVRN_ENCODER_LABEL}${WIVRN_ENCODER_WARNING:+ [WARN: ${WIVRN_ENCODER_WARNING}]}"
+    fi
     echo "Scheduler: ${SCHEDULER}"
     echo "Auto vr-mode: $(vr_mode_status_label)"
     echo "AMD VR power profile: $(amd_vr_profile_status_label)"
     echo "Exported VR variables:"
     env | LC_ALL=C sort | awk -F= '
         $1 ~ /^(AMD_VULKAN_ICD|RADV_PERFTEST|RADV_EXPERIMENTAL|MESA_VK_DEVICE_SELECT|XR_RUNTIME_JSON|VR_OVERRIDE|PRESSURE_VESSEL_FILESYSTEMS_RO|PRESSURE_VESSEL_FILESYSTEMS_RW|LD_LIBRARY_PATH)$/ ||
-        $1 ~ /^(DXVK_|VKD3D_|PROTON_|ENABLE_LAYER_MESA_ANTI_LAG|ENABLE_VKBASALT|ENABLE_HDR_WSI|LOW_LATENCY_LAYER|LOW_LATENCY_LAYER_REFLEX|MLFG_UPGRADE|AFMF_|DISABLE_AFMF)$/ {
+        $1 ~ /^(DXVK_|VKD3D_|PROTON_|ENABLE_LAYER_MESA_ANTI_LAG|ENABLE_VKBASALT|ENABLE_HDR_WSI|LOW_LATENCY_LAYER|LOW_LATENCY_LAYER_REFLEX|MLFG_UPGRADE|AFMF_|DISABLE_AFMF|DISABLE_MAKO)$/ {
             print
         }'
     exit 0
@@ -1054,6 +1135,11 @@ if [[ "$ACTIVE_VR_BACKEND" != "none" ]]; then
 
     if wivrn_slr_needs_sync; then
         sync_wivrn_slr
+    fi
+
+    inspect_wivrn_encoder_config
+    if [[ -n "$WIVRN_ENCODER_WARNING" ]]; then
+        echo "[vr-run] WARN: ${WIVRN_ENCODER_WARNING}" >&2
     fi
 
     heal_result="$(check_or_heal_openvrpaths heal)"

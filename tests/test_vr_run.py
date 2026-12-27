@@ -998,6 +998,153 @@ printf "ERROR [ipc_server_main] Failed to bind socket: Address already in use\\n
             self.assertNotIn("Missing shared library", res_run_stale.stderr)
             self.assertIn("105", res_run_stale.stderr)
 
+    def test_scrubs_mako_and_spatial_sound_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = {
+                **self._clean_env(tmp_path),
+                "VR_AUTO_MODE": "0",
+                "VR_AMD_POWER_PROFILE": "0",
+                "ENABLE_MAKO": "1",
+                "ENABLE_MAKO_SPATIAL_SCALING": "1",
+                "PROTON_SPATIAL_SOUND": "1",
+                "WINE_SPATIAL_SOUND": "1",
+            }
+            res_dry = subprocess.run(
+                [str(VR_RUN), "--dry-run"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_dry.returncode, 0, res_dry.stderr)
+            self.assertIn("DISABLE_MAKO=1", res_dry.stdout)
+            self.assertNotIn("ENABLE_MAKO=", res_dry.stdout)
+            self.assertNotIn("ENABLE_MAKO_SPATIAL_SCALING=", res_dry.stdout)
+            self.assertNotIn("PROTON_SPATIAL_SOUND=", res_dry.stdout)
+            self.assertNotIn("WINE_SPATIAL_SOUND=", res_dry.stdout)
+
+            # Verify real execution path also scrubs them
+            res_exec = subprocess.run(
+                [
+                    str(VR_RUN),
+                    "/bin/sh",
+                    "-c",
+                    'printf "MAKO=%s SCALING=%s DMAKO=%s PS=%s WS=%s\\n" '
+                    '"${ENABLE_MAKO:-unset}" "${ENABLE_MAKO_SPATIAL_SCALING:-unset}" '
+                    '"${DISABLE_MAKO:-unset}" "${PROTON_SPATIAL_SOUND:-unset}" '
+                    '"${WINE_SPATIAL_SOUND:-unset}"',
+                ],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(res_exec.returncode, 0, res_exec.stderr)
+            self.assertIn("MAKO=unset SCALING=unset DMAKO=1 PS=unset WS=unset", res_exec.stdout)
+
+    def test_wivrn_encoder_config_inspection_and_amd_vaapi_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env = self._clean_env(tmp_path)
+            env["VR_AUTO_MODE"] = "0"
+            env["VR_AMD_POWER_PROFILE"] = "0"
+
+            # Fake AMD GPU sysfs + ready WiVRn socket
+            drm_dir = tmp_path / "drm" / "card1" / "device"
+            drm_dir.mkdir(parents=True)
+            (drm_dir / "vendor").write_text("0x1002\n", encoding="utf-8")
+            (drm_dir / "device").write_text("0x7550\n", encoding="utf-8")
+            (drm_dir / "mem_info_vram_total").write_text("17179869184\n", encoding="utf-8")
+            (drm_dir / "boot_vga").write_text("0\n", encoding="utf-8")
+            env["VR_RUN_DRM_DIR"] = str(tmp_path / "drm")
+            env["VR_BACKEND"] = "wivrn"
+
+            rt_wivrn = Path(env["XDG_RUNTIME_DIR"]) / "wivrn"
+            rt_wivrn.mkdir(parents=True)
+            sock_path = rt_wivrn / "comp_ipc"
+            import socket
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            try:
+                cfg = tmp_path / "wivrn-config.json"
+                env["VR_RUN_WIVRN_CONFIG"] = str(cfg)
+
+                # (a) Clean vulkan + h265 10-bit
+                cfg.write_text(
+                    '{"bit-depth": 10, "encoder": {"encoder": "vulkan", "codec": "h265"}}\n',
+                    encoding="utf-8",
+                )
+                res_ok = subprocess.run(
+                    [str(VR_RUN), "--dry-run"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_ok.returncode, 0, res_ok.stderr)
+                self.assertIn("WiVRn encoder: vulkan (h265, 10-bit)", res_ok.stdout)
+                self.assertNotIn("[WARN:", res_ok.stdout)
+
+                # (b) vaapi on AMD GPU warns in both --dry-run and real launch stderr
+                cfg.write_text(
+                    '{"bit-depth": 10, "encoder": {"encoder": "vaapi", "codec": "h265"}}\n',
+                    encoding="utf-8",
+                )
+                res_va = subprocess.run(
+                    [str(VR_RUN), "--dry-run"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_va.returncode, 0, res_va.stderr)
+                self.assertIn("WiVRn encoder: vaapi (h265, 10-bit)", res_va.stdout)
+                self.assertIn("[WARN:", res_va.stdout)
+                self.assertIn("WiVRn#813", res_va.stdout)
+
+                res_va_exec = subprocess.run(
+                    [str(VR_RUN), "/bin/true"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_va_exec.returncode, 0, res_va_exec.stderr)
+                self.assertIn("[vr-run] WARN:", res_va_exec.stderr)
+                self.assertIn("WiVRn#813", res_va_exec.stderr)
+
+                # (c) list encoder config containing vaapi
+                cfg.write_text(
+                    '{"bit-depth": 10, "encoder": [{"encoder": "vulkan", "codec": "h265"}, {"encoder": "vaapi", "codec": "h265"}]}\n',
+                    encoding="utf-8",
+                )
+                res_list = subprocess.run(
+                    [str(VR_RUN), "--dry-run"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_list.returncode, 0, res_list.stderr)
+                self.assertIn("vaapi (h265, 10-bit)", res_list.stdout)
+                self.assertIn("WiVRn#813", res_list.stdout)
+
+                # (d) malformed JSON warns cleanly
+                cfg.write_text("{not-json\n", encoding="utf-8")
+                res_bad = subprocess.run(
+                    [str(VR_RUN), "--dry-run"],
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertEqual(res_bad.returncode, 0, res_bad.stderr)
+                self.assertIn("invalid config.json", res_bad.stdout)
+                self.assertIn("[WARN:", res_bad.stdout)
+            finally:
+                srv.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,7 +184,17 @@ pub fn sync_machine_db(
     let steam_roots = find_steam_roots(paths.home, paths.data_home)
     let steam_root = if steam_roots.len() > 0 { steam_roots[0].clone() } else { "" }
     let fp_proton = "${file_mtime_fp("/usr/share/steam/compatibilitytools.d")}|${file_mtime_fp("${steam_root}/compatibilitytools.d")}"
-    let fp_games = "${file_mtime_fp("${steam_root}/steamapps")}|${file_mtime_fp("${steam_root}/config/config.vdf")}|${file_mtime_fp(paths.rules_path)}"
+    let shortcuts_fp = ""
+    if !steam_root.is_empty() {
+        let ud_entries = std.sys.Fs.list("${steam_root}/userdata") catch { _ => [] }
+        for ui in 0..ud_entries.len() {
+            let sc_p = "${steam_root}/userdata/${ud_entries[ui].name}/config/shortcuts.vdf"
+            if std.sys.Fs.exists(sc_p) catch { _ => false } {
+                shortcuts_fp.push("|${file_mtime_fp(sc_p)}")
+            }
+        }
+    }
+    let fp_games = "${file_mtime_fp("${steam_root}/steamapps")}|${file_mtime_fp("${steam_root}/config/config.vdf")}|${file_mtime_fp(paths.rules_path)}${shortcuts_fp}"
     let fp_audio = "${file_mtime_fp("${paths.state_home}/wireplumber/default-nodes")}|${file_mtime_fp("${paths.config_home}/pipewire")}"
 
     let prev_pacman = sap_db.get_meta("fp_pacman")? ?? ""
@@ -436,6 +446,7 @@ pub fn sync_machine_db(
         audio_parent_sink: audio_res.parent_sink
         audio_form_factor: audio_res.form_factor
         audio_reason: audio_res.reason
+        known_audio_sinks: audio_res.known_sinks
         user_alsoft_path: alsoft_path
         user_alsoft_forces_basic: alsoft_basic
         steam_controller_present: sc_present
@@ -505,62 +516,240 @@ pub fn sync_machine_db(
     report
 }
 
-/// Fast fail-open MachineFacts load for launch path (zero-subprocess on warm fingerprint hit).
+/// Apply live WirePlumber default sink check (< 0.2ms on cached sink hit, zero pw-dump spawns
+/// unless an unknown new sink becomes active). Also honors SAP_DEFAULT_AUDIO_SINK / SAP_AUDIO_SINK
+/// and SAP_AUDIO_FORM_FACTOR simulation overrides without mutating live PipeWire state.
+pub fn apply_live_audio_switch(paths: HostPaths, mut mf: sap_core.MachineFacts) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let env_sink = std.sys.Env.var_non_empty("SAP_DEFAULT_AUDIO_SINK")
+        ?? (std.sys.Env.var_non_empty("SAP_AUDIO_SINK") ?? "")
+    let from_env = !env_sink.is_empty()
+    let env_ff = std.sys.Env.var_non_empty("SAP_AUDIO_FORM_FACTOR") ?? ""
+    if !env_ff.is_empty() {
+        if from_env {
+            mf.audio_sink_name = env_sink
+        }
+        mf.audio_form_factor = sap_core.parse_audio_form_factor(env_ff)
+        mf.audio_reason = "sim-env"
+        return "sim"
+    }
+
+    let live_sink = if from_env {
+        env_sink
+    } else {
+        let wp_txt = std.sys.Fs.read_text("${paths.state_home}/wireplumber/default-nodes") catch { _ => "" }
+        if wp_txt.is_empty() { "" } else { parse_wireplumber_default_sink(wp_txt) }
+    }
+    if live_sink.is_empty() || live_sink == mf.audio_sink_name {
+        return ""
+    }
+
+    // 1. Zero-subprocess lookup against sinks cached in machine.db.
+    if sap_core.find_known_audio_sink(mf, live_sink) is .Some(entry) {
+        mf.audio_sink_name = entry.name
+        mf.audio_parent_sink = entry.parent_sink
+        mf.audio_form_factor = entry.form_factor
+        mf.audio_reason = if from_env { "live-override" } else { entry.reason }
+        return "live-switch"
+    }
+
+    // 2. Sink not yet known in machine.db: probe PipeWire directly only for this switch.
+    if from_env {
+        if probe_pipewire_sink_by_name(live_sink) is .Some(entry) {
+            mf.audio_sink_name = entry.name
+            mf.audio_parent_sink = entry.parent_sink
+            mf.audio_form_factor = entry.form_factor
+            mf.audio_reason = "live-override"
+        } else {
+            mf.audio_sink_name = live_sink.clone()
+            mf.audio_parent_sink = ""
+            mf.audio_form_factor = guess_form_factor_from_name(live_sink)
+            mf.audio_reason = "live-override"
+        }
+        return "live-switch"
+    }
+
+    let fresh_audio = probe_pipewire()
+    if !fresh_audio.default_sink.is_empty() {
+        mf.audio_sink_name = fresh_audio.default_sink
+        mf.audio_parent_sink = fresh_audio.parent_sink
+        mf.audio_form_factor = fresh_audio.form_factor
+        mf.audio_reason = fresh_audio.reason
+        mf.pipewire_active = fresh_audio.pipewire_active
+        mf.pipewire_rate = fresh_audio.clock_rate
+        mf.pipewire_quantum = fresh_audio.clock_quantum
+        if fresh_audio.known_sinks.len() > 0 {
+            mf.known_audio_sinks = fresh_audio.known_sinks
+        }
+        return "live-refresh"
+    }
+    ""
+}
+
+/// Refresh only volatile session state (display HDR/VRR, PipeWire audio, Discord IPC, sched_ext).
+/// Used by SAP_NO_CACHE=1 to avoid re-scanning 47 pacman packages, 50MB ELF libs, and all games.
+pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    let disp_res = DisplayInfo {}
+    let audio_res = AudioInfo {}
+    scope {
+        let t_disp = fork { probe_display() }
+        let t_audio = fork { probe_pipewire() }
+        disp_res = std.tasks.Task.join_ok(move t_disp)
+        audio_res = std.tasks.Task.join_ok(move t_audio)
+    }
+    if !disp_res.output.is_empty() || disp_res.width > 0 {
+        mf.display_output = disp_res.output
+        mf.display_width = disp_res.width
+        mf.display_height = disp_res.height
+        mf.display_hz = disp_res.hz
+        mf.hdr_state = disp_res.hdr_state
+        mf.vrr_state = disp_res.vrr_state
+    }
+    if !audio_res.default_sink.is_empty() || audio_res.pipewire_active {
+        mf.pipewire_active = audio_res.pipewire_active
+        mf.pipewire_rate = audio_res.clock_rate
+        mf.pipewire_quantum = audio_res.clock_quantum
+        mf.audio_sink_name = audio_res.default_sink
+        mf.audio_parent_sink = audio_res.parent_sink
+        mf.audio_form_factor = audio_res.form_factor
+        mf.audio_reason = audio_res.reason
+        if audio_res.known_sinks.len() > 0 {
+            mf.known_audio_sinks = audio_res.known_sinks
+        }
+    }
+    let (scx_state, scx_ops) = probe_sched_ext()
+    mf.sched_ext_state = scx_state
+    mf.sched_ext_ops = scx_ops
+    mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
+    let (alsoft_path, alsoft_basic) = probe_user_alsoft(paths.home, paths.config_home)
+    mf.user_alsoft_path = alsoft_path
+    mf.user_alsoft_forces_basic = alsoft_basic
+    mf.session = sap_core.to_ascii_lower(std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland")
+    mf.gamescope_session = (std.sys.Env.var("GAMESCOPE_WAYLAND_DISPLAY") ?? "") != ""
+}
+
+/// Zero-PoolTasks warm launch-path loader (single read-only bsqlite handle).
+/// Returns `.None` when machine.db is missing, unreadable, or SAP_NO_CACHE/SAP_FORCE_DB_REBUILD is set.
+pub fn load_run_context_warm(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+    appid: str,
+) -> Option<(sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str)> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let force_rebuild = (std.sys.Env.var("SAP_FORCE_DB_REBUILD") ?? "0") == "1"
+    let no_cache = (std.sys.Env.var("SAP_NO_CACHE") ?? "0") == "1"
+    if force_rebuild || no_cache {
+        return .None
+    }
+    let bundle_opt = sap_db.load_warm_bundle_ro(paths.db_path, appid)
+    let .Some(bundle) = bundle_opt else { return .None }
+    let mf = bundle.machine
+    let gf = match bundle.game {
+        .Some(g) => g
+        .None => {
+            if !appid.is_empty() {
+                sap_core.classify_game_from_files(reg, appid, "", [], "", false)
+            } else {
+                sap_core.GameFacts {}
+            }
+        }
+    }
+    let rec = bundle.recovery
+    mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
+    let aud = apply_live_audio_switch(paths, mut mf)
+    let status = if aud.is_empty() { "db=hit" } else { "db=hit,audio=${aud}" }
+    .Some((mf, gf, rec, status))
+}
+
+/// Unified fast launch-path loader:
+/// - Warm path: single read-only bsqlite handle, zero pw-dump on unchanged/cached sink.
+/// - SAP_NO_CACHE=1: keeps cached packages/ELF/games from machine.db, refreshes only volatile display/audio/session.
+/// - Cold / SAP_FORCE_DB_REBUILD=1: runs full parallel sync_machine_db.
+pub fn load_run_context_fast(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+    appid: str,
+) -> (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let force_rebuild = (std.sys.Env.var("SAP_FORCE_DB_REBUILD") ?? "0") == "1"
+    let no_cache = (std.sys.Env.var("SAP_NO_CACHE") ?? "0") == "1"
+
+    if !force_rebuild {
+        if sap_db.load_warm_bundle_ro(paths.db_path, appid) is .Some(bundle) {
+            let mf = bundle.machine
+            let gf = match bundle.game {
+                .Some(g) => g
+                .None => {
+                    if !appid.is_empty() {
+                        sap_core.classify_game_from_files(reg, appid, "", [], "", false)
+                    } else {
+                        sap_core.GameFacts {}
+                    }
+                }
+            }
+            let rec = bundle.recovery
+            let status = "db=hit"
+            if no_cache {
+                refresh_volatile_facts(paths, mut mf)
+                let aud = apply_live_audio_switch(paths, mut mf)
+                status = if aud.is_empty() { "db=volatile-refresh" } else { "db=volatile-refresh,audio=${aud}" }
+            } else {
+                mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
+                let aud = apply_live_audio_switch(paths, mut mf)
+                if !aud.is_empty() {
+                    status = "db=hit,audio=${aud}"
+                }
+            }
+            return (mf, gf, rec, status)
+        }
+    }
+
+    // Cold path or explicit SAP_FORCE_DB_REBUILD=1: full DB sync with structured concurrency.
+    if (try std.path.parent(paths.db_path)) is .Ok(dir) {
+        let _ = try std.sys.Fs.make_dir_all(dir)
+    }
+    let mf_out = sap_core.MachineFacts {}
+    let gf_out = sap_core.GameFacts { appid: appid.clone() }
+    let rec_out = sap_core.RecoveryState { appid: appid.clone() }
+    let cache_status = "db=fallback"
+    let db_ok = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            let _ = try sap_db.init_schema()
+            let _ = try sync_machine_db(paths, reg, force_rebuild)
+            let loaded_mf = (try sap_db.load_machine_facts()).ok() ?? .None
+            if loaded_mf is .Some(m) {
+                mf_out = m
+                cache_status = if force_rebuild { "db=rebuilt" } else { "db=synced" }
+            }
+            if !appid.is_empty() {
+                let loaded_gf = (try sap_db.load_game_facts(appid)).ok() ?? .None
+                if loaded_gf is .Some(g) {
+                    gf_out = g
+                }
+                rec_out = (try sap_db.load_recovery_state(appid)).ok() ?? rec_out
+            }
+            true
+        }
+    } catch {
+        _ => false
+    }
+    if !db_ok || cache_status == "db=fallback" {
+        mf_out = minimal_fallback_facts(paths, reg)
+    }
+    let aud = apply_live_audio_switch(paths, mut mf_out)
+    if !aud.is_empty() {
+        cache_status = "${cache_status},audio=${aud}"
+    }
+    if gf_out.name.is_empty() && !appid.is_empty() {
+        gf_out = sap_core.classify_game_from_files(reg, appid, "", [], "", false)
+    }
+    (mf_out, gf_out, rec_out, cache_status)
+}
+
+/// Fast fail-open MachineFacts load for non-launch callers (db/tui/detect).
 pub fn load_or_probe_machine_facts_fast(
     paths: HostPaths,
     reg: sap_core.RulesRegistry,
-) -> (sap_core.MachineFacts, str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
-    let no_cache = (std.sys.Env.var("SAP_NO_CACHE") ?? "0") == "1"
-    if !no_cache {
-        let cached = (try sap_db.load_machine_facts()).ok() ?? .None
-        if cached is .Some(mf_in) {
-            let mf = mf_in.clone()
-            let status = "db=hit"
-            mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
-            // Zero-subprocess audio freshness check via WirePlumber state & PipeWire config mtimes.
-            let fp_audio_now = "${file_mtime_fp("${paths.state_home}/wireplumber/default-nodes")}|${file_mtime_fp("${paths.config_home}/pipewire")}"
-            let fp_audio_prev = ((try sap_db.get_meta("fp_audio")).ok() ?? .None) ?? ""
-            if fp_audio_now != fp_audio_prev {
-                let fresh_audio = probe_pipewire()
-                if !fresh_audio.default_sink.is_empty() {
-                    mf.audio_sink_name = fresh_audio.default_sink
-                    mf.audio_parent_sink = fresh_audio.parent_sink
-                    mf.audio_form_factor = fresh_audio.form_factor
-                    mf.audio_reason = fresh_audio.reason
-                    status = "db=hit,audio=refresh"
-                }
-            }
-            apply_audio_sim_overrides(mut mf)
-            return (mf, status)
-        }
-    }
-    // Cold path: run sync (best effort) or direct minimal probe.
-    let _ = try sync_machine_db(paths, reg, no_cache)
-    let after = (try sap_db.load_machine_facts()).ok() ?? .None
-    match after {
-        .Some(mf_in) => {
-            let mf = mf_in.clone()
-            apply_audio_sim_overrides(mut mf)
-            (mf, if no_cache { "db=cold" } else { "db=synced" })
-        }
-        .None => {
-            let mf = minimal_fallback_facts(paths, reg)
-            apply_audio_sim_overrides(mut mf)
-            (mf, "db=fallback")
-        }
-    }
-}
-
-/// Optional simulation env hooks (never mutate live PipeWire; used for speaker-sink tests).
-priv fn apply_audio_sim_overrides(mut mf: sap_core.MachineFacts) needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("SAP_AUDIO_SINK") is .Some(sk) {
-        mf.audio_sink_name = sk
-        mf.audio_reason = "sim-env"
-    }
-    if std.sys.Env.var_non_empty("SAP_AUDIO_FORM_FACTOR") is .Some(ff) {
-        mf.audio_form_factor = sap_core.parse_audio_form_factor(ff)
-        mf.audio_reason = "sim-env"
-    }
+) -> (sap_core.MachineFacts, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    let (mf, _, _, status) = load_run_context_fast(paths, reg, "")
+    (mf, status)
 }
 
 pub fn minimal_fallback_facts(paths: HostPaths, reg: sap_core.RulesRegistry) -> sap_core.MachineFacts needs { std.sys.Fs, std.sys.Env } {

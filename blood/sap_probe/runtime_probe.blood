@@ -23,6 +23,7 @@ pub struct AudioInfo {
     pub default_source: str = ""
     pub form_factor: sap_core.AudioFormFactor = .Unknown
     pub reason: str = "unknown"
+    pub known_sinks: Vec<sap_core.AudioSinkEntry> = []
 }
 
 @derive(Show, std.Json)
@@ -233,10 +234,51 @@ pub fn probe_pipewire() -> AudioInfo needs { std.sys.Process } {
     info
 }
 
+/// Parse WirePlumber default-nodes INI state without spawning any subprocess.
+/// Prefers `default.configured.audio.sink=` and falls back to `default.audio.sink=`.
+pub fn parse_wireplumber_default_sink(content: str) -> str {
+    let fallback = ""
+    let lines = content.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if line.starts_with("default.configured.audio.sink=") {
+            let val = line[30..line.len()].trim()
+            if !val.is_empty() {
+                return val
+            }
+        } else if line.starts_with("default.audio.sink=") && fallback.is_empty() {
+            fallback = line[19..line.len()].trim()
+        }
+    }
+    fallback
+}
+
+/// Probe a single PipeWire sink by name via pw-dump (used only on unknown live sink switch).
+pub fn probe_pipewire_sink_by_name(target_sink: str) -> Option<sap_core.AudioSinkEntry> needs { std.sys.Process } {
+    if target_sink.is_empty() {
+        return .None
+    }
+    let info = probe_pipewire()
+    for i in 0..info.known_sinks.len() {
+        if info.known_sinks[i].name == target_sink {
+            return .Some(info.known_sinks[i].clone())
+        }
+    }
+    .None
+}
+
 /// Lightweight PipeWire default sink lookup for launch-time hot fingerprint check.
 pub fn fast_default_sink() -> str needs { std.sys.Process } {
     let out = run_cmd_capture("pactl", ["get-default-sink"], 2)
     out.trim()
+}
+
+priv struct RawSinkNode {
+    name: str
+    form_factor: sap_core.AudioFormFactor
+    reason: str
+    link_group: str
+    target_object: str
 }
 
 priv fn parse_pw_dump_summary(dump: str, mut info: AudioInfo) {
@@ -287,75 +329,119 @@ priv fn parse_pw_dump_summary(dump: str, mut info: AudioInfo) {
             }
         }
     }
-    if info.default_sink.is_empty() {
-        return
-    }
-    // Second pass over nodes to inspect default sink's form-factor, icon-name, and filter-chain target.
+
+    // Second pass over nodes: collect all audio sinks and downstream filter-chain outputs.
+    let raw_sinks: Vec<RawSinkNode> = []
+    let stream_targets: Vec<(str, str)> = []
     let root2 = std.json.Cursor.new(bytes)
-    let sink_link_group = ""
-    let sink_target = ""
     while true {
         let elem = root2.next_elem() catch { _ => break }
         let .Some(obj) = elem else { break }
-        let otype = obj.str_or("type", "") catch { _ => "" }
-        if otype != "PipeWire:Interface:Node" { continue }
+        if (obj.str_or("type", "") catch { _ => "" }) != "PipeWire:Interface:Node" { continue }
         let info_opt = obj.opt_field("info") catch { _ => .None }
         let .Some(io) = info_opt else { continue }
         let p_opt = io.opt_field("props") catch { _ => .None }
         let .Some(p) = p_opt else { continue }
+        let mc = p.str_or("media.class", "") catch { _ => "" }
+        let lg = p.str_or("node.link-group", "") catch { _ => "" }
+        let tgt = p.str_or("target.object", "") catch { _ => "" }
+        if mc == "Stream/Output/Audio" && !lg.is_empty() && !tgt.is_empty() {
+            stream_targets.push((lg, tgt))
+            continue
+        }
         let nname = p.str_or("node.name", "") catch { _ => "" }
-        if nname == info.default_sink {
-            let ff = p.str_or("device.form-factor", "") catch { _ => "" }
-            if !ff.is_empty() {
-                info.form_factor = sap_core.parse_audio_form_factor(ff)
-                info.reason = "form-factor"
-            } else {
-                let icon = p.str_or("device.icon-name", "") catch { _ => "" }
-                if icon.contains("headphone") || icon.contains("headset") {
-                    info.form_factor = .Headphone
-                    info.reason = "icon-name"
-                } else if icon.contains("speaker") {
-                    info.form_factor = .Speaker
-                    info.reason = "icon-name"
-                }
-            }
-            sink_link_group = p.str_or("node.link-group", "") catch { _ => "" }
-            sink_target = p.str_or("target.object", "") catch { _ => "" }
-            break
+        if nname.is_empty() { continue }
+        let is_sink = mc == "Audio/Sink"
+            || mc == "Audio/Sink/Virtual"
+            || nname == info.default_sink
+            || nname.ends_with("_sink")
+            || nname.starts_with("alsa_output.")
+            || nname.starts_with("bluez_output.")
+        if !is_sink { continue }
+        let ff_raw = p.str_or("device.form-factor", "") catch { _ => "" }
+        if ff_raw.is_empty() {
+            ff_raw = p.str_or("device.form_factor", "") catch { _ => "" }
         }
-    }
-    // Trace filter-chain downstream target if form-factor was unknown.
-    if !sink_link_group.is_empty() {
-        let root3 = std.json.Cursor.new(bytes)
-        while true {
-            let elem = root3.next_elem() catch { _ => break }
-            let .Some(obj) = elem else { break }
-            if (obj.str_or("type", "") catch { _ => "" }) != "PipeWire:Interface:Node" { continue }
-            let io_opt = obj.opt_field("info") catch { _ => .None }
-            let .Some(io) = io_opt else { continue }
-            let p_opt = io.opt_field("props") catch { _ => .None }
-            let .Some(p) = p_opt else { continue }
-            let mc = p.str_or("media.class", "") catch { _ => "" }
-            let lg = p.str_or("node.link-group", "") catch { _ => "" }
-            if lg == sink_link_group && mc == "Stream/Output/Audio" {
-                let tgt = p.str_or("target.object", "") catch { _ => "" }
-                if !tgt.is_empty() {
-                    info.parent_sink = tgt
-                }
+        let ff: sap_core.AudioFormFactor = .Unknown
+        let reason = "unknown"
+        if !ff_raw.is_empty() {
+            ff = sap_core.parse_audio_form_factor(ff_raw)
+            reason = "form-factor"
+        } else {
+            let icon = p.str_or("device.icon-name", "") catch { _ => "" }
+            if icon.is_empty() {
+                icon = p.str_or("device.icon_name", "") catch { _ => "" }
+            }
+            if icon.contains("headphone") || icon.contains("headset") {
+                ff = .Headphone
+                reason = "icon-name"
+            } else if icon.contains("speaker") {
+                ff = .Speaker
+                reason = "icon-name"
             }
         }
-    } else if !sink_target.is_empty() {
-        info.parent_sink = sink_target
+        raw_sinks.push(RawSinkNode {
+            name: nname
+            form_factor: ff
+            reason
+            link_group: lg
+            target_object: tgt
+        })
     }
-    if info.form_factor == .Unknown {
-        info.form_factor = guess_form_factor_from_name(info.default_sink)
-        if info.form_factor != .Unknown {
-            info.reason = "name-heuristic"
+
+    // Resolve filter-chain parent sinks and populate info.known_sinks.
+    let known: Vec<sap_core.AudioSinkEntry> = []
+    for i in 0..raw_sinks.len() {
+        let rs = raw_sinks[i]
+        let parent = rs.target_object.clone()
+        if !rs.link_group.is_empty() {
+            for si in 0..stream_targets.len() {
+                if stream_targets[si].0 == rs.link_group {
+                    parent = stream_targets[si].1.clone()
+                    break
+                }
+            }
         }
+        let ff = rs.form_factor
+        let reason = rs.reason.clone()
+        if ff == .Unknown && !parent.is_empty() {
+            for pi in 0..raw_sinks.len() {
+                if raw_sinks[pi].name == parent && raw_sinks[pi].form_factor != .Unknown {
+                    ff = raw_sinks[pi].form_factor
+                    reason = "parent-target"
+                    break
+                }
+            }
+        }
+        if ff == .Unknown {
+            ff = guess_form_factor_from_name(rs.name)
+            if ff != .Unknown {
+                reason = "name-heuristic"
+            }
+        }
+        if ff == .Unknown && !parent.is_empty() {
+            ff = guess_form_factor_from_name(parent)
+            if ff != .Unknown {
+                reason = "parent-name"
+            }
+        }
+        let entry = sap_core.AudioSinkEntry {
+            name: rs.name.clone()
+            parent_sink: parent
+            form_factor: ff
+            reason
+        }
+        if entry.name == info.default_sink {
+            info.parent_sink = entry.parent_sink.clone()
+            info.form_factor = entry.form_factor
+            info.reason = entry.reason.clone()
+        }
+        known.push(entry)
     }
+    info.known_sinks = known
 }
 
-priv fn guess_form_factor_from_name(name: str) -> sap_core.AudioFormFactor {
+pub fn guess_form_factor_from_name(name: str) -> sap_core.AudioFormFactor {
     let low = sap_core.to_ascii_lower(name)
     if low.contains("headphone") || low.contains("headset") || low.contains("earphone") || low.contains("iem") {
         .Headphone

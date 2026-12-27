@@ -51,3 +51,52 @@ test "in-memory machine.db schema, diffs, games, telemetry, and recovery round-t
         assert json.contains("27.0.1-1")
     }
 }
+
+test "load_warm_bundle_ro sees WAL writes from sql.sqlite.Open" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-db-ro")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "machine.db")
+        provide { sql.sqlite.Open(db_path, local_open_options()) } {
+            init_schema()?
+            let mf = sap_core.MachineFacts {
+                gpu_vendor: .Amd
+                gpu_is_rdna4: true
+                display_hz: 240
+                audio_sink_name: "test_speaker_sink"
+                audio_form_factor: .Speaker
+                known_audio_sinks: [
+                    sap_core.AudioSinkEntry { name: "test_speaker_sink", form_factor: .Speaker, reason: "form-factor" },
+                    sap_core.AudioSinkEntry { name: "test_headphone_sink", form_factor: .Headphone, reason: "form-factor" },
+                ]
+            }
+            save_machine_facts(mf, 2000)?
+            upsert_game(sap_core.GameFacts {
+                appid: "1091500"
+                name: "Test Title"
+                runtime_target: .Proton
+                game_class: .NativeFsr4
+                has_fsr31_or_4: true
+            }, 2000)?
+            save_recovery_state(sap_core.RecoveryState {
+                appid: "1091500"
+                stage: 2
+                mode: .ConservativeXWayland
+                consecutive_crashes: 2
+                last_crash_reason: "test-sig"
+                recorded_proton_version: "11.0"
+                recorded_mesa_version: "27.0"
+                recorded_epoch: 2000
+            }, 2000)?
+        }
+        let bundle_opt = load_warm_bundle_ro(db_path, "1091500")
+        let .Some(bundle) = bundle_opt else {
+            assert false
+            return
+        }
+        assert bundle.machine.display_hz == 240
+        assert bundle.machine.known_audio_sinks.len() == 2
+        assert bundle.game is .Some(g) && g.appid == "1091500" && g.game_class == .NativeFsr4
+        assert bundle.recovery.stage == 2 && bundle.recovery.mode == .ConservativeXWayland
+    }
+}

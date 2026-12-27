@@ -211,9 +211,16 @@ pub fn resolve_launch_plan(
     // Frame Generation stack (strictly opt-in, Low-Latency-First default = off).
     let use_mlfg = resolve_tri(ov.mlfg, false)
     let use_afmf = resolve_tri(ov.afmf, false)
+    let lsfg_requested = ov.lsfg == .On
     let use_lsfg = resolve_tri(ov.lsfg, false) && m.lsfg_installed
+    if lsfg_requested && !m.lsfg_installed {
+        plan.guards.push("LSFG requested but lsfg-vk Vulkan layer is not installed; keeping ENABLE_LSFG unset")
+    }
 
     // Hard blocks on FG.
+    if is_ac && lsfg_requested {
+        plan.guards.push("anti-cheat guard: USE_LSFG blocked on competitive/anti-cheat title")
+    }
     if is_ac || is_vr_title || rule_lock_afmf || safe_baseline || conservative {
         use_mlfg = false
         use_afmf = false
@@ -426,8 +433,8 @@ pub fn resolve_launch_plan(
     plan.use_auto_hdr_switch = hdr_enabled && m.kscreen_doctor_available && ov.auto_hdr_switch != .Off
 
     // Build exported environment map deterministically.
-    let env: Vec<EnvPair> = []
-    let unset: Vec<str> = []
+    let env: Vec<EnvPair> = Vec.with_capacity(48)
+    let unset: Vec<str> = Vec.with_capacity(24)
 
     // Common driver/cache/audio settings.
     let cache_max = if !ov.caller_mesa_cache_max.is_empty() {
@@ -530,6 +537,7 @@ pub fn resolve_launch_plan(
     if use_lsfg {
         env_set_kv(mut env, "ENABLE_LSFG", "1")
         env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
+        plan.guards.push("LSFG active: mutually exclusive PROTON_VKD3D_LOWLATENCY, AFMF, MLFG, and Anti-Lag layer disabled")
     }
     if use_native_antilag && !any_fg {
         env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
@@ -596,7 +604,7 @@ pub fn resolve_launch_plan(
     }
 
     // Proton-only environment variables and compat tokens.
-    let tokens: Vec<str> = []
+    let tokens: Vec<str> = Vec.with_capacity(12)
 
     if !use_xwayland && is_wayland_session {
         env_set_kv(mut env, "PROTON_ENABLE_WAYLAND", "1")
@@ -1039,7 +1047,7 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
 
 /// Format rich human-readable --explain decision trace.
 pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
-    let out = "=== Steam Auto-Profiler v3.0 (Blood) — Decision Trace ===\n"
+    let out = "=== Steam Auto-Profiler v3.1 (Blood) — Decision Trace ===\n"
     out.push("[1] Target\n")
     out.push("  AppID:           ${p.appid} (${p.game_name})\n")
     out.push("  Runtime / Class: ${p.runtime_target} / ${p.game_class}\n")

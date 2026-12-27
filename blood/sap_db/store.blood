@@ -1,5 +1,115 @@
 namespace sap_db
 
+/// Options for opening caller-vouched local machine.db (skips full-DB admission walk).
+pub fn local_open_options() -> sql.sqlite.OpenOptions {
+    sql.sqlite.OpenOptions {
+        busy_ms: 5000
+        trusted: true
+        stmt_cache: .Lru { cap: 16 }
+    }
+}
+
+/// Fast read-only bundle loaded from a single bsqlite handle on the warm launch path.
+pub struct WarmRunBundle {
+    pub machine: sap_core.MachineFacts
+    pub game: Option<sap_core.GameFacts>
+    pub recovery: sap_core.RecoveryState
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, col: u64) -> str {
+    if rows.cell(0, col) is .Some(v) {
+        v.as_str() ?? ""
+    } else {
+        ""
+    }
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, col: u64) -> i64 {
+    if rows.cell(0, col) is .Some(v) {
+        v.as_i64() ?? 0
+    } else {
+        0
+    }
+}
+
+priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option<WarmRunBundle> needs { std.sys.Fs } {
+    let mf_rows = db.query_params(
+        "SELECT value_json FROM hardware WHERE category = 'snapshot' AND item_key = 'machine_facts'",
+        [],
+    ) catch { _ => return .None }
+    if mf_rows.is_empty() {
+        return .None
+    }
+    let mf_json = cell_str(mf_rows, 0)
+    if mf_json.is_empty() {
+        return .None
+    }
+    let machine = std.json.decode<sap_core.MachineFacts>(mf_json) catch { _ => return .None }
+
+    let game: Option<sap_core.GameFacts> = .None
+    let recovery = sap_core.RecoveryState { appid: appid.clone() }
+    if !appid.is_empty() {
+        let aid_param = [bsqlite.OwnedVal.text(appid)]
+        let g_rows = db.query_params(
+            "SELECT appid, name, install_dir, is_non_steam, runtime_target, game_class, has_anticheat, anticheat_detail, is_vr, has_fsr31_or_4, has_legacy_upscaler, has_dlss, has_xess, has_reflex, has_native_fg, engine_ue, engine_godot, is_tool_or_2d, builtin_binaural, upscaler_info, compat_tool_override FROM games WHERE appid = ?1",
+            aid_param,
+        ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery }) }
+        if !g_rows.is_empty() {
+            game = .Some(sap_core.GameFacts {
+                appid: cell_str(g_rows, 0)
+                name: cell_str(g_rows, 1)
+                install_dir: cell_str(g_rows, 2)
+                is_non_steam: cell_i64(g_rows, 3) != 0
+                runtime_target: if cell_str(g_rows, 4) == "native" { .Native } else { .Proton }
+                game_class: sap_core.parse_game_class(cell_str(g_rows, 5))
+                has_anticheat_files: cell_i64(g_rows, 6) != 0
+                anticheat_detail: cell_str(g_rows, 7)
+                is_vr: cell_i64(g_rows, 8) != 0
+                has_fsr31_or_4: cell_i64(g_rows, 9) != 0
+                has_legacy_upscaler: cell_i64(g_rows, 10) != 0
+                has_dlss: cell_i64(g_rows, 11) != 0
+                has_xess: cell_i64(g_rows, 12) != 0
+                has_reflex: cell_i64(g_rows, 13) != 0
+                has_native_fg: cell_i64(g_rows, 14) != 0
+                engine_ue: cell_i64(g_rows, 15) != 0
+                engine_godot: cell_i64(g_rows, 16) != 0
+                is_tool_or_2d: cell_i64(g_rows, 17) != 0
+                builtin_binaural: cell_i64(g_rows, 18) != 0
+                upscaler_info: cell_str(g_rows, 19)
+                compat_tool_override: cell_str(g_rows, 20)
+            })
+        }
+        let r_rows = db.query_params(
+            "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch FROM recovery_states WHERE appid = ?1",
+            aid_param,
+        ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery }) }
+        if !r_rows.is_empty() {
+            recovery = sap_core.RecoveryState {
+                appid: cell_str(r_rows, 0)
+                stage: std.num.clamp(cell_i64(r_rows, 1), 0i64, 3i64).to_u8()
+                mode: sap_core.parse_recovery_mode(cell_str(r_rows, 2))
+                consecutive_crashes: std.num.max(cell_i64(r_rows, 3), 0i64).to_u64()
+                last_crash_reason: cell_str(r_rows, 4)
+                recorded_proton_version: cell_str(r_rows, 5)
+                recorded_mesa_version: cell_str(r_rows, 6)
+                recorded_epoch: std.num.max(cell_i64(r_rows, 7), 0i64).to_u64()
+            }
+        }
+    }
+    .Some(WarmRunBundle { machine, game, recovery })
+}
+
+/// Open machine.db strictly read-only via bsqlite (no writer pool, no WAL recovery, no stmt cache).
+pub fn load_warm_bundle_ro(db_path: str, appid: str) -> Option<WarmRunBundle> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(db_path) catch { _ => false }) {
+        return .None
+    }
+    let db = bsqlite.Database.open(db_path) catch { _ => return .None }
+    let res = read_warm_bundle_from_db(mut db, appid)
+    bsqlite.Database.close(move db)
+    res
+}
+
 pub fn record_changelog(
     category: str,
     item_key: str,

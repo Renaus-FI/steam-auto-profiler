@@ -110,6 +110,15 @@ pub fn parse_audio_form_factor(s: str) -> AudioFormFactor {
     }
 }
 
+/// Cached PipeWire audio sink descriptor for zero-subprocess live sink switching.
+@derive(Eq, Show, std.Json)
+pub struct AudioSinkEntry {
+    pub name: str
+    pub parent_sink: str = ""
+    pub form_factor: AudioFormFactor = .Unknown
+    pub reason: str = "unknown"
+}
+
 @derive(Copy, Eq, Ord, Hash, Show, std.Json)
 pub enum SteamControllerMode {
     Auto
@@ -278,6 +287,7 @@ pub struct MachineFacts {
     pub audio_parent_sink: str = ""
     pub audio_form_factor: AudioFormFactor = .Unknown
     pub audio_reason: str = "unknown"
+    pub known_audio_sinks: Vec<AudioSinkEntry> = []
     pub user_alsoft_path: str = ""
     pub user_alsoft_forces_basic: bool = false
     pub steam_controller_present: bool = false
@@ -642,6 +652,16 @@ pub fn vec_has_str(xs: [str], target: str) -> bool {
         }
     }
     false
+}
+
+/// Look up a cached PipeWire sink entry by exact node name (zero subprocesses).
+pub fn find_known_audio_sink(m: MachineFacts, sink_name: str) -> Option<AudioSinkEntry> {
+    for i in 0..m.known_audio_sinks.len() {
+        if m.known_audio_sinks[i].name == sink_name {
+            return .Some(m.known_audio_sinks[i].clone())
+        }
+    }
+    .None
 }
 
 /// Push unique string onto Vec<str>.

@@ -350,3 +350,121 @@ pub fn is_rdna4_pci(reg: RulesRegistry, pci_device: str) -> bool {
     }
     false
 }
+
+/// Proton contract drift audit summary comparing a live Proton script against sap's registry.
+@derive(Eq, Show, std.Json)
+pub struct ProtonDriftReport {
+    pub slot_name: str = ""
+    pub proton_path: str = ""
+    pub total_keys: u64 = 0
+    pub managed_present: Vec<str> = []
+    pub retired_in_script: Vec<str> = []
+    pub unknown_new_keys: Vec<str> = []
+}
+
+priv fn is_proton_ident_char(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Extract unique, sorted, word-bounded `PROTON_[A-Z0-9_]+` env keys from a Proton Python script.
+pub fn extract_proton_env_keys(script_text: str) -> Vec<str> {
+    let b: [u8] = script_text
+    let n = b.len()
+    let prefix: [u8] = "PROTON_"
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i + 8 <= n {
+        let hit = simd_find_byte(b, i, 'P')
+        if hit + 8 > n {
+            break
+        }
+        let left_ok = hit == 0 || !is_proton_ident_char(b[hit - 1])
+        let pref_ok = left_ok
+            && b[hit + 1] == prefix[1]
+            && b[hit + 2] == prefix[2]
+            && b[hit + 3] == prefix[3]
+            && b[hit + 4] == prefix[4]
+            && b[hit + 5] == prefix[5]
+            && b[hit + 6] == prefix[6]
+        if pref_ok && is_proton_ident_char(b[hit + 7]) {
+            let end = hit + 7
+            while end < n && is_proton_ident_char(b[end]) {
+                end += 1
+            }
+            let tok = std.text.from_utf8_slice(b[hit..end]) catch { _ => "" }
+            if !tok.is_empty() && !tok.ends_with("_") {
+                vec_push_unique(mut out, tok)
+            }
+            i = end
+        } else {
+            i = hit + 1
+        }
+    }
+    out.sort_by { a, c =>
+        if a < c { .Less } else if a > c { .Greater } else { .Equal }
+    }
+    out
+}
+
+/// Standard upstream Valve / Wine / NVIDIA / debug PROTON_* variables that sap intentionally does not manage.
+pub fn known_upstream_proton_vars() -> Vec<str> {
+    [
+        "PROTON_AUDIO_CONVERT", "PROTON_AUDIO_CONVERT_BIN", "PROTON_CPU_TOPOLOGY",
+        "PROTON_CRASH_REPORT_DIR", "PROTON_D7VK_DDRAW", "PROTON_DEMUX",
+        "PROTON_DISABLE_HIDRAW", "PROTON_DISABLE_LSTEAMCLIENT", "PROTON_DISABLE_NVAPI",
+        "PROTON_DLL_COPY", "PROTON_DLSS_INDICATOR", "PROTON_DLSS_UPGRADE",
+        "PROTON_DUMP_DEBUG_COMMANDS", "PROTON_DXVK_D3D8", "PROTON_EMULATE_STEAMINPUT",
+        "PROTON_ENABLE_NGX_UPDATER", "PROTON_ENABLE_NVAPI", "PROTON_FFX3_UPGRADE",
+        "PROTON_FORCE_LARGE_ADDRESS_AWARE", "PROTON_FORCE_NVAPI",
+        "PROTON_HEAP_DELAY_FREE", "PROTON_HEAP_ZERO_MEMORY",
+        "PROTON_HIDE_APU", "PROTON_HIDE_INTEL_GPU", "PROTON_HIDE_NVIDIA_GPU",
+        "PROTON_HIDE_VANGOGH_GPU", "PROTON_LIMIT_ADDRESS_SPACE",
+        "PROTON_LIMIT_RESOLUTIONS", "PROTON_LOG", "PROTON_LOG_DIR",
+        "PROTON_MEDIACONV_NO_VIDEO", "PROTON_NATIVE_STEAM",
+        "PROTON_NO_D3D10", "PROTON_NO_D3D11", "PROTON_NO_ESYNC", "PROTON_NO_FSYNC",
+        "PROTON_NO_XIM", "PROTON_NVIDIA_LIBS", "PROTON_NVIDIA_LIBS_NO_32BIT",
+        "PROTON_NVIDIA_NVCUDA", "PROTON_NVIDIA_NVENC", "PROTON_NVIDIA_NVML",
+        "PROTON_NVIDIA_NVOPTIX", "PROTON_OLD_GL_STRING", "PROTON_REMOTE_DEBUG_CMD",
+        "PROTON_SET_GAME_DRIVE", "PROTON_SET_STEAM_DRIVE",
+        "PROTON_SPOOF_STEAMINPUT_VIDPID", "PROTON_USE_ARM64",
+        "PROTON_USE_WINED3D", "PROTON_USE_WINED3D11", "PROTON_USE_XALIA",
+        "PROTON_VIDEO_CONVERT", "PROTON_VR_RUNTIME", "PROTON_ZLUDA",
+    ]
+}
+
+/// Compare all PROTON_* keys present in a Proton script against sap's managed, debug-only,
+/// retired, and known-upstream variable sets to flag newly introduced upstream flags.
+pub fn audit_proton_contract(
+    reg: RulesRegistry,
+    slot_name: str,
+    proton_path: str,
+    script_text: str,
+) -> ProtonDriftReport {
+    let keys = extract_proton_env_keys(script_text)
+    let upstream = known_upstream_proton_vars()
+    let managed_present: Vec<str> = []
+    let retired_in_script: Vec<str> = []
+    let unknown_new_keys: Vec<str> = []
+    for i in 0..keys.len() {
+        let k = keys[i]
+        if vec_has_str(reg.managed_proton_vars.view_of(), k) {
+            managed_present.push(k.clone())
+        } else if vec_has_str(reg.retired_proton_vars.view_of(), k) {
+            retired_in_script.push(k.clone())
+        } else if vec_has_str(reg.debug_only_proton_vars.view_of(), k)
+            || vec_has_str(upstream.view_of(), k)
+        {
+            // Known non-managed upstream/debug flag.
+        } else {
+            unknown_new_keys.push(k.clone())
+        }
+    }
+    ProtonDriftReport {
+        slot_name: slot_name.clone()
+        proton_path: proton_path.clone()
+        total_keys: keys.len()
+        managed_present
+        retired_in_script
+        unknown_new_keys
+    }
+}

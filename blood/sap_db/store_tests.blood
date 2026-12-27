@@ -100,3 +100,45 @@ test "load_warm_bundle_ro sees WAL writes from sql.sqlite.Open" {
         assert bundle.recovery.stage == 2 && bundle.recovery.mode == .ConservativeXWayland
     }
 }
+
+test "stats, recovery clear, and maintain_db work on in-memory machine.db" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        upsert_package("mesa-git", "27.0.0-1", 1000, 1000)?
+        upsert_game(sap_core.GameFacts {
+            appid: "1091500"
+            name: "Sample Alpha"
+            runtime_target: .Proton
+            game_class: .NativeFsr4
+        }, 1000)?
+        record_launch_telemetry("1091500", "Sample Alpha", "native-fsr4", 500, 120, 0, false, "", 0, 1010)?
+        record_launch_telemetry("1091500", "Sample Alpha", "native-fsr4", 900, 15, 1, true, "fast-nonzero-exit", 1, 1020)?
+        record_launch_telemetry("594650", "Sample Beta", "competitive-anticheat", 700, 300, 0, false, "", 0, 1030)?
+
+        let st = compute_stats(5)?
+        assert st.total_launches == 3
+        assert st.total_crashes == 1
+        assert st.median_resolve_us == 700
+        assert st.top_games.len() == 2
+        assert st.top_games[0].appid == "1091500"
+        assert st.top_games[0].launches == 2
+
+        save_recovery_state(sap_core.RecoveryState {
+            appid: "1091500", stage: 1, mode: .SafeLayers, consecutive_crashes: 1
+            recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 1020
+        }, 1020)?
+        save_recovery_state(sap_core.RecoveryState {
+            appid: "594650", stage: 2, mode: .ConservativeXWayland, consecutive_crashes: 2
+            recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 1025
+        }, 1025)?
+        let rm1 = delete_recovery_state_count("1091500")?
+        assert rm1 == 1
+        let rm_all = delete_all_recovery_states()?
+        assert rm_all == 1
+        assert list_recovery_states()?.is_empty()
+
+        let mrep = maintain_db(1)?
+        assert mrep.integrity == "ok"
+        assert list_changelog(10)?.len() <= 1
+    }
+}

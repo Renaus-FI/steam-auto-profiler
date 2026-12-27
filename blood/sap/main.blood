@@ -49,12 +49,15 @@ priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.P
     }
 
     let paths = sap_probe.resolve_host_paths()
-    if sub == "clean-shaders" {
-        return .Some(cmd_clean_shaders(paths, rest.view_of()))
-    }
-    if sub == "run" {
-        let reg = sap_probe.load_rules_merged(paths, "")
-        return cmd_run_warm_opt(paths, reg, rest.view_of())
+    match sub {
+        "clean-shaders" => return .Some(cmd_clean_shaders(paths, rest.view_of()))
+        "stats" => return .Some(cmd_stats(paths, rest.view_of()))
+        "recovery" => return .Some(cmd_recovery(paths, rest.view_of()))
+        "run" => {
+            let reg = sap_probe.load_rules_merged(paths, "")
+            return cmd_run_warm_opt(paths, reg, rest.view_of())
+        }
+        _ => ()
     }
     .None
 }
@@ -68,6 +71,7 @@ priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Pro
 
     match sub {
         "run" => cmd_run(paths, reg, rest.view_of())
+        "doctor" => cmd_doctor(paths, reg, rest.view_of())
         "vr-run" => cmd_vr_run(paths, reg, rest.view_of())
         "detect" => cmd_detect(paths, reg, rest.view_of())
         "sync" => cmd_sync(paths, reg, rest.view_of())
@@ -88,6 +92,9 @@ priv fn print_sap_help() needs { std.sys.Stdio } {
     write_stdout("  vr-run         (vr-run)                   Isolated WiVRn/XRizer VR launcher\n")
     write_stdout("  detect         (steam-auto-detect)        Game/upscaler/anti-cheat classifier\n")
     write_stdout("  db             sync|inspect|diff          Self-updating machine.db SQLite knowledge base\n")
+    write_stdout("  stats          [--json] [--limit N]       Launch telemetry, median overhead, and recent diffs\n")
+    write_stdout("  recovery       list|clear <APPID|--all>   Inspect and reset crash-recovery tiers\n")
+    write_stdout("  doctor         [--fix] [--json]           System audit, drift check, and user-space repair\n")
     write_stdout("  bench          (steam-auto-bench)         SIMD MangoHud CSV A/B comparator\n")
     write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
     write_stdout("  sync           (steam-auto-sync)          Span-accurate VDF LaunchOptions sync\n")

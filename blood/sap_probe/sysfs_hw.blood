@@ -277,6 +277,15 @@ pub fn find_in_path(name: str, path_env: str) -> Option<str> needs { std.sys.Fs 
     .None
 }
 
+/// Realpath-aware PATH shadowing inspection report.
+@derive(Show, std.Json)
+pub struct PathShadowReport {
+    pub command: str
+    pub matches: Vec<str> = []
+    pub canonical_targets: Vec<str> = []
+    pub has_conflict: bool = false
+}
+
 /// Detect all matching copies of `name` on PATH (for shadowing detection in --doctor).
 pub fn find_all_in_path(name: str, path_env: str) -> Vec<str> needs { std.sys.Fs } {
     let hits: Vec<str> = []
@@ -291,6 +300,42 @@ pub fn find_all_in_path(name: str, path_env: str) -> Vec<str> needs { std.sys.Fs
         }
     }
     hits
+}
+
+/// Canonicalize all PATH matches via `Fs.resolve` and flag a conflict only when
+/// two or more PATH entries resolve to distinct canonical targets.
+pub fn inspect_path_shadowing(name: str, path_env: str) -> PathShadowReport needs { std.sys.Fs } {
+    let hits = find_all_in_path(name, path_env)
+    let canon: Vec<str> = []
+    for i in 0..hits.len() {
+        let resolved = std.sys.Fs.resolve(hits[i]) catch { _ => hits[i].clone() }
+        sap_core.vec_push_unique(mut canon, resolved)
+    }
+    let has_conflict = canon.len() > 1
+    PathShadowReport {
+        command: name.clone()
+        matches: hits
+        canonical_targets: canon
+        has_conflict
+    }
+}
+
+/// Locate the Blood compiler on PATH or in standard user-space locations
+/// (`$HOME/.blood/bin/blood`, `$HOME/.local/blood/blood`) for non-interactive shells.
+pub fn find_blood_binary(paths: HostPaths) -> Option<str> needs { std.sys.Fs } {
+    if find_in_path("blood", paths.path_env) is .Some(p) {
+        return .Some(p)
+    }
+    let fallbacks = [
+        "${paths.home}/.blood/bin/blood",
+        "${paths.home}/.local/blood/blood",
+    ]
+    for fb in fallbacks {
+        if std.sys.Fs.exists(fb) catch { _ => false } {
+            return .Some(fb.clone())
+        }
+    }
+    .None
 }
 
 priv fn is_all_digits(s: str) -> bool {

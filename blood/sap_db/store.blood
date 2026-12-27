@@ -401,6 +401,156 @@ pub fn delete_recovery_state(appid: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM recovery_states WHERE appid = $appid".exec()?
 }
 
+pub fn delete_recovery_state_count(appid: str) -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let _ = sql"DELETE FROM recovery_states WHERE appid = $appid".exec()?
+    sql.sqlite.Sqlite.changes()?
+}
+
+pub fn delete_all_recovery_states() -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let _ = sql"DELETE FROM recovery_states".exec()?
+    sql.sqlite.Sqlite.changes()?
+}
+
+@derive(Show, std.Json)
+pub struct GameLaunchStat {
+    pub appid: str
+    pub game_name: str
+    pub game_class: str
+    pub launches: u64
+    pub crashes: u64
+    pub avg_resolve_us: i64
+    pub last_launched_at: i64
+}
+
+@derive(Show, std.Json)
+pub struct StatsReport {
+    pub total_launches: u64 = 0
+    pub total_crashes: u64 = 0
+    pub median_resolve_us: i64 = 0
+    pub avg_resolve_us: i64 = 0
+    pub indexed_games: u64 = 0
+    pub indexed_packages: u64 = 0
+    pub active_recoveries: Vec<RecoveryRow> = []
+    pub top_games: Vec<GameLaunchStat> = []
+    pub recent_changes: Vec<ChangelogRow> = []
+}
+
+/// Compute aggregate stats from launch_telemetry, recovery_states, and changelog.
+pub fn compute_stats(limit: i64) -> StatsReport needs { sql.Db } fails { sql.Error } {
+    let cap = if limit <= 0 { 10i64 } else { limit }
+    let tel = list_telemetry(500)?
+    let games = list_games()?
+    let pkgs = list_packages()?
+    let recs = list_recovery_states()?
+    let changes = list_changelog(cap)?
+
+    let total_launches = tel.len()
+    let total_crashes: u64 = 0
+    let sum_us: i64 = 0
+    let resolve_samples: Vec<i64> = Vec.with_capacity(tel.len())
+    let per_game: Vec<GameLaunchStat> = []
+
+    for i in 0..tel.len() {
+        let t = tel[i]
+        if t.crashed != 0 { total_crashes += 1 }
+        sum_us += t.resolve_us
+        resolve_samples.push(t.resolve_us)
+        let found: bool = false
+        for gi in 0..per_game.len() {
+            if per_game[gi].appid == t.appid {
+                let prev_n = per_game[gi].launches.to_i64()
+                let total_prev_us = per_game[gi].avg_resolve_us * prev_n
+                per_game[gi].launches += 1
+                if t.crashed != 0 { per_game[gi].crashes += 1 }
+                per_game[gi].avg_resolve_us = (total_prev_us + t.resolve_us) / (prev_n + 1)
+                if t.launched_at > per_game[gi].last_launched_at {
+                    per_game[gi].last_launched_at = t.launched_at
+                }
+                found = true
+                break
+            }
+        }
+        if !found {
+            per_game.push(GameLaunchStat {
+                appid: t.appid.clone()
+                game_name: t.game_name.clone()
+                game_class: t.game_class.clone()
+                launches: 1
+                crashes: if t.crashed != 0 { 1 } else { 0 }
+                avg_resolve_us: t.resolve_us
+                last_launched_at: t.launched_at
+            })
+        }
+    }
+
+    per_game.sort_by { a, b =>
+        if a.launches > b.launches { .Less }
+        else if a.launches < b.launches { .Greater }
+        else if a.last_launched_at > b.last_launched_at { .Less }
+        else if a.last_launched_at < b.last_launched_at { .Greater }
+        else { .Equal }
+    }
+    let top_n = std.num.min(per_game.len(), cap.to_u64())
+    let top_games: Vec<GameLaunchStat> = []
+    for i in 0..top_n {
+        top_games.push(per_game[i].clone())
+    }
+
+    resolve_samples.sort()
+    let median_us: i64 = if resolve_samples.is_empty() {
+        0
+    } else {
+        resolve_samples[resolve_samples.len() / 2]
+    }
+    let avg_us: i64 = if total_launches == 0 {
+        0
+    } else {
+        sum_us / total_launches.to_i64()
+    }
+
+    StatsReport {
+        total_launches
+        total_crashes
+        median_resolve_us: median_us
+        avg_resolve_us: avg_us
+        indexed_games: games.len()
+        indexed_packages: pkgs.len()
+        active_recoveries: recs
+        top_games
+        recent_changes: changes
+    }
+}
+
+@derive(Show, std.Json)
+pub struct DbMaintainReport {
+    pub integrity: str = "ok"
+    pub page_count: i64 = 0
+    pub freelist_count: i64 = 0
+    pub wal_checkpoint_ok: bool = false
+    pub optimize_ran: bool = false
+    pub changelog_pruned: i64 = 0
+}
+
+/// Safe user-space database maintenance (changelog cap, WAL truncate checkpoint,
+/// integrity check, and graceful PRAGMA optimize when supported).
+pub fn maintain_db(max_changelog_rows: i64) -> DbMaintainReport needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let rep = DbMaintainReport {}
+    if max_changelog_rows > 0 {
+        let _ = sql"""
+            DELETE FROM changelog WHERE id NOT IN (
+                SELECT id FROM changelog ORDER BY id DESC LIMIT $max_changelog_rows
+            )
+        """.exec()?
+        rep.changelog_pruned = (try sql.sqlite.Sqlite.changes()).ok() ?? 0
+    }
+    rep.optimize_ran = (try sql.sqlite.Sqlite.pragma_exec("optimize")).is_ok()
+    rep.wal_checkpoint_ok = (try sql.sqlite.Sqlite.wal_checkpoint_mode(.Truncate)).is_ok()
+    rep.page_count = (try sql.sqlite.Sqlite.pragma_i64("page_count")).ok() ?? 0
+    rep.freelist_count = (try sql.sqlite.Sqlite.pragma_i64("freelist_count")).ok() ?? 0
+    rep.integrity = (try sql.sqlite.Sqlite.pragma_str("integrity_check")).ok() ?? "unknown"
+    rep
+}
+
 pub fn record_launch_telemetry(
     appid: str,
     game_name: str,

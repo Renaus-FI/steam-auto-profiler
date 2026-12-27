@@ -395,12 +395,13 @@ can_invoke_kscreen_doctor() {
     local ks_bin="" ks_real="" wl_sock=""
     ks_bin="$(command -v kscreen-doctor 2>/dev/null || true)"
     [[ -n "$ks_bin" ]] || return 1
-    # Resolve merged-usr symlinks (/usr/sbin, /bin -> /usr/bin) so mock binaries
+    # Resolve merged-usr symlinks (/bin -> /usr/bin, /sbin -> /usr/sbin) so mock binaries
     # in temp test dirs are allowed while real system kscreen-doctor is guarded.
     ks_real="$(readlink -f "$ks_bin" 2>/dev/null || printf '%s' "$ks_bin")"
-    if [[ "$ks_real" != "/usr/bin/kscreen-doctor" && "$ks_real" != "/bin/kscreen-doctor" ]]; then
-        return 0
-    fi
+    case "$ks_real" in
+        /usr/bin/kscreen-doctor|/bin/kscreen-doctor|/usr/sbin/kscreen-doctor|/sbin/kscreen-doctor) ;;
+        *) return 0 ;;
+    esac
     if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
         if [[ "$WAYLAND_DISPLAY" == /* ]]; then
             wl_sock="$WAYLAND_DISPLAY"
@@ -1665,7 +1666,7 @@ for name, codec in entries:
 
 summary = ", ".join(dict.fromkeys(parts))
 if is_amd and has_vaapi:
-    print(f"[WARN] WiVRn encoder config: {summary} (prefer vulkan + h265 10-bit on AMD GPUs; see WiVRn#813)")
+    print(f"[WARN] WiVRn encoder config: {summary} (prefer vulkan + h265 10-bit on AMD GPUs)")
 else:
     print(f"[OK] WiVRn encoder config: {summary}")
 PYWIVRN

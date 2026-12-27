@@ -2214,7 +2214,12 @@ class ProfilerBackend:
     def _can_invoke_kscreen_doctor(ks_bin: str) -> bool:
         """Avoid spawning real kscreen-doctor (Qt SIGABRT) when no display socket exists."""
         ks_real = os.path.realpath(ks_bin)
-        if ks_real not in ("/usr/bin/kscreen-doctor", "/bin/kscreen-doctor"):
+        if ks_real not in (
+            "/usr/bin/kscreen-doctor",
+            "/bin/kscreen-doctor",
+            "/usr/sbin/kscreen-doctor",
+            "/sbin/kscreen-doctor",
+        ):
             return True
         wl_disp = os.environ.get("WAYLAND_DISPLAY") or ""
         if wl_disp:
@@ -2352,7 +2357,7 @@ class ProfilerBackend:
         for key, _ in PROFILE_TOGGLES:
             if key in ("USE_FSR4", "USE_GAME_PERFORMANCE"):
                 profile[key] = "1"
-            elif key in ("USE_STEAM_CONTROLLER", "USE_SPATIAL_SOUND"):
+            elif key in ("USE_STEAM_CONTROLLER", "USE_SPATIAL_SOUND", "USE_OPENAL_HRTF"):
                 profile[key] = "auto"
             else:
                 profile[key] = "0"

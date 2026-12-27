@@ -966,7 +966,7 @@ for name, codec in entries:
 
 summary = ", ".join(dict.fromkeys(parts))
 if gpu_vendor == "amd" and has_vaapi:
-    print(f"warn\t{summary}\tWiVRn uses vaapi on AMD GPU; prefer vulkan + h265 10-bit to avoid VA-API IDR churn / eye artifacts (WiVRn#813)")
+    print(f"warn\t{summary}\tWiVRn uses vaapi on AMD GPU; prefer vulkan + h265 10-bit to avoid VA-API IDR churn / eye artifacts")
 else:
     print(f"ok\t{summary}\t")
 PY

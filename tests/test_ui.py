@@ -1424,6 +1424,19 @@ class UiTests(unittest.TestCase):
                 else:
                     os.environ["SAP_DRM_DIR"] = orig_drm
 
+    def test_compute_smart_defaults_use_openal_hrtf_auto(self):
+        ui = _load_ui_module()
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = ui.ProfilerBackend(home=Path(tmp))
+            prof = backend._compute_smart_defaults(
+                "999001",
+                game={"appid": "999001", "class": "standard", "runtime": "proton"},
+            )
+            self.assertEqual(prof["USE_OPENAL_HRTF"], "auto")
+            self.assertEqual(prof["USE_SPATIAL_SOUND"], "auto")
+            self.assertEqual(prof["USE_STEAM_CONTROLLER"], "auto")
+            self.assertEqual(ui.validate_profile({}, "standard")[0]["USE_OPENAL_HRTF"], "auto")
+
 
 if __name__ == "__main__":
     unittest.main()

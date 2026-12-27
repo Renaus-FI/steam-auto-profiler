@@ -1101,7 +1101,7 @@ printf "ERROR [ipc_server_main] Failed to bind socket: Address already in use\\n
                 self.assertEqual(res_va.returncode, 0, res_va.stderr)
                 self.assertIn("WiVRn encoder: vaapi (h265, 10-bit)", res_va.stdout)
                 self.assertIn("[WARN:", res_va.stdout)
-                self.assertIn("WiVRn#813", res_va.stdout)
+                self.assertIn("prefer vulkan + h265 10-bit", res_va.stdout)
 
                 res_va_exec = subprocess.run(
                     [str(VR_RUN), "/bin/true"],
@@ -1112,7 +1112,7 @@ printf "ERROR [ipc_server_main] Failed to bind socket: Address already in use\\n
                 )
                 self.assertEqual(res_va_exec.returncode, 0, res_va_exec.stderr)
                 self.assertIn("[vr-run] WARN:", res_va_exec.stderr)
-                self.assertIn("WiVRn#813", res_va_exec.stderr)
+                self.assertIn("prefer vulkan + h265 10-bit", res_va_exec.stderr)
 
                 # (c) list encoder config containing vaapi
                 cfg.write_text(
@@ -1128,7 +1128,7 @@ printf "ERROR [ipc_server_main] Failed to bind socket: Address already in use\\n
                 )
                 self.assertEqual(res_list.returncode, 0, res_list.stderr)
                 self.assertIn("vaapi (h265, 10-bit)", res_list.stdout)
-                self.assertIn("WiVRn#813", res_list.stdout)
+                self.assertIn("prefer vulkan + h265 10-bit", res_list.stdout)
 
                 # (d) malformed JSON warns cleanly
                 cfg.write_text("{not-json\n", encoding="utf-8")

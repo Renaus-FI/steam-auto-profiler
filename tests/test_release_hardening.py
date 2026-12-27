@@ -486,7 +486,9 @@ class ReleaseHardeningTests(unittest.TestCase):
                 "mod = importlib.util.module_from_spec(spec)\n"
                 "loader.exec_module(mod)\n"
                 "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/usr/bin/kscreen-doctor') is False\n"
+                "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/bin/kscreen-doctor') is False\n"
                 "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/usr/sbin/kscreen-doctor') is False\n"
+                "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/sbin/kscreen-doctor') is False\n"
                 "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/tmp/mock/kscreen-doctor') is True\n"
             )
             res_ui = subprocess.run(["python3", "-c", probe], capture_output=True, text=True, env=env)
@@ -555,7 +557,7 @@ class ReleaseHardeningTests(unittest.TestCase):
             self.assertEqual(res_warn.returncode, 0, res_warn.stderr)
             self.assertIn("[WARN] WiVRn SLR OpenXR libraries are stale", res_warn.stdout)
             self.assertIn("[WARN] WiVRn encoder config: vaapi (h265, 10-bit)", res_warn.stdout)
-            self.assertIn("WiVRn#813", res_warn.stdout)
+            self.assertIn("prefer vulkan + h265 10-bit", res_warn.stdout)
 
 
 if __name__ == "__main__":

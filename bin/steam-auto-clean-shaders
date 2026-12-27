@@ -5,7 +5,6 @@ SELF_NAME="$(basename "$0")"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SAP_BIN=""
 for candidate in \
-    "$SCRIPT_DIR/sap" \
     "$SCRIPT_DIR/../build/sap" \
     "${HOME:-}/.local/bin/sap" \
     "/usr/local/bin/sap"; do

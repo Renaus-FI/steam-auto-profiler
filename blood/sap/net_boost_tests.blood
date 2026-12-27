@@ -1,0 +1,134 @@
+namespace sap
+
+// Tests for bin/steam-net-boost (ported from tests/test_net_boost.py).
+
+priv fn t_self_pid() -> str needs { std.sys.Fs } {
+    let target = std.sys.Fs.read_link("/proc/self") catch { _ => "1" }
+    let norm = sap_core.normalize_appid(target)
+    if !norm.is_empty() { norm } else { "1" }
+}
+
+priv fn t_make_net_mock_env(tmp_dir: str, tc_show: str, active_services_case: str) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let mock_bin = "${tmp_dir}/mock-bin"
+    let log_file = "${tmp_dir}/commands.log"
+    let state_dir = "${tmp_dir}/state"
+    std.sys.Fs.make_dir_all(mock_bin) catch { _ => () }
+
+    let tc_p = "${mock_bin}/tc"
+    let et_p = "${mock_bin}/ethtool"
+    let ip_p = "${mock_bin}/ip"
+    let sc_p = "${mock_bin}/systemctl"
+    let _ = try std.sys.write_text(tc_p, "#!/bin/sh\necho \"tc $*\" >> \"${log_file}\"\nif [ \"$1\" = \"qdisc\" ] && [ \"$2\" = \"show\" ]; then\ncat <<'EOF'\n${tc_show}EOF\nfi\n")
+    let _ = try std.sys.write_text(et_p, "#!/bin/sh\necho \"ethtool $*\" >> \"${log_file}\"\nif [ \"$1\" = \"--show-eee\" ]; then\n  echo 'EEE status: enabled - active'\nfi\n")
+    let _ = try std.sys.write_text(ip_p, "#!/bin/sh\necho \"ip $*\" >> \"${log_file}\"\nif [ \"$1\" = \"-o\" ]; then\n  echo 'default via 192.0.2.1 dev lo'\nfi\n")
+    let _ = try std.sys.write_text(sc_p, "#!/bin/sh\nif [ \"$1\" = \"is-active\" ]; then\n  case \"$3\" in\n    ${active_services_case}) exit 0 ;;\n    *) exit 3 ;;\n  esac\nfi\nexit 0\n")
+    t_chmod_exec(tc_p)
+    t_chmod_exec(et_p)
+    t_chmod_exec(ip_p)
+    t_chmod_exec(sc_p)
+
+    let cur_path = std.sys.Env.var("PATH") ?? "/usr/bin:/bin"
+    let env = t_env_with_overrides([
+        ("PATH", "${mock_bin}:${cur_path}"),
+        ("STEAM_NET_BOOST_STATE_DIR", state_dir),
+    ])
+    (env, log_file)
+}
+
+test "net-boost: help, unknown subcommand, invalid and malformed interfaces" {
+    provide { std.sys.Host } {
+        let net = "${t_repo_root()}/bin/steam-net-boost"
+        let r_h1 = t_run_proc(net, ["-h"], .None)
+        assert t_exit_code(r_h1) == 0
+        assert r_h1.stdout.contains("Usage: steam-net-boost")
+
+        let r_h2 = t_run_proc(net, ["--help"], .None)
+        assert t_exit_code(r_h2) == 0
+        assert r_h2.stdout.contains("Usage: steam-net-boost")
+
+        assert t_exit_code(t_run_proc(net, ["bogus"], .None)) == 2
+
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-net-bad")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let state = td.path().clone()
+        let env = t_env_with_overrides([("STEAM_NET_BOOST_STATE_DIR", state.clone())])
+
+        let r_inv = t_run_proc(net, ["status", "--iface", "not a valid iface"], .Some(env.clone()))
+        assert t_exit_code(r_inv) == 2
+        assert r_inv.stdout.is_empty()
+        assert (std.sys.Fs.list(state)?).is_empty()
+
+        if std.sys.Fs.exists("/sys/class/net/lo") catch { _ => false } {
+            let r_lo = t_run_proc(net, ["status", "--iface", "lo"], .Some(env.clone()))
+            assert t_exit_code(r_lo) == 0
+            assert r_lo.stdout.contains("interface=lo")
+            assert r_lo.stdout.contains("active_sessions=")
+        }
+        let bad_ifaces = ["eth0; rm -rf /", "../bad", "..", "eth0..1"]
+        for i in 0..bad_ifaces.len() {
+            let rb = t_run_proc(net, ["status", "--iface", bad_ifaces[i].clone()], .Some(env.clone()))
+            assert t_exit_code(rb) == 2
+        }
+    }
+}
+
+test "net-boost: read-only status, HTB+leaf CAKE preservation, service preservation, root CAKE restore" {
+    provide { std.sys.Host } {
+        if !(std.sys.Fs.exists("/sys/class/net/lo") catch { _ => false }) {
+            return
+        }
+        let net = "${t_repo_root()}/bin/steam-net-boost"
+        let pid = t_self_pid()
+
+        // 1. Read-only status without existing state dir
+        let td1 = std.r#test.TempDir.new_in("/tmp", "sap-net-ro")?
+        defer std.r#test.TempDir.close_quiet(move td1)
+        let (env1_base, _) = t_make_net_mock_env(td1.path().clone(), "qdisc fq_codel 0: root refcnt 2 limit 10240p\n", "__none__")
+        let missing_dir = "${td1.path()}/nonexistent-parent/steam-net-boost"
+        let env1 = t_env_drop_key(env1_base.view_of(), "STEAM_NET_BOOST_STATE_DIR")
+        env1.push("STEAM_NET_BOOST_STATE_DIR=${missing_dir}")
+        let r_ro = t_run_proc(net, ["status", "--iface", "lo"], .Some(env1))
+        assert t_exit_code(r_ro) == 0
+        assert !(std.sys.Fs.exists(missing_dir)?)
+        assert r_ro.stdout.contains("interface=lo")
+        assert r_ro.stdout.contains("active_sessions=0")
+        assert r_ro.stdout.contains("static_cake=no")
+
+        // 2. Preserves HTB + leaf CAKE setup
+        let td2 = std.r#test.TempDir.new_in("/tmp", "sap-net-htb")?
+        defer std.r#test.TempDir.close_quiet(move td2)
+        let (env2, log2) = t_make_net_mock_env(td2.path().clone(), "qdisc htb 1: root refcnt 2 r2q 10 default 0x20\nqdisc fq_codel 10: parent 1:10 limit 10240p\nqdisc cake 20: parent 1:20 bandwidth 450Mbit diffserv4\n", "__none__")
+        let r_s2 = t_run_proc(net, ["status", "--iface", "lo"], .Some(env2.clone()))
+        assert t_exit_code(r_s2) == 0
+        assert r_s2.stdout.contains("static_cake=yes")
+        assert r_s2.stdout.contains("qdisc=htb")
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--pid", pid.clone()], .Some(env2.clone()))) == 0
+        assert t_exit_code(t_run_proc(net, ["off", "--iface", "lo", "--pid", pid.clone()], .Some(env2))) == 0
+        let txt2 = std.sys.Fs.read_text(log2)?
+        assert !txt2.contains("tc qdisc replace")
+        assert !txt2.contains("ethtool --set-eee")
+
+        // 3. Preserves wan-cake-shaper.service
+        let td3 = std.r#test.TempDir.new_in("/tmp", "sap-net-svc")?
+        defer std.r#test.TempDir.close_quiet(move td3)
+        let (env3, log3) = t_make_net_mock_env(td3.path().clone(), "qdisc htb 1: root refcnt 2\n", "wan-cake-shaper.service")
+        let r_s3 = t_run_proc(net, ["status", "--iface", "lo"], .Some(env3.clone()))
+        assert t_exit_code(r_s3) == 0
+        assert r_s3.stdout.contains("static_cake=yes")
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--pid", pid.clone()], .Some(env3.clone()))) == 0
+        assert t_exit_code(t_run_proc(net, ["off", "--iface", "lo", "--pid", pid.clone()], .Some(env3))) == 0
+        let txt3 = std.sys.Fs.read_text(log3)?
+        assert !txt3.contains("tc qdisc replace")
+
+        // 4. Restores preexisting root CAKE instead of fq_codel
+        let td4 = std.r#test.TempDir.new_in("/tmp", "sap-net-cake")?
+        defer std.r#test.TempDir.close_quiet(move td4)
+        let (env4, log4) = t_make_net_mock_env(td4.path().clone(), "qdisc cake 8001: root refcnt 2 bandwidth unlimited diffserv3\n", "__none__")
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--pid", pid.clone()], .Some(env4.clone()))) == 0
+        assert t_exit_code(t_run_proc(net, ["off", "--iface", "lo", "--pid", pid.clone()], .Some(env4))) == 0
+        let txt4 = std.sys.Fs.read_text(log4)?
+        assert txt4.contains("tc qdisc replace dev lo root cake diffserv4 triple-isolate")
+        assert txt4.contains("tc qdisc replace dev lo root cake\n")
+        assert !txt4.contains("root fq_codel")
+    }
+}

@@ -1,0 +1,113 @@
+namespace sap
+
+// Isolated user-space installer tests (ported from tests/test_install.py + v4 sap-gui & online sync timer).
+
+test "install: help is available in isolated home" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-inst-help")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [
+            ("STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR", "${dir}/sys-bin"),
+            ("STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR", "${dir}/usr-share"),
+        ])
+        let r = t_run_proc("${root}/install.sh", ["--help"], .Some(env))
+        assert t_exit_code(r) == 0
+        assert r.stdout.contains("--with-auto-sync")
+        assert r.stdout.contains("--with-proton-updater")
+        assert r.stdout.contains("--with-online-db-sync")
+        assert r.stdout.contains("--with-completions")
+        assert r.stdout.contains("--with-man")
+    }
+}
+
+test "install: idempotent install with sap-gui, all units, completions, man, and clean uninstall" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-inst-full")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let home = "${dir}/home"
+        let env = t_isolated_env(dir, [
+            ("STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR", "${dir}/sys-bin"),
+            ("STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR", "${dir}/usr-share"),
+        ])
+        let flags = [
+            "--with-auto-sync",
+            "--with-proton-updater",
+            "--with-online-db-sync",
+            "--with-completions",
+            "--with-man",
+        ]
+        for _ in 0..2 {
+            let r = t_run_proc("${root}/install.sh", flags, .Some(env.clone()))
+            assert t_exit_code(r) == 0
+        }
+
+        let bin_dir = "${home}/.local/bin"
+        assert std.sys.Fs.exists("${bin_dir}/sap")?
+        assert std.sys.Fs.exists("${bin_dir}/sap-gui")?
+        assert std.sys.Fs.exists("${bin_dir}/steam-net-boost")?
+        let sap_st = std.sys.Fs.lstat("${bin_dir}/sap")?
+        assert (sap_st.mode & 0o111) != 0
+        let gui_st = std.sys.Fs.lstat("${bin_dir}/sap-gui")?
+        assert (gui_st.mode & 0o111) != 0
+
+        let links = [
+            "steam-auto-run", "vr-run", "steam-auto-detect", "steam-auto-bench",
+            "steam-auto-clean-shaders", "steam-auto-sync", "steam-auto-proton-update", "steam-auto-ui",
+        ]
+        for i in 0..links.len() {
+            let p = "${bin_dir}/${links[i]}"
+            let st = std.sys.Fs.lstat(p)?
+            assert st.kind == .Symlink
+            assert (std.sys.Fs.read_link(p)?) == "sap"
+        }
+
+        assert std.sys.Fs.exists("${home}/.local/share/steam-auto-profiler/rules.json")?
+        let desktop = "${home}/.local/share/applications/steam-auto-profiler.desktop"
+        assert std.sys.Fs.exists(desktop)?
+        let dt_txt = std.sys.Fs.read_text(desktop)?
+        assert dt_txt.contains("sap ui --gui")
+        let dfv = t_run_proc("desktop-file-validate", [desktop.clone()], .None)
+        if t_exit_code(dfv) != 255 {
+            assert t_exit_code(dfv) == 0
+        }
+
+        let units_dir = "${home}/.config/systemd/user"
+        let units = [
+            "sap-db-sync.service", "sap-db-sync.path", "sap-db-sync.timer",
+            "sap-db-online-sync.service", "sap-db-online-sync.timer",
+            "steam-auto-profiler-sync.service", "steam-auto-profiler-sync.path",
+            "steam-auto-proton-update.service", "steam-auto-proton-update.timer",
+        ]
+        for i in 0..units.len() {
+            assert std.sys.Fs.exists("${units_dir}/${units[i]}")?
+        }
+
+        let all_cmds = [
+            "sap", "steam-auto-run", "vr-run", "steam-auto-detect", "steam-auto-bench",
+            "steam-auto-clean-shaders", "steam-auto-sync", "steam-auto-proton-update",
+            "steam-auto-ui", "steam-net-boost",
+        ]
+        for i in 0..all_cmds.len() {
+            let c = all_cmds[i]
+            assert std.sys.Fs.exists("${home}/.local/share/bash-completion/completions/${c}")?
+            assert std.sys.Fs.exists("${home}/.local/share/zsh/site-functions/_${c}")?
+            assert std.sys.Fs.exists("${home}/.config/fish/completions/${c}.fish")?
+            assert std.sys.Fs.exists("${home}/.local/share/man/man1/${c}.1")?
+        }
+
+        let r_un = t_run_proc("${root}/install.sh", ["--uninstall"], .Some(env))
+        assert t_exit_code(r_un) == 0
+        assert !(std.sys.Fs.exists("${bin_dir}/sap")?)
+        assert !(std.sys.Fs.exists("${bin_dir}/sap-gui")?)
+        for i in 0..all_cmds.len() {
+            assert !(std.sys.Fs.exists("${bin_dir}/${all_cmds[i]}")?)
+        }
+        assert !(std.sys.Fs.exists(desktop)?)
+        assert !(std.sys.Fs.exists("${units_dir}/sap-db-sync.path")?)
+        assert !(std.sys.Fs.exists("${units_dir}/sap-db-online-sync.timer")?)
+    }
+}

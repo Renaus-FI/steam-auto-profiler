@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# User-space-first installer for steam-auto-profiler v3.1 (Blood `sap`).
+# User-space-first installer for SAP v4.0.0 — Steam Auto-Profiler (100% Pure Blood).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -20,8 +20,10 @@ MULTICALL_LINKS=(
     steam-auto-clean-shaders
     steam-auto-sync
     steam-auto-proton-update
+    steam-auto-ui
 )
 CLI_COMMANDS=(
+    sap
     steam-auto-run
     steam-auto-detect
     steam-auto-sync
@@ -36,6 +38,7 @@ CLI_COMMANDS=(
 WITH_AUTO_SYNC=0
 WITH_PROTON_UPDATER=0
 WITH_DB_SYNC=1
+WITH_ONLINE_DB_SYNC=0
 WITH_COMPLETIONS=0
 WITH_MAN=0
 SYSTEM_MODE=0
@@ -52,12 +55,13 @@ for arg in "$@"; do
         --with-proton-updater) WITH_PROTON_UPDATER=1 ;;
         --with-db-sync) WITH_DB_SYNC=1 ;;
         --no-db-sync) WITH_DB_SYNC=0 ;;
+        --with-online-db-sync) WITH_ONLINE_DB_SYNC=1 ;;
         --with-completions) WITH_COMPLETIONS=1 ;;
         --with-man) WITH_MAN=1 ;;
         --system) SYSTEM_MODE=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --help|-h)
-            echo "Usage: ./install.sh [--with-auto-sync] [--with-proton-updater] [--with-db-sync|--no-db-sync] [--with-completions] [--with-man] [--system] [--uninstall]"
+            echo "Usage: ./install.sh [--with-auto-sync] [--with-proton-updater] [--with-db-sync|--no-db-sync] [--with-online-db-sync] [--with-completions] [--with-man] [--system] [--uninstall]"
             exit 0
             ;;
         *)
@@ -84,12 +88,15 @@ atomic_write_file() {
 if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user disable --now sap-db-sync.path sap-db-sync.timer 2>/dev/null || true
+        systemctl --user disable --now sap-db-online-sync.timer 2>/dev/null || true
         systemctl --user disable --now steam-auto-profiler-sync.path 2>/dev/null || true
         systemctl --user disable --now steam-auto-proton-update.timer 2>/dev/null || true
     fi
     rm -f "$SYSTEMD_USER_DIR/sap-db-sync.path" \
         "$SYSTEMD_USER_DIR/sap-db-sync.service" \
         "$SYSTEMD_USER_DIR/sap-db-sync.timer" \
+        "$SYSTEMD_USER_DIR/sap-db-online-sync.service" \
+        "$SYSTEMD_USER_DIR/sap-db-online-sync.timer" \
         "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.path" \
         "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" \
         "$SYSTEMD_USER_DIR/steam-auto-proton-update.timer" \
@@ -97,7 +104,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi
-    for cmd in "${CLI_COMMANDS[@]}" sap; do
+    for cmd in "${CLI_COMMANDS[@]}" sap-gui; do
         rm -f "$TARGET_DIR/$cmd"
         echo "Removed $TARGET_DIR/$cmd"
     done
@@ -110,13 +117,14 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             "$CONFIG_HOME/fish/completions/$cmd.fish" \
             "$DATA_HOME/man/man1/$cmd.1"
     done
-    echo "Steam Auto-Profiler v3.1 (user-space) uninstalled."
+    echo "SAP v4.0.0 — Steam Auto-Profiler (user-space) uninstalled."
     exit 0
 fi
 
 SAP_SRC="$REPO_DIR/build/sap"
+SAP_GUI_SRC="$REPO_DIR/build/sap-gui"
+BLOOD_BIN="$(command -v blood || echo "$TARGET_HOME/.blood/bin/blood")"
 if [[ ! -x "$SAP_SRC" ]]; then
-    BLOOD_BIN="$(command -v blood || echo "$TARGET_HOME/.blood/bin/blood")"
     if [[ -x "$BLOOD_BIN" ]]; then
         echo "Building native Blood binary sap..."
         mkdir -p "$REPO_DIR/build"
@@ -126,19 +134,31 @@ if [[ ! -x "$SAP_SRC" ]]; then
         exit 1
     fi
 fi
+if [[ ! -x "$SAP_GUI_SRC" ]]; then
+    if [[ -x "$BLOOD_BIN" ]]; then
+        echo "Building native Vulkan GUI binary sap-gui..."
+        mkdir -p "$REPO_DIR/build"
+        (cd "$REPO_DIR/blood" && "$BLOOD_BIN" build sap_gui.main --release -o "$SAP_GUI_SRC")
+    else
+        echo "Warning: build/sap-gui missing and 'blood' compiler not found; skipping sap-gui install." >&2
+    fi
+fi
 
 mkdir -p "$TARGET_DIR" "$CONFIG_HOME/steam-auto-profiler/profiles" "$STATE_HOME/steam-auto-profiler" "$DATA_HOME/steam-auto-profiler"
 
 install -m 755 "$SAP_SRC" "$TARGET_DIR/sap"
 echo "Installed $TARGET_DIR/sap"
 
+if [[ -x "$SAP_GUI_SRC" ]]; then
+    install -m 755 "$SAP_GUI_SRC" "$TARGET_DIR/sap-gui"
+    echo "Installed $TARGET_DIR/sap-gui"
+fi
+
 for link in "${MULTICALL_LINKS[@]}"; do
     ln -sfn "sap" "$TARGET_DIR/$link"
     echo "Linked $TARGET_DIR/$link -> sap"
 done
 
-install -m 755 "$REPO_DIR/bin/steam-auto-ui" "$TARGET_DIR/steam-auto-ui"
-echo "Installed $TARGET_DIR/steam-auto-ui"
 install -m 755 "$REPO_DIR/bin/steam-net-boost" "$TARGET_DIR/steam-net-boost"
 echo "Installed $TARGET_DIR/steam-net-boost"
 
@@ -150,15 +170,15 @@ fi
 atomic_write_file "$APPLICATIONS_DIR/steam-auto-profiler.desktop" 644 <<EOF
 [Desktop Entry]
 Type=Application
-Name=Steam Auto-Profiler
+Name=SAP — Steam Auto-Profiler
 GenericName=Steam Gaming Control Center
-Comment=Manage Steam Auto-Profiler v3.1 (Blood) profiles, machine.db, VR, and recovery
-Exec=$TARGET_DIR/steam-auto-ui --gui
-TryExec=$TARGET_DIR/steam-auto-ui
+Comment=Manage SAP v4.0.0 (Pure Blood) profiles, machine.db v2, Vulkan GUI, VR, and recovery
+Exec=$TARGET_DIR/sap ui --gui
+TryExec=$TARGET_DIR/sap
 Icon=steam
 Terminal=false
 Categories=Game;
-Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;Blood;
+Keywords=Steam;Proton;FSR4;Wayland;PipeWire;VR;Gaming;Blood;Vulkan;SAP;
 StartupNotify=true
 StartupWMClass=steam-auto-profiler
 EOF
@@ -171,7 +191,7 @@ if [[ "$WITH_DB_SYNC" -eq 1 ]]; then
     mkdir -p "$SYSTEMD_USER_DIR"
     atomic_write_file "$SYSTEMD_USER_DIR/sap-db-sync.service" 644 <<EOF
 [Unit]
-Description=Refresh Steam Auto-Profiler machine.db (incremental fingerprint sync)
+Description=Refresh SAP machine.db v2 (incremental local fingerprint sync)
 
 [Service]
 Type=oneshot
@@ -195,7 +215,7 @@ WantedBy=default.target
 EOF
     atomic_write_file "$SYSTEMD_USER_DIR/sap-db-sync.timer" 644 <<EOF
 [Unit]
-Description=Periodic incremental refresh of Steam Auto-Profiler machine.db
+Description=Periodic incremental refresh of SAP machine.db v2
 
 [Timer]
 OnBootSec=2min
@@ -208,11 +228,40 @@ EOF
     echo "Installed sap-db-sync.{service,path,timer} in $SYSTEMD_USER_DIR"
 fi
 
+if [[ "$WITH_ONLINE_DB_SYNC" -eq 1 ]]; then
+    mkdir -p "$SYSTEMD_USER_DIR"
+    atomic_write_file "$SYSTEMD_USER_DIR/sap-db-online-sync.service" 644 <<EOF
+[Unit]
+Description=Refresh SAP external game intelligence catalogs (ETag-cached via curl)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$TARGET_DIR/sap db sync --online
+Nice=10
+IOSchedulingClass=idle
+EOF
+    atomic_write_file "$SYSTEMD_USER_DIR/sap-db-online-sync.timer" 644 <<EOF
+[Unit]
+Description=Daily ETag-cached refresh of AWACY, UMU, ProtonDB, and Ludusavi catalogs
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=45min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    echo "Installed sap-db-online-sync.{service,timer} in $SYSTEMD_USER_DIR"
+fi
+
 if [[ "$WITH_AUTO_SYNC" -eq 1 ]]; then
     mkdir -p "$SYSTEMD_USER_DIR"
     atomic_write_file "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" 644 <<EOF
 [Unit]
-Description=Synchronize Steam launch options with Steam Auto-Profiler
+Description=Synchronize Steam launch options with SAP — Steam Auto-Profiler
 
 [Service]
 Type=oneshot
@@ -294,9 +343,12 @@ if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
     if [[ "$WITH_DB_SYNC" -eq 1 ]]; then
         systemctl --user enable --now sap-db-sync.path sap-db-sync.timer 2>/dev/null || true
     fi
+    if [[ "$WITH_ONLINE_DB_SYNC" -eq 1 ]]; then
+        systemctl --user enable --now sap-db-online-sync.timer 2>/dev/null || true
+    fi
     if [[ "$WITH_PROTON_UPDATER" -eq 1 ]]; then
         systemctl --user enable --now steam-auto-proton-update.timer 2>/dev/null || true
     fi
 fi
 
-echo "Steam Auto-Profiler v3.1 (Blood) installed into $TARGET_DIR"
+echo "SAP v4.0.0 — Steam Auto-Profiler (100% Pure Blood) installed into $TARGET_DIR"

@@ -1,0 +1,271 @@
+namespace sap
+
+// End-to-end CLI tests for compiled `sap`, `sap-gui`, and bin/* shims (ported from tests/test_sap_cli.py + v4 checks).
+
+test "cli: help, version 4.0.0, validate-rules, and ui/gui checks" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let gui_bin = "${root}/build/sap-gui"
+        let ui_shim = "${root}/bin/steam-auto-ui"
+
+        let r_dbh = t_run_proc(sap_bin, ["db", "--help"], .None)
+        assert t_exit_code(r_dbh) == 0
+        assert r_dbh.stdout.contains("Usage: sap db")
+
+        let r_ver = t_run_proc(sap_bin, ["version"], .None)
+        assert t_exit_code(r_ver) == 0
+        assert r_ver.stdout.contains("sap 4.0.0")
+
+        let r_val = t_run_proc(sap_bin, ["--validate-rules", "${root}/share/rules.json", "${root}/schemas/rules.schema.json"], .None)
+        assert t_exit_code(r_val) == 0
+        assert r_val.stdout.contains("OK:")
+
+        let r_uih = t_run_proc(ui_shim, ["--help"], .None)
+        assert t_exit_code(r_uih) == 0
+        assert r_uih.stdout.contains("{en,ru}")
+
+        let r_uibad = t_run_proc(ui_shim, ["--check", "--lang", "de"], .None)
+        assert t_exit_code(r_uibad) != 0
+
+        let r_uichk = t_run_proc(ui_shim, ["--check", "--lang", "en"], .None)
+        assert t_exit_code(r_uichk) == 0
+        let uc = std.json.Cursor.new(r_uichk.stdout)
+        assert (uc.bool_or("ok", false)?)
+        assert (uc.str_or("version", "")?) == "4.0.0"
+        assert (uc.str_or("active_locale", "")?) == "en"
+
+        let r_gchk = t_run_proc(gui_bin, ["--check", "--lang", "en"], .None)
+        assert t_exit_code(r_gchk) == 0
+        let gc = std.json.Cursor.new(r_gchk.stdout)
+        assert (gc.bool_or("ok", false)?)
+        assert (gc.str_or("version", "")?) == "4.0.0"
+        assert (gc.str_or("backend", "")?) == "sap-blood-vulkan"
+
+        let r_ht = t_run_proc(gui_bin, ["--headless-test"], .None)
+        assert t_exit_code(r_ht) == 0
+    }
+}
+
+test "cli: argv0 shim dispatch, dry-run guards, explain, and PII-redacted export-diag" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let run_shim = "${root}/bin/steam-auto-run"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-run")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [])
+
+        let appids = ["1091500", "594650", "1172620"]
+        for i in 0..appids.len() {
+            let r = t_run_proc(run_shim, ["--dry-run", "--json", appids[i].clone()], .Some(env.clone()))
+            assert t_exit_code(r) == 0
+            let cur = std.json.Cursor.new(r.stdout)
+            assert (cur.u64_or("schema_version", 0)?) == 1
+            assert (cur.str_or("appid", "")?) == appids[i]
+            assert (cur.get_field("env")?) is .Some(_)
+        }
+
+        // Hunt: Showdown 1896 (594650) must stay EAC-safe, XWayland, spatial sound off.
+        let r_hunt = t_run_proc(run_shim, ["--dry-run", "--json", "594650"], .Some(env.clone()))
+        assert t_exit_code(r_hunt) == 0
+        let h_cur = std.json.Cursor.new(r_hunt.stdout)
+        let h_env = h_cur.field("env")?
+        assert (h_env.str_or("PROTON_ENABLE_WAYLAND", "")?) == "0"
+        assert (h_env.str_or("DISABLE_AFMF", "")?) == "1"
+        assert (h_env.str_or("PROTON_SPATIAL_SOUND", "")?) != "1"
+
+        // Speaker simulation must never activate spatial audio.
+        let env_spk = t_isolated_env(dir, [("SAP_AUDIO_FORM_FACTOR", "speaker")])
+        let r_spk = t_run_proc(run_shim, ["--dry-run", "--json", "1091500"], .Some(env_spk))
+        assert t_exit_code(r_spk) == 0
+        let s_cur = std.json.Cursor.new(r_spk.stdout)
+        let s_env = s_cur.field("env")?
+        assert (s_env.str_or("PROTON_SPATIAL_SOUND", "")?) != "1"
+
+        let r_ex = t_run_proc(sap_bin, ["run", "--explain", "1091500"], .Some(env.clone()))
+        assert t_exit_code(r_ex) == 0
+        assert r_ex.stdout.contains("1091500")
+
+        let diag_file = "${dir}/diag.txt"
+        let r_diag = t_run_proc(sap_bin, ["run", "--export-diag", "1091500", "--output", diag_file.clone()], .Some(env))
+        assert t_exit_code(r_diag) == 0
+        let diag_txt = std.sys.Fs.read_text(diag_file)?
+        assert !diag_txt.contains("7656119")
+        assert !diag_txt.contains("${dir}/home")
+    }
+}
+
+test "cli: vr-run, sap vr, clean-shaders symlink safety, and offline proton-update" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-vr")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [])
+
+        let r_vr1 = t_run_proc("${root}/bin/vr-run", ["--dry-run", "true"], .Some(env.clone()))
+        assert t_exit_code(r_vr1) == 0
+        assert r_vr1.stdout.contains("DISABLE_AFMF=1")
+
+        let r_vr2 = t_run_proc(sap_bin, ["vr", "--dry-run", "true"], .Some(env.clone()))
+        assert t_exit_code(r_vr2) == 0
+        assert r_vr2.stdout.contains("DISABLE_AFMF=1")
+
+        let cache_dir = "${dir}/home/.cache/mesa_shader_cache"
+        std.sys.Fs.make_dir_all(cache_dir)?
+        std.sys.write_text("${cache_dir}/dummy", "x")?
+        let r_cs = t_run_proc("${root}/bin/steam-auto-clean-shaders", ["--dry-run", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_cs) == 0
+        let cs_c = std.json.Cursor.new(r_cs.stdout)
+        assert (cs_c.bool_or("dry_run", false)?)
+        assert std.sys.Fs.exists(cache_dir)?
+
+        let rel_file = "${dir}/releases.json"
+        let rel_json = "[{\"tag_name\":\"cachyos-11.0-20261204-slr\",\"published_at\":\"2026-12-04T12:00:00Z\",\"assets\":[]},{\"tag_name\":\"cachyos-11.0-20261221-nightly\",\"published_at\":\"2026-12-21T12:00:00Z\",\"assets\":[]}]"
+        std.sys.write_text(rel_file, rel_json)?
+
+        let r_st = t_run_proc("${root}/bin/steam-auto-proton-update", ["--channel", "stable", "--json", "--releases-file", rel_file.clone()], .Some(env.clone()))
+        assert t_exit_code(r_st) == 0
+        let st_c = std.json.Cursor.new(r_st.stdout)
+        assert (st_c.str_or("latest_tag", "")?) == "cachyos-11.0-20261204-slr"
+        assert (st_c.str_or("verifier", "")?) == "host-sha512sum"
+
+        let r_nt = t_run_proc("${root}/bin/steam-auto-proton-update", ["--channel", "nightly", "--json", "--releases-file", rel_file.clone()], .Some(env))
+        assert t_exit_code(r_nt) == 0
+        let nt_c = std.json.Cursor.new(r_nt.stdout)
+        assert (nt_c.str_or("latest_tag", "")?) == "cachyos-11.0-20261221-nightly"
+    }
+}
+
+test "cli: db v2 warm hit, umu, sink switch, stats, recovery, doctor --fix, clean-prefixes, migrate-to-sap" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-v4")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env_sync = t_isolated_env(dir, [])
+
+        // Seed synthetic Steam root for migrate-to-sap dry-run & clean-prefixes check.
+        let lc_dir = "${dir}/home/.local/share/Steam/userdata/1000/config"
+        let sa_dir = "${dir}/home/.local/share/Steam/steamapps"
+        std.sys.Fs.make_dir_all(lc_dir)?
+        std.sys.Fs.make_dir_all("${sa_dir}/compatdata/3368955989")?
+        std.sys.write_text("${lc_dir}/localconfig.vdf", "\"UserLocalConfigStore\"\n{\n\t\"Software\"\n\t{\n\t\t\"Valve\"\n\t\t{\n\t\t\t\"Steam\"\n\t\t\t{\n\t\t\t\t\"apps\"\n\t\t\t\t{\n\t\t\t\t\t\"1091500\"\n\t\t\t\t\t{\n\t\t\t\t\t\t\"LaunchOptions\"\t\t\"steam-auto-run %command%\"\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n")?
+
+        let r_seed = t_run_proc(sap_bin, ["db", "sync", "--json"], .Some(env_sync.clone()))
+        assert t_exit_code(r_seed) == 0
+        assert (std.json.Cursor.new(r_seed.stdout).get_field("elapsed_ms")?) is .Some(_)
+
+        let r_ins = t_run_proc(sap_bin, ["db", "inspect", "--json"], .Some(env_sync.clone()))
+        assert t_exit_code(r_ins) == 0
+        assert (std.json.Cursor.new(r_ins.stdout).get_field("packages")?) is .Some(_)
+
+        let r_diff = t_run_proc(sap_bin, ["db", "diff", "--json"], .Some(env_sync.clone()))
+        assert t_exit_code(r_diff) == 0
+        assert r_diff.stdout.trim().starts_with("[")
+
+        let env_warm = t_isolated_env(dir, [("SAP_NO_CACHE", "0"), ("SAP_FORCE_DB_REBUILD", "0")])
+        let r_warm = t_run_proc(sap_bin, ["run", "--dry-run", "--json", "1091500"], .Some(env_warm.clone()))
+        assert t_exit_code(r_warm) == 0
+        assert (std.json.Cursor.new(r_warm.stdout).str_or("cache_status", "")?).starts_with("db=hit")
+
+        let env_vol = t_isolated_env(dir, [("SAP_NO_CACHE", "1"), ("SAP_FORCE_DB_REBUILD", "0")])
+        let r_vol = t_run_proc(sap_bin, ["run", "--dry-run", "--json", "1091500"], .Some(env_vol))
+        assert t_exit_code(r_vol) == 0
+        assert (std.json.Cursor.new(r_vol.stdout).str_or("cache_status", "")?).starts_with("db=volatile-refresh")
+
+        // umu context
+        let env_umu_raw = t_isolated_env(dir, [("SAP_NO_CACHE", "0"), ("GAMEID", "umu-1091500")])
+        let env_umu = t_env_drop_key(env_umu_raw.view_of(), "SteamAppId")
+        let r_umu = t_run_proc(sap_bin, ["run", "--dry-run", "--json"], .Some(env_umu))
+        assert t_exit_code(r_umu) == 0
+        let uc = std.json.Cursor.new(r_umu.stdout)
+        assert (uc.str_or("appid", "")?) == "1091500"
+        assert (uc.str_or("launcher_client", "")?) == "umu"
+
+        // Speaker vs headphone sink switch
+        let env_spk = t_isolated_env(dir, [("SAP_NO_CACHE", "0"), ("SAP_DEFAULT_AUDIO_SINK", "synthetic_speaker_sink")])
+        let r_spk = t_run_proc(sap_bin, ["run", "--dry-run", "--json", "1091500"], .Some(env_spk))
+        assert t_exit_code(r_spk) == 0
+        let spk_cur = std.json.Cursor.new(r_spk.stdout)
+        let spk_sa = spk_cur.field("spatial_audio")?
+        assert (spk_sa.u64_or("enabled", 9)?) == 0
+        assert (spk_sa.str_or("openal_mode", "")?) == "speakers-basic"
+
+        let wp_dir = "${dir}/home/.local/state/wireplumber"
+        std.sys.Fs.make_dir_all(wp_dir)?
+        std.sys.write_text("${wp_dir}/default-nodes", "[default-nodes]\ndefault.configured.audio.sink=synthetic_headphone_sink\n")?
+        let env_hp = t_isolated_env(dir, [("SAP_NO_CACHE", "0"), ("SAP_DEFAULT_AUDIO_SINK", "synthetic_headphone_sink")])
+        let r_hp = t_run_proc(sap_bin, ["run", "--dry-run", "--json", "1091500"], .Some(env_hp))
+        assert t_exit_code(r_hp) == 0
+        let hp_cur = std.json.Cursor.new(r_hp.stdout)
+        let hp_sa = hp_cur.field("spatial_audio")?
+        assert (hp_sa.str_or("sink", "")?) == "synthetic_headphone_sink"
+        assert (hp_sa.str_or("openal_mode", "")?) == "headphones-hrtf"
+
+        // Stats & recovery
+        let r_stats = t_run_proc(sap_bin, ["stats", "--json"], .Some(env_warm.clone()))
+        assert t_exit_code(r_stats) == 0
+        let sc = std.json.Cursor.new(r_stats.stdout)
+        assert (sc.get_field("total_launches")?) is .Some(_)
+        assert (sc.get_field("median_resolve_us")?) is .Some(_)
+
+        let r_rl = t_run_proc(sap_bin, ["recovery", "list", "--json"], .Some(env_warm.clone()))
+        assert t_exit_code(r_rl) == 0
+        assert r_rl.stdout.trim().starts_with("[")
+
+        let r_rc = t_run_proc(sap_bin, ["recovery", "clear", "1091500", "--json"], .Some(env_warm.clone()))
+        assert t_exit_code(r_rc) == 0
+        assert (std.json.Cursor.new(r_rc.stdout).str_or("appid", "")?) == "1091500"
+
+        let r_ra = t_run_proc(sap_bin, ["recovery", "clear", "--all", "--json"], .Some(env_warm.clone()))
+        assert t_exit_code(r_ra) == 0
+        assert (std.json.Cursor.new(r_ra.stdout).str_or("scope", "")?) == "all"
+
+        // clean-prefixes protects Non-Steam prefix >= 2147483648
+        let r_cp = t_run_proc(sap_bin, ["clean-prefixes", "--report", "--json"], .Some(env_warm.clone()))
+        assert t_exit_code(r_cp) == 0
+        assert r_cp.stdout.contains("3368955989")
+        assert std.sys.Fs.exists("${sa_dir}/compatdata/3368955989")?
+
+        // sync --migrate-to-sap --dry-run suggests sap run %command%
+        let r_mig = t_run_proc(sap_bin, ["sync", "--migrate-to-sap", "--dry-run"], .Some(env_warm.clone()))
+        assert t_exit_code(r_mig) == 0
+        assert r_mig.stdout.contains("sap run %command%")
+
+        // doctor --fix --json with realpath PATH shadowing (shared target OK vs distinct target conflict)
+        let bin_a = "${dir}/bin_a"
+        let bin_b = "${dir}/bin_b"
+        let bin_c = "${dir}/bin_c"
+        std.sys.Fs.make_dir_all(bin_a)?
+        std.sys.Fs.make_dir_all(bin_b)?
+        std.sys.Fs.make_dir_all(bin_c)?
+        std.sys.Fs.symlink(sap_bin, "${bin_a}/steam-auto-run")?
+        std.sys.Fs.symlink(sap_bin, "${bin_b}/steam-auto-run")?
+        let env_same = t_isolated_env(dir, [("SAP_NO_CACHE", "0"), ("PATH", "${bin_a}:${bin_b}")])
+        let r_ds = t_run_proc(sap_bin, ["doctor", "--fix", "--json"], .Some(env_same))
+        assert t_exit_code(r_ds) == 0
+        let ds_c = std.json.Cursor.new(r_ds.stdout)
+        assert (ds_c.str_or("version", "")?) == "4.0.0"
+        assert (ds_c.str_or("db_integrity", "")?) == "ok"
+        assert (ds_c.get_field("hdr_status")?) is .Some(_)
+        assert (ds_c.get_field("lact_status")?) is .Some(_)
+        assert (ds_c.get_field("openal_status")?) is .Some(_)
+        assert (ds_c.get_field("catalog_freshness")?) is .Some(_)
+        assert !r_ds.stdout.contains("\"has_conflict\":true")
+
+        let other_bin = "${bin_c}/other-launcher"
+        std.sys.write_text(other_bin, "#!/bin/sh\nexit 0\n")?
+        t_chmod_exec(other_bin)
+        std.sys.Fs.symlink(other_bin, "${bin_c}/steam-auto-run")?
+        let env_diff = t_isolated_env(dir, [("SAP_NO_CACHE", "0"), ("PATH", "${bin_a}:${bin_c}")])
+        let r_dd = t_run_proc(sap_bin, ["doctor", "--json"], .Some(env_diff))
+        assert t_exit_code(r_dd) == 0
+        assert r_dd.stdout.contains("has_conflict")
+        assert r_dd.stdout.contains("true")
+    }
+}

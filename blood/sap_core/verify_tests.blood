@@ -32,19 +32,24 @@ struct PolicyCase {
 enum PolicyAct {
     EvalAcSpeaker
     EvalAcHeadphone
+    EvalAcLsfg
     EvalRdna4Mlfg
     EvalRdna4Afmf
     EvalRdna4Lsfg
+    EvalRdna4LsfgLowLatency
     EvalRdna4OptiAfmf
     EvalRdna4Reflex
     EvalNativeProtonLeak
     EvalBuiltinBinaural
     EvalSpeakerSpatial
+    EvalLiveSinkHeadphone
+    EvalLiveSinkSpeaker
 }
 
 @derive(Copy)
 struct PolicySafetyModel {
     plant_bug: bool = false
+    plant_lsfg_ll_bug: bool = false
 }
 
 fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
@@ -97,6 +102,9 @@ fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
     if m.plant_bug && c.anticheat {
         env_set_kv(mut p.env_set, "PROTON_USE_OPTISCALER", "1")
     }
+    if m.plant_lsfg_ll_bug && c.want_lsfg && !c.anticheat {
+        env_set_kv(mut p.env_set, "PROTON_VKD3D_LOWLATENCY", "1")
+    }
     p
 }
 
@@ -111,14 +119,18 @@ fn case_for_action(a: PolicyAct) -> PolicyCase {
     match a {
         .EvalAcSpeaker => PolicyCase { anticheat: true, speaker_sink: true, want_optiscaler: true, want_mlfg: true, want_afmf: true, want_reflex_layer: true, want_bleeding_edge: true, ..base }
         .EvalAcHeadphone => PolicyCase { anticheat: true, want_optiscaler: true, want_lsfg: true, ..base }
+        .EvalAcLsfg => PolicyCase { anticheat: true, want_lsfg: true, want_afmf: true, ..base }
         .EvalRdna4Mlfg => PolicyCase { want_mlfg: true, want_afmf: true, want_lsfg: true, ..base }
         .EvalRdna4Afmf => PolicyCase { want_afmf: true, want_optiscaler: false, ..base }
         .EvalRdna4Lsfg => PolicyCase { want_lsfg: true, ..base }
+        .EvalRdna4LsfgLowLatency => PolicyCase { want_lsfg: true, want_afmf: true, want_mlfg: false, ..base }
         .EvalRdna4OptiAfmf => PolicyCase { want_optiscaler: true, want_afmf: true, ..base }
         .EvalRdna4Reflex => PolicyCase { want_reflex_layer: true, ..base }
         .EvalNativeProtonLeak => PolicyCase { native_linux: true, want_bleeding_edge: true, want_spatial: true, ..base }
         .EvalBuiltinBinaural => PolicyCase { builtin_binaural: true, ..base }
         .EvalSpeakerSpatial => PolicyCase { speaker_sink: true, ..base }
+        .EvalLiveSinkHeadphone => PolicyCase { speaker_sink: false, builtin_binaural: false, ..base }
+        .EvalLiveSinkSpeaker => PolicyCase { speaker_sink: true, builtin_binaural: false, ..base }
     }
 }
 
@@ -127,14 +139,18 @@ impl verify.Named<PolicyAct> for PolicySafetyModel {
         match a {
             .EvalAcSpeaker => "ac_speaker"
             .EvalAcHeadphone => "ac_headphone"
+            .EvalAcLsfg => "ac_lsfg"
             .EvalRdna4Mlfg => "rdna4_mlfg"
             .EvalRdna4Afmf => "rdna4_afmf"
             .EvalRdna4Lsfg => "rdna4_lsfg"
+            .EvalRdna4LsfgLowLatency => "rdna4_lsfg_low_latency"
             .EvalRdna4OptiAfmf => "rdna4_opti_afmf"
             .EvalRdna4Reflex => "rdna4_reflex"
             .EvalNativeProtonLeak => "native_proton_leak"
             .EvalBuiltinBinaural => "builtin_binaural"
             .EvalSpeakerSpatial => "speaker_spatial"
+            .EvalLiveSinkHeadphone => "live_sink_headphone"
+            .EvalLiveSinkSpeaker => "live_sink_speaker"
         }
     }
 }
@@ -152,14 +168,18 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
         if s.tag == .Init {
             out.push(.EvalAcSpeaker)
             out.push(.EvalAcHeadphone)
+            out.push(.EvalAcLsfg)
             out.push(.EvalRdna4Mlfg)
             out.push(.EvalRdna4Afmf)
             out.push(.EvalRdna4Lsfg)
+            out.push(.EvalRdna4LsfgLowLatency)
             out.push(.EvalRdna4OptiAfmf)
             out.push(.EvalRdna4Reflex)
             out.push(.EvalNativeProtonLeak)
             out.push(.EvalBuiltinBinaural)
             out.push(.EvalSpeakerSpatial)
+            out.push(.EvalLiveSinkHeadphone)
+            out.push(.EvalLiveSinkSpeaker)
         }
     }
     fn step(_m: Self, _s: PolicyCase, a: PolicyAct) -> Option<PolicyCase> {
@@ -208,9 +228,24 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
             }
         }
 
-        // Invariant 4: Headphones-only 3D spatial audio never activates on speakers or built-in binaural.
+        // Invariant 4: Headphones-only 3D spatial audio & OpenAL HRTF safety on live sink switch.
         if (s.speaker_sink || s.builtin_binaural) && p.spatial_enabled == 1 {
             broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("spatial_audio_on_speakers_or_binaural")))
+        }
+        if !s.native_linux && !s.speaker_sink && !s.builtin_binaural && (p.spatial_enabled != 1 || p.openal_mode != "headphones-hrtf") {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("headphone_sink_missing_spatial_hrtf")))
+        }
+        if !s.native_linux && s.speaker_sink && (p.spatial_enabled != 0 || p.openal_mode != "speakers-basic") {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("speaker_sink_not_basic")))
+        }
+
+        // Invariant 5: Active LSFG strictly excludes AFMF, MLFG, and Anti-Lag layer.
+        if p.lsfg && (env_get(ev, "ENABLE_LSFG") != .Some("1")
+            || env_get(ev, "ENABLE_LAYER_MESA_ANTI_LAG") == .Some("1")
+            || env_get(ev, "DISABLE_AFMF") != .Some("1")
+            || env_get(ev, "PROTON_MLFG_UPGRADE") == .Some("1"))
+        {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("lsfg_mutual_exclusion_broken")))
         }
     }
 }
@@ -220,11 +255,14 @@ test "verify: policy safety invariants hold across all cases" {
     let _ = sp.explore(.{ name: "policy_safety", deadlock: false })
 }
 
-test "verify: mutation gate catches anti-cheat unsafe tweak" {
+test "verify: mutation gate catches anti-cheat unsafe tweak and LSFG low-latency conflict" {
     let mutant = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    let mutant_lsfg = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_lsfg_ll_bug: true })
         .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
     verify.assert_all_break([
         verify.breaks("planted_ac_optiscaler", mutant, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
+        verify.breaks("planted_lsfg_vkd3d_ll", mutant_lsfg, op: .Some("policy"), kind: .Some(.Custom("fg_with_vkd3d_lowlatency"))),
     ])
 }
 
@@ -243,6 +281,7 @@ enum RecAct {
     CrashNoExp
     CleanSession
     MesaUpgrade
+    ClearManual
 }
 
 @derive(Copy)
@@ -255,6 +294,7 @@ impl verify.Named<RecAct> for RecoveryModel {
             .CrashNoExp => "crash_no_exp"
             .CleanSession => "clean"
             .MesaUpgrade => "mesa_upgrade"
+            .ClearManual => "clear_manual"
         }
     }
 }
@@ -272,6 +312,9 @@ impl verify.Model<RecModelState, RecAct> for RecoveryModel {
         if s.mesa_gen < 1 {
             out.push(.MesaUpgrade)
         }
+        if s.stage > 0 || s.crashes > 0 {
+            out.push(.ClearManual)
+        }
     }
     fn step(_m: Self, s: RecModelState, a: RecAct) -> Option<RecModelState> {
         let cur_mesa = if s.mesa_gen == 0 { "27.0" } else { "27.1" }
@@ -288,6 +331,7 @@ impl verify.Model<RecModelState, RecAct> for RecoveryModel {
             .CrashNoExp => advance_recovery_state(rs, true, 10, 1, "sig", false, "11.0", cur_mesa, 110)
             .CleanSession => advance_recovery_state(rs, false, 300, 0, "", false, "11.0", cur_mesa, 400)
             .MesaUpgrade => apply_recovery_expiry(rs, "11.0", "27.1", 500)
+            .ClearManual => RecoveryState { appid: "1", stage: 0, consecutive_crashes: 0, recorded_mesa_version: cur_mesa.clone(), recorded_proton_version: "11.0", recorded_epoch: 500 }
         }
         let next_gen = if a == .MesaUpgrade { 1u8 } else { s.mesa_gen }
         .Some(RecModelState {

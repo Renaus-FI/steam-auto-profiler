@@ -663,6 +663,13 @@ class TestModernization2026Rules(unittest.TestCase):
             self.assertNotIn("deprecated unconditional", r_doc_ok.stdout)
             self.assertNotIn("unconditional 'stereo-encoding = hrtf'", r_doc_ok.stdout)
 
+            # Auto mode on headphones overrides speaker-safe basic ~/.alsoftrc via cached ALSOFT_CONF without editing ~/.alsoftrc
+            r_basic_hp = subprocess.run([RUN_BIN, "--dry-run", "--json", "999030"], env=env_hp, capture_output=True, text=True, check=True)
+            d_basic_hp = json.loads(r_basic_hp.stdout)
+            self.assertEqual(d_basic_hp["spatial_audio"]["openal_mode"], "headphones-hrtf")
+            self.assertTrue(d_basic_hp["env"].get("ALSOFT_CONF", "").endswith("alsoft-headphones.conf"))
+            self.assertIn("stereo-encoding = basic", user_rc.read_text(encoding="utf-8"))
+
     def test_winealsa_spatial_gating(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)

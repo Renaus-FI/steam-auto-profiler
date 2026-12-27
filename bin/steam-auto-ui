@@ -2210,15 +2210,33 @@ class ProfilerBackend:
                 pass
         return False
 
+    @staticmethod
+    def _can_invoke_kscreen_doctor(ks_bin: str) -> bool:
+        """Avoid spawning real kscreen-doctor (Qt SIGABRT) when no display socket exists."""
+        ks_real = os.path.realpath(ks_bin)
+        if ks_real not in ("/usr/bin/kscreen-doctor", "/bin/kscreen-doctor"):
+            return True
+        wl_disp = os.environ.get("WAYLAND_DISPLAY") or ""
+        if wl_disp:
+            if wl_disp.startswith("/"):
+                if Path(wl_disp).is_socket():
+                    return True
+            else:
+                rt_dir = os.environ.get("XDG_RUNTIME_DIR") or ""
+                if rt_dir and (Path(rt_dir) / wl_disp).is_socket():
+                    return True
+        return bool(os.environ.get("DISPLAY"))
+
     def detect_system_profile(self) -> dict[str, Any]:
         """Probe live system capabilities (GPU, Wayland/HDR, NTSync, sched-ext, PipeWire, Proton)."""
         gpu_vendor, is_rdna3, is_rdna4 = self._detect_gpu_caps()
         wayland = bool(os.environ.get("WAYLAND_DISPLAY")) or os.environ.get("XDG_SESSION_TYPE") == "wayland"
         hdr_enabled = False
-        if wayland and shutil.which("kscreen-doctor"):
+        ks_bin = shutil.which("kscreen-doctor") if wayland else None
+        if ks_bin and self._can_invoke_kscreen_doctor(ks_bin):
             ks_env = os.environ.copy()
             ks_env["LC_ALL"] = "C.UTF-8"
-            rc_ks, out_ks = self._run_cmd(["kscreen-doctor", "-o"], env=ks_env, timeout=3)
+            rc_ks, out_ks = self._run_cmd([ks_bin, "-o"], env=ks_env, timeout=3)
             if rc_ks == 0:
                 clean_ks = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", out_ks)
                 if re.search(r"HDR:\s*enabled\b", clean_ks, re.IGNORECASE):

@@ -464,6 +464,46 @@ class ReleaseHardeningTests(unittest.TestCase):
             self.assertIn("[INFO] afmf-linux (VK_LAYER_AFMF) not installed", res_doc_off.stdout)
             self.assertNotIn("[WARN] afmf-linux", res_doc_off.stdout)
 
+    def test_headless_missing_wayland_socket_skips_kscreen_doctor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+            env = self._base_env(tmp_path)
+            env["WAYLAND_DISPLAY"] = "wayland-nonexistent"
+            env.pop("DISPLAY", None)
+            for cmd in ([str(BIN_DIR / "steam-auto-run"), "--doctor"], [str(BIN_DIR / "steam-auto-run"), "--dry-run", "2357570"]):
+                res = subprocess.run(cmd, capture_output=True, text=True, env=env)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                combined = res.stdout + res.stderr
+                self.assertNotIn("Failed to create wl_display", combined)
+                self.assertNotIn("could not connect to display", combined.lower())
+                self.assertNotIn("xcb", combined.lower())
+
+            # Also verify steam-auto-ui _can_invoke_kscreen_doctor rejects real binary without live display
+            probe = (
+                "import importlib.machinery, importlib.util, os\n"
+                f"loader = importlib.machinery.SourceFileLoader('saui', {str(BIN_DIR / 'steam-auto-ui')!r})\n"
+                "spec = importlib.util.spec_from_loader(loader.name, loader)\n"
+                "mod = importlib.util.module_from_spec(spec)\n"
+                "loader.exec_module(mod)\n"
+                "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/usr/bin/kscreen-doctor') is False\n"
+                "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/usr/sbin/kscreen-doctor') is False\n"
+                "assert mod.ProfilerBackend._can_invoke_kscreen_doctor('/tmp/mock/kscreen-doctor') is True\n"
+            )
+            res_ui = subprocess.run(["python3", "-c", probe], capture_output=True, text=True, env=env)
+            self.assertEqual(res_ui.returncode, 0, res_ui.stderr)
+
+            # Relative WAYLAND_DISPLAY without XDG_RUNTIME_DIR must also skip real kscreen-doctor
+            env_no_rt = dict(env)
+            env_no_rt["WAYLAND_DISPLAY"] = "wayland-1"
+            env_no_rt.pop("XDG_RUNTIME_DIR", None)
+            env_no_rt.pop("DISPLAY", None)
+            res_no_rt = subprocess.run(
+                [str(BIN_DIR / "steam-auto-run"), "--dry-run", "2357570"],
+                capture_output=True, text=True, env=env_no_rt,
+            )
+            self.assertEqual(res_no_rt.returncode, 0, res_no_rt.stderr)
+            self.assertNotIn("Failed to create wl_display", res_no_rt.stdout + res_no_rt.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

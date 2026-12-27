@@ -391,6 +391,29 @@ is_wayland_session() {
     [[ -n "${WAYLAND_DISPLAY:-}" || "${XDG_SESSION_TYPE:-}" == "wayland" ]]
 }
 
+can_invoke_kscreen_doctor() {
+    local ks_bin="" ks_real="" wl_sock=""
+    ks_bin="$(command -v kscreen-doctor 2>/dev/null || true)"
+    [[ -n "$ks_bin" ]] || return 1
+    # Resolve merged-usr symlinks (/usr/sbin, /bin -> /usr/bin) so mock binaries
+    # in temp test dirs are allowed while real system kscreen-doctor is guarded.
+    ks_real="$(readlink -f "$ks_bin" 2>/dev/null || printf '%s' "$ks_bin")"
+    if [[ "$ks_real" != "/usr/bin/kscreen-doctor" && "$ks_real" != "/bin/kscreen-doctor" ]]; then
+        return 0
+    fi
+    if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+        if [[ "$WAYLAND_DISPLAY" == /* ]]; then
+            wl_sock="$WAYLAND_DISPLAY"
+            [[ -S "$wl_sock" ]] && return 0
+        elif [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+            wl_sock="${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY}"
+            [[ -S "$wl_sock" ]] && return 0
+        fi
+    fi
+    [[ -n "${DISPLAY:-}" ]] && return 0
+    return 1
+}
+
 apply_bool_override() {
     local target_var="$1" raw_val="$2"
     case "${raw_val,,}" in
@@ -1423,7 +1446,7 @@ PY
     fi
     echo "[INFO] Session routing: ${session_backend} | PROTON_ENABLE_WAYLAND=${PROTON_ENABLE_WAYLAND:-1} | PROTON_USE_PIPEWIRE=${PROTON_USE_PIPEWIRE:-1} | SDL_AUDIO_DRIVER=${SDL_AUDIO_DRIVER:-pipewire} | ALSOFT_DRIVERS=${ALSOFT_DRIVERS:-pipewire} | PipeWire=${pw_status}"
 
-    if command -v kscreen-doctor >/dev/null 2>&1; then
+    if can_invoke_kscreen_doctor; then
         local _ks_doc="" _hdr_lines=""
         _ks_doc="$(LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor -o 2>/dev/null || true)"
         if [[ -n "$_ks_doc" ]]; then
@@ -2217,6 +2240,11 @@ KSCREEN_MEMO=""
 get_kscreen_output() {
     if [[ "$KSCREEN_MEMO_SET" -eq 1 ]]; then
         printf '%s' "$KSCREEN_MEMO"
+        return 0
+    fi
+    if ! can_invoke_kscreen_doctor; then
+        KSCREEN_MEMO=""
+        KSCREEN_MEMO_SET=1
         return 0
     fi
     local ks_bin=""
@@ -3942,6 +3970,41 @@ _write_alsoft_cache_conf() {
     return 1
 }
 
+_user_alsoft_forces_basic() {
+    local cfg_file="" found_basic=0 line="" key="" val=""
+    for cfg_file in "$HOME/.alsoftrc" "${_xdg_cfg}/alsoft.conf"; do
+        [[ -f "$cfg_file" && -r "$cfg_file" ]] || continue
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%%#*}"
+            line="${line%%;*}"
+            [[ "$line" == *=* ]] || continue
+            key="${line%%=*}"
+            val="${line#*=}"
+            key="${key#"${key%%[![:space:]]*}"}"
+            key="${key%"${key##*[![:space:]]}"}"
+            val="${val#"${val%%[![:space:]]*}"}"
+            val="${val%"${val##*[![:space:]]}"}"
+            key="${key,,}"
+            val="${val,,}"
+            case "$key" in
+                stereo-encoding)
+                    [[ "$val" == "hrtf" ]] && return 1
+                    [[ "$val" == "basic" ]] && found_basic=1
+                    ;;
+                stereo-mode)
+                    [[ "$val" == "speakers" ]] && found_basic=1
+                    ;;
+                hrtf)
+                    case "$val" in
+                        true|on|1|yes) return 1 ;;
+                    esac
+                    ;;
+            esac
+        done < "$cfg_file"
+    done
+    [[ "$found_basic" -eq 1 ]]
+}
+
 _openal_mode="${OPENAL_HRTF:-${USE_OPENAL_HRTF:-auto}}"
 _openal_mode="${_openal_mode,,}"
 OPENAL_RESOLVED_MODE="off"
@@ -3982,12 +4045,15 @@ case "$_openal_mode" in
             if [[ -f "$HOME/.alsoftrc" || -f "${_xdg_cfg}/alsoft.conf" ]]; then
                 add_guard_note "OpenAL Soft: enforcing speaker-safe stereo-encoding=basic via cached ALSOFT_CONF (preserving user ~/.alsoftrc / alsoft.conf)"
             fi
-        elif [[ -f "$HOME/.alsoftrc" || -f "${_xdg_cfg}/alsoft.conf" ]]; then
+        elif [[ -f "$HOME/.alsoftrc" || -f "${_xdg_cfg}/alsoft.conf" ]] && ! _user_alsoft_forces_basic; then
             OPENAL_RESOLVED_MODE="user-config"
             add_guard_note "OpenAL Soft HRTF: preserving existing user ~/.alsoftrc / alsoft.conf"
         else
             if _write_alsoft_cache_conf "alsoft-headphones.conf" "$_alsoft_hp_content"; then
                 OPENAL_RESOLVED_MODE="headphones-hrtf"
+                if [[ -f "$HOME/.alsoftrc" || -f "${_xdg_cfg}/alsoft.conf" ]]; then
+                    add_guard_note "OpenAL Soft HRTF: overriding speaker-safe basic user config on headphones via cached ALSOFT_CONF (preserving user ~/.alsoftrc / alsoft.conf)"
+                fi
             fi
         fi
         ;;
@@ -5594,7 +5660,7 @@ cleanup_launch_hooks() {
     if [[ "$NET_BOOST_ACTIVE" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/null 2>&1; then
         run_host_cmd sudo -n "$NET_BOOST_BIN" off --pid "$$" >/dev/null 2>&1 || true
     fi
-    if [[ -n "$HDR_RESTORE_OUTPUT" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
+    if [[ -n "$HDR_RESTORE_OUTPUT" ]] && can_invoke_kscreen_doctor; then
         LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor "output.${HDR_RESTORE_OUTPUT}.hdr.disable" >/dev/null 2>&1 || true
     fi
 }
@@ -5606,7 +5672,7 @@ if [[ "$USE_NET_OPT" -eq 1 && -n "$NET_BOOST_BIN" ]] && command -v sudo >/dev/nu
     fi
 fi
 
-if [[ -n "$HDR_AUTO_TARGET" && "$HDR_AUTO_STATE" == "disabled" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
+if [[ -n "$HDR_AUTO_TARGET" && "$HDR_AUTO_STATE" == "disabled" ]] && can_invoke_kscreen_doctor; then
     HDR_RESTORE_OUTPUT="$HDR_AUTO_TARGET"
     trap cleanup_launch_hooks EXIT INT TERM
     LC_ALL=C.UTF-8 run_host_cmd kscreen-doctor "output.${HDR_AUTO_TARGET}.hdr.enable" >/dev/null 2>&1 || true

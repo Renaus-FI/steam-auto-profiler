@@ -3,10 +3,13 @@
 _steam_auto_ui() {
     _arguments -s \
         '(-h --help)'{-h,--help}'[Show help message]' \
-        '(--tui --check)--gui[Launch native Qt6 GUI (PySide6/PyQt6)]' \
-        '(--gui --check)--tui[Launch native Blood terminal UI (sap tui)]' \
-        '(--gui --tui)--check[Run headless CI self-check and exit]' \
-        '--lang[UI language code]:lang:(en fi ru uk be kk uz hy az ky tg pl cs sk bg sr hr sl de fr es pt it ja ko zh-CN tr)'
+        '(--tui --check)--gui[Launch native Vulkan GUI (sap-gui)]' \
+        '(--gui --check)--tui[Force native Blood terminal UI (sap tui)]' \
+        '(--gui --tui)--check[Emit headless JSON health report and exit]' \
+        '--lang[Initial UI language]:lang:(en ru)' \
+        '--demo[Run with synthetic zero-PII demo data]' \
+        '--headless-render[Render native Vulkan frames offscreen to PNG]:path:_files' \
+        '--frames[Frame count for --headless-render]:frames:(1 3 5)'
 }
 
 _steam_auto_ui "$@"

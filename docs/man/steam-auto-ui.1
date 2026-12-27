@@ -1,71 +1,68 @@
-.TH STEAM\-AUTO\-UI 1 "December 2026" "steam-auto-profiler" "User Commands"
+.TH STEAM\-AUTO\-UI 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.0.0" "User Commands"
 .SH NAME
-steam-auto-ui \- lean EN/RU Qt6 GUI and native Blood TUI control center
+steam-auto-ui \- native Vulkan GUI (sap-gui) and Blood TUI control center (alias for sap ui)
 .SH SYNOPSIS
 .B steam-auto-ui
-.RB [ \-\-gui " | " \-\-tui " | " \-\-check ]
-.RB [ \-\-lang
-.IR en | ru ]
+.RI [ OPTIONS ]
 .SH DESCRIPTION
 .B steam-auto-ui
-provides the lean EN/RU graphical (PyQt6/PySide6) frontend backed by
-.BR sap
+is a backward-compatible alias for
+.BR "sap ui" .
+It launches the native Vulkan GPU GUI binary
+.B sap-gui
+(built with Blood
+.I pkg/ui
 and
-.IR machine.db ,
-and dispatches terminal mode to the native Blood
+.IR wgpu-native )
+when a graphical session is active, and falls back seamlessly to the native
+Blood terminal interface
 .B sap tui
-interface.
-It exposes games and profiles, machine database inspection, doctor and
-library sync views, and telemetry logs.
+in headless/SSH/TTY environments.
+Both interfaces are EN/RU and 100% pure Blood (zero Python / zero PyQt6).
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
 Show the help message and exit.
 .TP
 .B \-\-gui
-Launch the native Qt6 GUI (PyQt6 or PySide6).
+Launch the native Vulkan GUI (\fBsap-gui\fR).
 .TP
 .B \-\-tui
-Launch the native Blood terminal UI (\fBsap tui\fR).
+Force the native Blood terminal UI (\fBsap tui\fR).
 .TP
 .B \-\-check
-Run a headless self-check and exit with JSON diagnostics.
+Emit a headless JSON health report and exit.
 .TP
 .BI \-\-lang " LANG"
-Select the UI language code (\fBen\fR or \fBru\fR, auto-detected from the locale by default).
-.SH ENVIRONMENT
+Select the initial UI language (\fBen\fR or \fBru\fR).
 .TP
-.B XDG_STATE_HOME
-Base directory containing
-.IR steam\-auto\-profiler/machine.db .
+.B \-\-demo
+Run with synthetic zero-PII demo data.
 .TP
-.B LANG ", " LC_ALL
-Used for automatic EN/RU language selection when
-.B \-\-lang
-is not specified.
-.SH FILES
+.BI \-\-headless\-render " PATH"
+Render native Vulkan frames offscreen to a PNG file.
 .TP
-.I $XDG_DATA_HOME/applications/steam\-auto\-profiler.desktop
-Desktop launcher installed by
-.IR install.sh .
+.BI \-\-frames " N"
+Frame count for \fB\-\-headless\-render\fR.
 .SH EXAMPLES
 .PP
 Run the headless self-check:
 .PP
 .RS
 .nf
-steam\-auto\-ui \-\-check
+sap ui \-\-check
 .fi
 .RE
 .PP
-Launch the native Blood terminal UI:
+Launch the terminal UI in English:
 .PP
 .RS
 .nf
-steam\-auto\-ui \-\-tui \-\-lang en
+sap ui \-\-tui \-\-lang en
 .fi
 .RE
 .SH SEE ALSO
+.BR sap (1),
 .BR steam-auto-run (1),
 .BR steam-auto-sync (1),
 .BR steam-auto-detect (1)

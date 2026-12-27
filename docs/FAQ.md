@@ -1,6 +1,6 @@
 # Frequently Asked Questions (FAQ)
 
-Quick answers to common design choices, flags, and workflows in **Steam Auto-Profiler**.
+Quick answers to common design choices, flags, and workflows in **SAP v4.0.0 (`SAP — Steam Auto-Profiler`, 100% Pure Blood)**.
 
 For specific crash or hardware fixes, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md). For the full flag reference, see [USER_GUIDE.md](USER_GUIDE.md).
 
@@ -19,15 +19,17 @@ Steam Auto-Profiler follows a **Low-Latency-First** default policy:
 
 ### How does `machine.db` refresh work, and how do I bypass cached lookups?
 
-In **v3.0 (Blood)**, `sap` stores live workstation state in `$XDG_STATE_HOME/steam-auto-profiler/machine.db` (9-table SQLite DB via `pkg/bsqlite`):
+In **SAP v4.0.0 (100% Pure Blood)**, `sap` stores live workstation state and game intelligence in `$XDG_STATE_HOME/steam-auto-profiler/machine.db` (16-table SQLite DB v2 via `pkg/bsqlite`):
 - Tracked fingerprints: `fp_pacman`, `fp_driver`, `fp_proton`, `fp_games`, and `fp_audio`.
-- `sap db sync` probes independent subsystems in parallel (`scope`/`fork`) and skips unchanged ones in milliseconds.
-- `sap-db-sync.path` and `sap-db-sync.timer` refresh `machine.db` automatically in the background; `sap db diff` shows what changed.
+- Local `sap db sync` probes independent subsystems in parallel (`scope`/`fork`) and skips unchanged ones in milliseconds.
+- Online catalogs (`AreWeAntiCheatYet`, `umu-database`, `ProtonDB`, `ludusavi-manifest`) sync strictly offline-from-launch via `sap db sync --online` and the optional daily `sap-db-online-sync.timer` (host `curl --proto =https` with `ETag` caching).
+- `sap-db-sync.path` and `sap-db-sync.timer` refresh local state automatically; `sap db diff` shows what changed.
 
 To force a full rescan or bypass cached lookups while debugging:
 ```bash
 sap db sync --force
-SAP_NO_CACHE=1 steam-auto-run --dry-run <APPID>
+sap db sync --online --force
+SAP_NO_CACHE=1 sap run --dry-run <APPID>
 ```
 
 ---
@@ -100,12 +102,14 @@ A clean session (`>= 120s`, `exit_code=0`, zero crash signals) resets the consec
   ```bash
   ./install.sh --with-completions
   ```
-- **Man pages (`man(1)` for all nine commands):**
+- **Man pages (`man(1)` for `sap` and all 9 legacy command names):**
   ```bash
   ./install.sh --with-man
   ```
   Combine either flag with `--system` to install into `/usr/share/...` instead of user XDG directories.
-- **Installation:** Build and install strictly in user space with `make build && ./install.sh --with-auto-sync --with-proton-updater --with-completions --with-man` (zero `sudo`, no external `libsqlite3` dependency).
+- **Installation:** Build and install strictly in user space with `make build && ./install.sh --with-auto-sync --with-proton-updater --with-online-db-sync --with-completions --with-man` (zero `sudo`, zero Python, no external `libsqlite3` dependency).
+- **Migrating from v3.1.0:** Close Steam and run `sap sync --migrate-to-sap --dry-run` followed by `sap sync --migrate-to-sap` to rewrite `steam-auto-run` / `vr-run` entries to canonical `sap run %command%` / `sap vr %command%`. Legacy symlinks remain supported.
+- **Does `sap clean-prefixes --report` ever delete saves?** No. It is strictly read-only and unconditionally protects `SAP_PROTECTED_PREFIXES`, `protected_prefixes.txt`, `ignored_appids`, Non-Steam shortcuts, and numeric IDs `>= 2147483648`.
 
 ---
 

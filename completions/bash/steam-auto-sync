@@ -7,7 +7,7 @@ _steam_auto_sync_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    opts="-h --help -n --dry-run --remove --report --status --wrapper --sanitize --clean --migrate-cachy-run --install-systemd --keep-backups --print-library-paths --wait-for-steam-exit --steam-exit-timeout"
+    opts="-h --help -n --dry-run --remove --report --status --wrapper --sanitize --clean --migrate-cachy-run --migrate-to-sap --install-systemd --keep-backups --print-library-paths --wait-for-steam-exit --steam-exit-timeout"
 
     case "$prev" in
         --wrapper)

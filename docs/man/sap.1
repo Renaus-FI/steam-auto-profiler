@@ -1,0 +1,112 @@
+.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.0.0" "User Commands"
+.SH NAME
+sap \- SAP \(em Steam Auto-Profiler (100% Pure Blood, Zero Python)
+.SH SYNOPSIS
+.B sap run
+.I %command%
+.br
+.B sap vr
+.I %command%
+.br
+.B sap
+.I SUBCOMMAND
+.RI [ OPTIONS ]
+.SH DESCRIPTION
+.B sap
+is the unified multi-call native Blood binary for
+.BR "SAP \(em Steam Auto-Profiler" .
+It links only
+.I libc
+and
+.I libm
+to keep warm Steam launch overhead under 2 ms, while delegating the native
+Vulkan GPU control center to the separate
+.B sap-gui
+binary (Blood
+.I pkg/ui
++
+.IR wgpu-native ).
+All legacy symlinks (\fBsteam-auto-run\fR, \fBvr-run\fR, \fBsteam-auto-ui\fR,
+etc.) dispatch to
+.B sap
+for backward compatibility.
+.SH SUBCOMMANDS
+.TP
+.B run \fI%command%\fR
+Pre-launch orchestrator with 100% offline warm path, \fB\-\-dry\-run\fR,
+\fB\-\-explain\fR, \fB\-\-export\-diag\fR, and \fB\-\-doctor\fR.
+.TP
+.B vr \fI%command%\fR
+Isolated WiVRn / XRizer / SteamVR launcher (alias: \fBvr-run\fR).
+.TP
+.B detect \fR[\fIOPTIONS\fR] [\fIAPPID\fR]
+Game, upscaler, SIMD PE/ELF engine/API, and anti-cheat classifier.
+.TP
+.B db sync \fR[\fB\-\-online\fR] [\fB\-\-force\fR] | \fBinspect\fR | \fBdiff\fR
+Self-updating \fImachine.db\fR v2 SQLite knowledge base and ETag-cached
+external catalogs (AWACY, UMU, ProtonDB, Ludusavi) via host \fBcurl\fR.
+.TP
+.B stats \fR[\fB\-\-json\fR] [\fB\-\-limit\fR \fIN\fR]
+Launch telemetry, median overhead, and recent changelog diffs.
+.TP
+.B recovery list | clear \fIAPPID\fR|\fB\-\-all\fR
+Inspect and reset per-game crash-recovery tiers.
+.TP
+.B doctor \fR[\fB\-\-fix\fR] [\fB\-\-json\fR]
+Readiness audit including HDR headroom, LACT VR profile, OpenAL drift,
+Proton contract drift, online catalog freshness, and PATH shadowing.
+.TP
+.B bench \fR[\fBhistory\fR] [\fB\-\-save\fR] \fR...
+SIMD MangoHud CSV A/B comparator with persistent \fIbench_runs\fR history.
+.TP
+.B clean-shaders \fR[\fB\-\-dry\-run\fR] [\fB\-\-report\fR]
+Safe Mesa/RADV shader cache cleaner.
+.TP
+.B clean-prefixes \fR[\fB\-\-report\fR] [\fB\-\-json\fR]
+Strictly read-only \fIcompatdata\fR/\fIshadercache\fR disk usage and orphan
+audit protecting Non-Steam and user-listed prefixes.
+.TP
+.B sync \fR[\fB\-\-migrate\-to\-sap\fR] [\fB\-\-dry\-run\fR] ...
+Span-accurate VDF LaunchOptions sync and migration from
+\fBsteam-auto-run\fR/\fBvr-run\fR to \fBsap run\fR/\fBsap vr\fR.
+.TP
+.B proton-update \fR[\fB\-\-check\fR|\fB\-\-apply\fR|\fB\-\-audit\-contract\fR]
+Proton-CachyOS tracker using host \fBcurl\fR/\fBgh\fR and \fBsha512sum\fR.
+.TP
+.B ui \fR[\fB\-\-gui\fR|\fB\-\-tui\fR|\fB\-\-check\fR] [\fB\-\-lang\fR \fIen|ru\fR]
+Launch native Vulkan \fBsap-gui\fR when a graphical session is active, or
+fall back seamlessly to \fBsap tui\fR.
+.TP
+.B tui
+Native Blood terminal UI (EN + RU).
+.TP
+.B \-\-validate\-rules \fR[\fIRULES\fR] [\fISCHEMA\fR]
+Validate \fIshare/rules.json\fR against \fIschemas/rules.schema.json\fR.
+.TP
+.B \-h, \-\-help, \-V, \-\-version, version
+Print help or version information.
+.SH EXAMPLES
+.PP
+Recommended Steam Launch Options:
+.PP
+.RS
+.nf
+sap run %command%
+sap vr %command%
+.fi
+.RE
+.PP
+Migrate existing Steam LaunchOptions while Steam is closed:
+.PP
+.RS
+.nf
+sap sync \-\-migrate\-to\-sap \-\-dry\-run
+sap sync \-\-migrate\-to\-sap
+.fi
+.RE
+.SH SEE ALSO
+.BR steam-auto-run (1),
+.BR steam-auto-ui (1),
+.BR steam-auto-sync (1),
+.BR steam-auto-bench (1),
+.BR vr-run (1)

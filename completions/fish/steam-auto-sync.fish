@@ -10,6 +10,7 @@ complete -c steam-auto-sync -l wrapper -x -a '(__fish_complete_command)' -d 'Ove
 complete -c steam-auto-sync -l sanitize -d 'Sanitize stale or conflicting launch options'
 complete -c steam-auto-sync -l clean -d 'Alias for --sanitize'
 complete -c steam-auto-sync -l migrate-cachy-run -d 'Migrate legacy cachy-run wrappers to steam-auto-run'
+complete -c steam-auto-sync -l migrate-to-sap -d 'Migrate steam-auto-run/vr-run wrappers to sap run/sap vr'
 complete -c steam-auto-sync -l install-systemd -d 'Install systemd user auto-sync watcher units'
 complete -c steam-auto-sync -l keep-backups -x -a '0 5 10 20' -d 'Number of localconfig backups to keep (0 keeps all)'
 complete -c steam-auto-sync -l print-library-paths -d 'Print discovered Steam library paths and exit'

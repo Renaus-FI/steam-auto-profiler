@@ -1,20 +1,32 @@
-.TH STEAM\-AUTO\-BENCH 1 "December 2026" "steam-auto-profiler" "User Commands"
+.TH STEAM\-AUTO\-BENCH 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.0.0" "User Commands"
 .SH NAME
-steam-auto-bench \- compare MangoHud and frame-time CSV benchmark runs
+steam-auto-bench \- compare MangoHud CSV benchmarks and query machine.db history (alias for sap bench)
 .SH SYNOPSIS
 .B steam-auto-bench
 .RI [ OPTIONS ]
 .I BASELINE_CSV
 .RI [ CANDIDATE_CSV ]
+.br
+.B steam-auto-bench history
+.RI [ APPID ]
+.RB [ \-\-json ]
+.RB [ \-\-limit " " \fIN\fR ]
 .SH DESCRIPTION
 .B steam-auto-bench
-parses MangoHud CSV benchmark logs (including metadata preamble rows
-and header variations) or plain frame-time CSV files using only the
-Python standard library.
+is a pure Blood (SIMD) MangoHud and frame-time CSV benchmark comparator
+(alias for
+.BR "sap bench" ).
 When a single file is supplied, it prints summary metrics.
 When two files are supplied, it prints an A/B comparison table with
 percentage deltas for average FPS, median FPS, 1% and 0.1% lows,
 p95/p99 frame times, and stutter spikes.
+With
+.B \-\-save
+(or
+.BR \-\-appid / \-\-label ),
+runs are persisted in
+.I machine.db
+(\fIbench_runs\fR) stamped with live Kernel, Mesa, Proton, and sched_ext metadata.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
@@ -36,16 +48,32 @@ Override the display label for the candidate run.
 Set the stutter spike threshold as a multiple of median frame time
 in milliseconds (default:
 .BR 2.0 ).
+.TP
+.B \-\-save
+Persist summary metrics into \fImachine.db\fR (\fIbench_runs\fR).
+.TP
+.BI \-\-appid " ID"
+Stamp AppID and save run metrics into \fImachine.db\fR.
+.TP
+.BI \-\-label " LABEL"
+Stamp display label and save run metrics into \fImachine.db\fR.
+.TP
+.BI \-\-env\-flags " FLAGS"
+Record active environment flags alongside the saved run.
+.TP
+.BI \-\-limit " N"
+Maximum number of rows shown by \fBhistory\fR.
 .SH EXAMPLES
 .PP
 Compare a GCC Proton run against an LLVM Proton run as Markdown:
 .PP
 .RS
 .nf
-steam\-auto\-bench \-\-markdown \-\-baseline\-label gcc \-\-candidate\-label llvm base.csv cand.csv
+sap bench \-\-markdown \-\-baseline\-label gcc \-\-candidate\-label llvm base.csv cand.csv
 .fi
 .RE
 .SH SEE ALSO
+.BR sap (1),
 .BR steam-auto-run (1),
 .BR steam-auto-ui (1),
 .BR mangohud (1)

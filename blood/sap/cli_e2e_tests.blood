@@ -434,13 +434,18 @@ exit "${GAME_RC:-0}"
         assert t_exit_code(r_e) == 0
         assert r_e.stdout.contains("STDIN_PAYLOAD")
 
-        // Shape F: Fail-open wrapper fallback when `game-performance` fails to spawn
-        let broken_bin = "${dir}/broken-bin"
+        // Shape F: Fail-open wrapper fallback when `game-performance` fails to spawn.
+        // Use a dedicated TempDir so machine.db is seeded solely with PATH=broken_bin
+        // (independent of whether the host has /usr/bin/game-performance).
+        let td_fo = std.r#test.TempDir.new_in("/tmp", "sap-cli-fo")?
+        defer std.r#test.TempDir.close_quiet(move td_fo)
+        let fo_dir = td_fo.path().clone()
+        let broken_bin = "${fo_dir}/broken-bin"
         std.sys.Fs.make_dir_all(broken_bin)?
         let broken_gp = "${broken_bin}/game-performance"
         std.sys.write_text(broken_gp, "#!/nonexistent/sap-test-interpreter\nexit 99\n")?
         t_chmod_exec(broken_gp)
-        let env_fo = t_isolated_env(dir, [
+        let env_fo = t_isolated_env(fo_dir, [
             ("PATH", broken_bin.clone()),
             ("SteamAppId", "1091500"),
             ("GAME_RC", "0"),
@@ -448,7 +453,7 @@ exit "${GAME_RC:-0}"
         let r_f = t_run_proc(sap_bin, ["run", "/bin/sh", "-c", "echo FAIL_OPEN_OK"], .Some(env_fo))
         assert t_exit_code(r_f) == 0
         assert r_f.stdout.contains("FAIL_OPEN_OK")
-        let err_log = "${dir}/home/.local/state/steam-auto-profiler/last-error.log"
+        let err_log = "${fo_dir}/home/.local/state/steam-auto-profiler/last-error.log"
         assert std.sys.Fs.exists(err_log)?
         let err_txt = std.sys.Fs.read_text(err_log)?
         assert err_txt.contains("game-performance")

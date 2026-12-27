@@ -117,17 +117,32 @@ jobs:
           )
           cat dist/SHA256SUMS
 
-      - name: Ensure GitHub Release exists and upload artifacts (race-free)
+      - name: Publish immutable GitHub Release with attached artifacts (draft -> upload -> publish)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "$TAG" --generate-notes
+          ASSETS=(
+            "dist/sap-linux-x86_64"
+            "dist/sap-gui-linux-x86_64"
+            "dist/sap-${TAG}-linux-x86_64.tar.gz"
+            "dist/SHA256SUMS"
+          )
+          REL_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases" --jq "[.[] | select(.tag_name == \"${TAG}\")] | .[0] // empty")"
+          if [ -n "$REL_JSON" ]; then
+            IS_DRAFT="$(printf '%s' "$REL_JSON" | jq -r '.draft')"
+            IS_IMMUTABLE="$(printf '%s' "$REL_JSON" | jq -r '.immutable // false')"
+            if [ "$IS_DRAFT" = "true" ]; then
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber
+              gh release edit "$TAG" --draft=false
+            elif [ "$IS_IMMUTABLE" = "true" ]; then
+              echo "Release ${TAG} is already published and immutable; create as --draft before pushing tag or push tag directly." >&2
+              exit 1
+            else
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            fi
+          else
+            gh release create "$TAG" --draft --verify-tag --title "$TAG" --generate-notes
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" --draft=false
           fi
-          gh release upload "$TAG" \
-            dist/sap-linux-x86_64 \
-            dist/sap-gui-linux-x86_64 \
-            "dist/sap-${TAG}-linux-x86_64.tar.gz" \
-            dist/SHA256SUMS \
-            --clobber

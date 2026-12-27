@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified local & CI verification entrypoint for SAP v4.1.0 (100% Pure Blood, Zero Python).
+# Unified local & CI verification entrypoint for SAP v4.1.1 (100% Pure Blood, Zero Python).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

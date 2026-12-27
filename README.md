@@ -1,6 +1,6 @@
 <div align="center">
 
-# SAP v4.1.0 — Steam Auto-Profiler
+# SAP v4.1.1 — Steam Auto-Profiler
 
 **100% Pure Blood (Zero Python) ~1.0ms Steam & Proton launch orchestrator, ETag-cached game intelligence DB (`machine.db` v2, 19 tables), Steam-native A/B bench with Welch's t-test, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
 
@@ -18,7 +18,7 @@
 
 </div>
 
-**SAP v4.1.0 (`SAP — Steam Auto-Profiler`)** upgrades the entire workspace to **Blood `0.0.25`**, cuts warm Steam launch overhead to **~1.0 ms** via a nanosecond-fingerprinted read-through warm cache and zero-copy `mmap_ro_os` probes, introduces bleeding-edge runtime automation (VKD3D-Proton 3.2+ DLL probing, `lsfg-vk 2.1.0+` LSFG 4.0 + HDR, per-game `LACT_PROFILE` with formally proved restore, detached post-exit `ludusavi` save backups, hot-updatable `sap rules update`, and Steam-native `sap bench arm|run` with exact Welch's t-test), and elevates **`sap-gui`** into a next-generation native Vulkan command center (GPU benchmark chart, pure-Blood `pkg/image` Steam header banners, direct Launch Game/VR buttons, experimental toggles, and interactive `rules.local.json` editor).
+**SAP v4.1.1 (`SAP — Steam Auto-Profiler`)** upgrades the entire workspace to **Blood `0.0.25`**, cuts warm Steam launch overhead to **~1.0 ms** via a nanosecond-fingerprinted read-through warm cache and zero-copy `mmap_ro_os` probes, introduces bleeding-edge runtime automation (VKD3D-Proton 3.2+ DLL probing, `lsfg-vk 2.1.0+` LSFG 4.0 + HDR, per-game `LACT_PROFILE` with formally proved restore, detached post-exit `ludusavi` save backups, hot-updatable `sap rules update`, and Steam-native `sap bench arm|run` with exact Welch's t-test), and elevates **`sap-gui`** into a next-generation native Vulkan command center (GPU benchmark chart, pure-Blood `pkg/image` Steam header banners, direct Launch Game/VR buttons, experimental toggles, and interactive `rules.local.json` editor).
 - **`sap`** — ultra-fast multi-call core CLI linking **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/`pkg/image`/libsqlite3 bloat, 100% offline warm path).
 - **`sap-gui`** — dedicated native **Vulkan GPU GUI** built with Blood `pkg/ui` + `pkg/image` + `wgpu-native v29` (EN + RU, 4 views), launched automatically by `sap ui` with seamless fallback to the native terminal UI `sap tui`.
 

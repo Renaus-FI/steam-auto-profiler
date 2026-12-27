@@ -1,6 +1,6 @@
 Package {
     name: "sap_gui"
-    version: "4.1.0"
+    version: "4.1.1"
     entry: "sap_gui.main"
     ffi: Ffi {}
     deps: [

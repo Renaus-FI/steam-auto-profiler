@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.1] - 2026-12-27
+
+### Fixed
+- **GitHub Immutable Releases Support (`.github/workflows/release.yml`):** Updated the tag release workflow to follow the immutable-releases-native `draft -> upload -> publish` sequence (`gh release create --draft --verify-tag`, `gh release upload --clobber`, `gh release edit --draft=false`, or upload-and-publish when a draft already exists), ensuring prebuilt `sap-linux-x86_64`, `sap-gui-linux-x86_64`, `sap-v4.1.1-linux-x86_64.tar.gz`, and `SHA256SUMS` attach cleanly before the release locks immutable. Supersedes the asset-less immutable `v4.1.0` release.
+
 ## [4.1.0] - 2026-12-27
 
 ### Highlights

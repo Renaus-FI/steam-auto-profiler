@@ -1,42 +1,217 @@
 namespace sap_tui
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Lang {
     En
     Ru
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Tab {
+    System
     Games
-    Machine
-    Doctor
     Telemetry
+    Rules
 }
 
-@derive(Copy)
+/// Interactive per-game quick-toggle state persisted to `<config_home>/steam-auto-profiler/profiles/<appid>.env`.
+@derive(Copy, Eq, Show)
+pub struct ProfileToggleState {
+    pub xwayland: sap_core.TriBool = .Auto
+    pub hdr: sap_core.TriBool = .Auto
+    pub fsr4: sap_core.TriBool = .Auto
+    pub mlfg: sap_core.TriBool = .Auto
+    pub low_latency: sap_core.TriBool = .Auto
+    pub spatial_audio: sap_core.TriBool = .Auto
+    pub safe_baseline: sap_core.TriBool = .Auto
+}
+
+pub fn cycle_tri(tb: sap_core.TriBool) -> sap_core.TriBool {
+    match tb {
+        .Auto => .On
+        .On => .Off
+        .Off => .Auto
+    }
+}
+
+pub fn tri_label(tb: sap_core.TriBool) -> str {
+    match tb {
+        .Auto => "AUTO"
+        .On => "ON"
+        .Off => "OFF"
+    }
+}
+
+pub fn wayland_label(tb: sap_core.TriBool) -> str {
+    // Stored as USE_XWAYLAND: Auto=auto, Off=Wayland, On=XWayland.
+    match tb {
+        .Auto => "AUTO"
+        .Off => "WAYLAND"
+        .On => "XWAYLAND"
+    }
+}
+
+pub fn is_all_auto(t: ProfileToggleState) -> bool {
+    t.xwayland == .Auto
+        && t.hdr == .Auto
+        && t.fsr4 == .Auto
+        && t.mlfg == .Auto
+        && t.low_latency == .Auto
+        && t.spatial_audio == .Auto
+        && t.safe_baseline == .Auto
+}
+
+pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
+    let ov = sap_core.ProfileOverrides {}
+    let pairs = sap_core.parse_env_text_allowlisted(text, false)
+    sap_core.apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "profile")
+    ProfileToggleState {
+        xwayland: ov.xwayland
+        hdr: ov.auto_hdr_switch
+        fsr4: ov.fsr4
+        mlfg: ov.mlfg
+        low_latency: ov.native_antilag
+        spatial_audio: ov.spatial_sound
+        safe_baseline: ov.safe_baseline
+    }
+}
+
+pub fn format_profile_toggles_env(t: ProfileToggleState) -> str {
+    let lines: Vec<str> = []
+    if t.xwayland == .On { lines.push("USE_XWAYLAND=1") }
+    else if t.xwayland == .Off { lines.push("USE_XWAYLAND=0") }
+    if t.hdr == .On { lines.push("AUTO_HDR_SWITCH=1") }
+    else if t.hdr == .Off { lines.push("AUTO_HDR_SWITCH=0") }
+    if t.fsr4 == .On { lines.push("USE_FSR4=1") }
+    else if t.fsr4 == .Off { lines.push("USE_FSR4=0") }
+    if t.mlfg == .On { lines.push("USE_MLFG=1") }
+    else if t.mlfg == .Off { lines.push("USE_MLFG=0") }
+    if t.low_latency == .On { lines.push("USE_NATIVE_ANTILAG=1") }
+    else if t.low_latency == .Off { lines.push("USE_NATIVE_ANTILAG=0") }
+    if t.spatial_audio == .On { lines.push("USE_SPATIAL_SOUND=1") }
+    else if t.spatial_audio == .Off { lines.push("USE_SPATIAL_SOUND=0") }
+    if t.safe_baseline == .On { lines.push("USE_SAFE_BASELINE=1") }
+    else if t.safe_baseline == .Off { lines.push("USE_SAFE_BASELINE=0") }
+    if lines.is_empty() {
+        ""
+    } else {
+        "${std.text.join(lines, "\n")}\n"
+    }
+}
+
+pub fn toggles_to_overrides(t: ProfileToggleState) -> sap_core.ProfileOverrides {
+    let any_set = !is_all_auto(t)
+    sap_core.ProfileOverrides {
+        xwayland: t.xwayland
+        auto_hdr_switch: t.hdr
+        fsr4: t.fsr4
+        mlfg: t.mlfg
+        native_antilag: t.low_latency
+        spatial_sound: t.spatial_audio
+        safe_baseline: t.safe_baseline
+        profile_source: if any_set { "profile" } else { "auto" }
+    }
+}
+
+/// Atomically persist interactive toggle overrides to `<config_home>/steam-auto-profiler/profiles/<appid>.env`.
+/// Deletes the file if all toggles return to AUTO.
+pub fn persist_profile_toggles(config_home: str, appid: str, t: ProfileToggleState) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "${config_home}/steam-auto-profiler/profiles"
+    let path = "${dir}/${appid}.env"
+    if is_all_auto(t) {
+        if std.sys.Fs.exists(path) catch { _ => false } {
+            let _ = try std.sys.Fs.remove(path)
+        }
+        return path
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let tmp = "${path}.sap.tmp"
+    let body = format_profile_toggles_env(t)
+    std.sys.write_text(tmp, body)?
+    std.sys.Fs.rename(tmp, path)?
+    path
+}
+
+/// Redact PII and atomically write a diagnostic report from the TUI.
+pub fn export_tui_diag(out_path: str, raw: str, user: str, host: str, sinks: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try std.path.parent(out_path)) is .Ok(dir) {
+        std.sys.Fs.make_dir_all(dir)?
+    }
+    let clean = sap_core.redact_pii(raw, user, host, sinks)
+    let tmp = "${out_path}.sap.tmp"
+    std.sys.write_text(tmp, clean)?
+    std.sys.Fs.rename(tmp, out_path)?
+}
+
+/// Clear one AppID's crash-recovery state from machine.db.
+pub fn clear_tui_recovery(appid: str) -> bool needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    sap_db.delete_recovery_state_count(appid)? > 0
+}
+
+pub struct TuiGameItem {
+    pub row: sap_db.GameRow
+    pub toggles: ProfileToggleState = ProfileToggleState {}
+    pub has_custom: bool = false
+    pub recovery_stage: u8 = 0
+    pub recovery_mode: sap_core.RecoveryMode = .None
+    pub recovery_crashes: u64 = 0
+    pub haystack: str = ""
+}
+
+pub enum TuiCommand {
+    None
+    SyncDb
+    DoctorFix
+    SaveProfile { appid: str, toggles: ProfileToggleState }
+    ClearRecovery { appid: str }
+    ExportDiag { out_path: str, raw: str }
+}
+
 pub enum Msg {
     SelectTab(Tab)
     ToggleLang
     NextItem
     PrevItem
+    StartSearch
+    SearchChar(u32)
+    SearchBackspace
+    SearchAccept
+    SearchClear
+    ToggleWayland
+    ToggleHdr
+    ToggleFsr4
+    ToggleMlfg
+    ToggleLowLatency
+    ToggleSpatialAudio
+    ToggleSafeBaseline
+    ClearSelectedRecovery
     RequestSync
+    RequestDoctorFix
     RequestDiff
+    RequestExportDiag
+    CmdDone { status: str, cleared_appid: str }
     Quit
 }
 
 pub struct TuiState {
     pub lang: Lang = .En
-    pub tab: Tab = .Games
+    pub tab: Tab = .System
     pub selected: u64 = 0
     pub status_msg: str = ""
-    pub games_lines: Vec<str> = []
-    pub machine_lines: Vec<str> = []
-    pub doctor_lines: Vec<str> = []
+    pub search_active: bool = false
+    pub search_query: str = ""
+    pub reg: sap_core.RulesRegistry = sap_core.default_rules()
+    pub machine: sap_core.MachineFacts = sap_core.MachineFacts {}
+    pub games: Vec<TuiGameItem> = []
+    pub filtered_indices: Vec<u64> = []
+    pub system_lines: Vec<str> = []
     pub telemetry_lines: Vec<str> = []
     pub diff_lines: Vec<str> = []
+    pub rules_lines: Vec<str> = []
     pub show_diff: bool = false
-    pub wants_sync: bool = false
+    pub blood_version: str = ""
+    pub stats_summary: str = ""
+    pub pending_cmd: TuiCommand = .None
 }
 
 pub fn tr(lang: Lang, en: str, ru: str) -> str {
@@ -51,6 +226,20 @@ pub fn detect_initial_lang(locale: str) -> Lang {
     if low.starts_with("ru") { .Ru } else { .En }
 }
 
+priv fn make_game_haystack(g: sap_db.GameRow) -> str {
+    "${g.appid} ${g.name} ${g.game_class} ${g.runtime_target} ${g.upscaler_info}"
+}
+
+pub fn format_game_badges(item: TuiGameItem) -> str {
+    let tags: Vec<str> = ["[${item.row.game_class}]"]
+    if item.row.has_anticheat != 0 { tags.push("[AC]") }
+    if item.row.is_vr != 0 { tags.push("[VR]") }
+    if item.row.is_non_steam != 0 { tags.push("[NON-STEAM]") }
+    if item.recovery_stage > 0 { tags.push("[REC:S${item.recovery_stage}]") }
+    if item.has_custom { tags.push("[CUSTOM]") }
+    std.text.join(tags, " ")
+}
+
 pub fn build_tui_state(
     lang: Lang,
     mf: sap_core.MachineFacts,
@@ -60,41 +249,98 @@ pub fn build_tui_state(
     changes: [sap_db.ChangelogRow],
     doctor_summary: [str],
 ) -> TuiState {
-    let s = TuiState { lang }
+    build_tui_state_rich(lang, sap_core.default_rules(), mf, games, recs, tel, changes, doctor_summary, [], [], "", "")
+}
+
+pub fn build_tui_state_rich(
+    lang: Lang,
+    reg: sap_core.RulesRegistry,
+    mf: sap_core.MachineFacts,
+    games: [sap_db.GameRow],
+    recs: [sap_db.RecoveryRow],
+    tel: [sap_db.TelemetryRow],
+    changes: [sap_db.ChangelogRow],
+    system_extra: [str],
+    rules_audit: [str],
+    saved_profiles: [(str, ProfileToggleState)],
+    blood_version: str,
+    stats_summary: str,
+) -> TuiState {
+    let s = TuiState {
+        lang
+        tab: .System
+        reg: reg.clone()
+        machine: mf.clone()
+        blood_version: blood_version.clone()
+        stats_summary: stats_summary.clone()
+    }
+
     for i in 0..games.len() {
         let g = games[i]
-        s.games_lines.push("${g.appid}  |  ${g.game_class}  |  ${g.runtime_target}  |  ${g.name}")
+        let rec_stage: u8 = 0
+        let rec_mode: sap_core.RecoveryMode = .None
+        let rec_crashes: u64 = 0
+        for ri in 0..recs.len() {
+            if recs[ri].appid == g.appid {
+                rec_stage = std.num.clamp(recs[ri].stage, 0i64, 3i64).to_u8()
+                rec_mode = sap_core.parse_recovery_mode(recs[ri].mode)
+                rec_crashes = std.num.max(recs[ri].consecutive_crashes, 0i64).to_u64()
+                break
+            }
+        }
+        let tog = ProfileToggleState {}
+        let has_cust: bool = false
+        for pi in 0..saved_profiles.len() {
+            if saved_profiles[pi].0 == g.appid {
+                tog = saved_profiles[pi].1
+                has_cust = !is_all_auto(tog)
+                break
+            }
+        }
+        s.games.push(TuiGameItem {
+            row: g.clone()
+            toggles: tog
+            has_custom: has_cust
+            recovery_stage: rec_stage
+            recovery_mode: rec_mode
+            recovery_crashes: rec_crashes
+            haystack: make_game_haystack(g)
+        })
     }
-    if s.games_lines.is_empty() {
-        s.games_lines.push(tr(lang, "No games indexed yet. Press S to run sap db sync.", "Игры ещё не проиндексированы. Нажмите S для sap db sync."))
+    rebuild_filtered_games(mut s)
+
+    s.system_lines.push("Kernel:    ${mf.kernel}")
+    s.system_lines.push("CPU:       ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})")
+    s.system_lines.push("sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})")
+    s.system_lines.push("GPU:       ${mf.gpu_name} | pin=${mf.gpu_select_token} | rdna4=${mf.gpu_is_rdna4}")
+    s.system_lines.push("Mesa:      ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}")
+    s.system_lines.push("Display:   ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}")
+    s.system_lines.push("PipeWire:  ${mf.audio_sink_name} (${mf.audio_form_factor.as_str()}, ${mf.pipewire_rate}Hz/${mf.pipewire_quantum})")
+    s.system_lines.push("Proton:    ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]")
+    s.system_lines.push("VR:        backend=${mf.vr_backend} | encoder=${mf.vr_encoder_summary} | active=${mf.vr_service_active}")
+    s.system_lines.push("RADV exp:  ${std.text.join(mf.radv_experimental_common, ",")}")
+    s.system_lines.push("RADV perf: ${std.text.join(mf.radv_perftest_common, ",")}")
+    if !blood_version.is_empty() {
+        s.system_lines.push("Blood:     ${blood_version}")
+    }
+    for i in 0..system_extra.len() {
+        s.system_lines.push(system_extra[i].clone())
     }
 
-    s.machine_lines.push("Kernel:    ${mf.kernel}")
-    s.machine_lines.push("CPU:       ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})")
-    s.machine_lines.push("sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})")
-    s.machine_lines.push("GPU:       ${mf.gpu_name} | pin=${mf.gpu_select_token} | rdna4=${mf.gpu_is_rdna4}")
-    s.machine_lines.push("Mesa:      ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}")
-    s.machine_lines.push("Display:   ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}")
-    s.machine_lines.push("PipeWire:  ${mf.audio_sink_name} (${mf.audio_form_factor.as_str()}, ${mf.pipewire_rate}Hz/${mf.pipewire_quantum})")
-    s.machine_lines.push("Proton:    ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]")
-    s.machine_lines.push("VR:        backend=${mf.vr_backend} | encoder=${mf.vr_encoder_summary} | active=${mf.vr_service_active}")
-    s.machine_lines.push("RADV exp:  ${std.text.join(mf.radv_experimental_common, ",")}")
-    s.machine_lines.push("RADV perf: ${std.text.join(mf.radv_perftest_common, ",")}")
-
-    for i in 0..doctor_summary.len() {
-        s.doctor_lines.push(doctor_summary[i].clone())
+    if !stats_summary.is_empty() {
+        s.telemetry_lines.push(stats_summary.clone())
     }
     if recs.len() > 0 {
-        s.doctor_lines.push("--- Recovery States ---")
+        s.telemetry_lines.push("--- Active Recovery States ---")
         for i in 0..recs.len() {
             let r = recs[i]
-            s.doctor_lines.push("AppID ${r.appid}: stage=${r.stage} mode=${r.mode} crashes=${r.consecutive_crashes} (${r.last_crash_reason})")
+            s.telemetry_lines.push("AppID ${r.appid}: stage=${r.stage} mode=${r.mode} crashes=${r.consecutive_crashes} (${r.last_crash_reason})")
         }
     }
-
     if tel.is_empty() {
         s.telemetry_lines.push(tr(lang, "No launch telemetry recorded yet.", "Телеметрия запусков ещё не записана."))
     } else {
+        s.telemetry_lines.push("--- Recent Launches ---")
         for i in 0..tel.len() {
             let t = tel[i]
             s.telemetry_lines.push("${t.appid} (${t.game_name}) | ${t.game_class} | resolve=${t.resolve_us}us | dur=${t.elapsed_secs}s | exit=${t.exit_code} | stage=${t.recovery_stage}")
@@ -109,15 +355,80 @@ pub fn build_tui_state(
             s.diff_lines.push("[${c.change_kind}] ${c.category}/${c.item_key}: ${c.old_value} -> ${c.new_value}")
         }
     }
+
+    s.rules_lines.push("Rules schema v${s.reg.schema_version} | per-AppID rules=${s.reg.per_appid_rules.len()} | anti-cheat IDs=${s.reg.anticheat_appids.len()}")
+    s.rules_lines.push("Managed PROTON_*=${s.reg.managed_proton_vars.len()} | Retired=${s.reg.retired_proton_vars.len()} | Debug-only=${s.reg.debug_only_proton_vars.len()}")
+    s.rules_lines.push("vkBasalt presets: ${std.text.join(s.reg.vkbasalt_presets, ", ")}")
+    for i in 0..rules_audit.len() {
+        s.rules_lines.push(rules_audit[i].clone())
+    }
     s
 }
 
+/// Rank indexed games live with `fuzzy.Matcher` (Smart case, fuzzy subsequence mode).
+pub fn rebuild_filtered_games(mut s: TuiState) {
+    s.filtered_indices.clear()
+    if s.search_query.is_empty() {
+        for i in 0..s.games.len() {
+            s.filtered_indices.push(i)
+        }
+    } else {
+        let haystacks: Vec<str> = Vec.with_capacity(s.games.len())
+        for i in 0..s.games.len() {
+            haystacks.push(s.games[i].haystack.clone())
+        }
+        let matcher = fuzzy.Matcher.new(.Smart)
+        let ranked = matcher.rank_lines(s.search_query, haystacks.view_of(), 0, .Fuzzy)
+        for i in 0..ranked.len() {
+            s.filtered_indices.push(ranked[i].index)
+        }
+    }
+    if s.filtered_indices.is_empty() {
+        s.selected = 0
+    } else if s.selected >= s.filtered_indices.len() {
+        s.selected = s.filtered_indices.len() - 1
+    }
+}
+
+pub fn selected_game_pos(s: TuiState) -> Option<u64> {
+    if s.filtered_indices.is_empty() || s.selected >= s.filtered_indices.len() {
+        return .None
+    }
+    let idx = s.filtered_indices[s.selected]
+    if idx < s.games.len() { .Some(idx) } else { .None }
+}
+
+pub fn build_selected_explain_text(s: TuiState) -> str {
+    let .Some(idx) = selected_game_pos(s) else {
+        return tr(s.lang, "No game selected.", "Игра не выбрана.")
+    }
+    let item = s.games[idx]
+    let gf = sap_db.game_row_to_facts(item.row)
+    let ov = toggles_to_overrides(item.toggles)
+    let rec = sap_core.RecoveryState {
+        appid: item.row.appid.clone()
+        stage: item.recovery_stage
+        mode: item.recovery_mode
+        consecutive_crashes: item.recovery_crashes
+        recorded_proton_version: s.machine.proton_version.clone()
+        recorded_mesa_version: s.machine.mesa_version.clone()
+    }
+    let plan = sap_core.resolve_launch_plan(s.reg, s.machine, gf, ov, rec, 0, "tui-live")
+    sap_core.format_plan_explain(plan, s.machine)
+}
+
+pub fn take_pending_command(mut s: TuiState) -> TuiCommand {
+    let cmd = s.pending_cmd.clone()
+    s.pending_cmd = .None
+    cmd
+}
+
 pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
-    let title = tr(s.lang, "Steam Auto-Profiler v3.0 (Blood)", "Steam Auto-Profiler v3.0 (Blood)")
-    let t_games = tr(s.lang, "1 Games", "1 Игры")
-    let t_mach = tr(s.lang, "2 Machine DB", "2 База ПК")
-    let t_doc = tr(s.lang, "3 Doctor", "3 Доктор")
-    let t_tel = tr(s.lang, "4 Telemetry", "4 Телеметрия")
+    let title = tr(s.lang, "Steam Auto-Profiler v3.1 (Blood)", "Steam Auto-Profiler v3.1 (Blood)")
+    let t_sys = tr(s.lang, "1 System & DB", "1 Система и БД")
+    let t_games = tr(s.lang, "2 Games & Profiles", "2 Игры и профили")
+    let t_tel = tr(s.lang, "3 Telemetry", "3 Телеметрия")
+    let t_rules = tr(s.lang, "4 Rules & Diag", "4 Правила и диаг")
     let lang_badge = match s.lang { .En => "EN", .Ru => "RU" }
 
     v.col(tui.Box { width: .Fill, height: .Fill, padding: .all(1), gap: 1 }) { mut v =>
@@ -126,10 +437,10 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
             v.text("[${lang_badge}]", .{ dim: true })
         }
         v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+            v.button("tab_sys", t_sys, .SelectTab(.System))
             v.button("tab_games", t_games, .SelectTab(.Games))
-            v.button("tab_machine", t_mach, .SelectTab(.Machine))
-            v.button("tab_doctor", t_doc, .SelectTab(.Doctor))
             v.button("tab_tel", t_tel, .SelectTab(.Telemetry))
+            v.button("tab_rules", t_rules, .SelectTab(.Rules))
             v.button("btn_lang", tr(s.lang, "L Lang", "L Язык"), .ToggleLang)
             v.button("btn_diff", tr(s.lang, "D Diff", "D Diff"), .RequestDiff)
             v.button("btn_quit", tr(s.lang, "Q Quit", "Q Выход"), .Quit)
@@ -143,44 +454,106 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                 }
             } else {
                 match s.tab {
+                    .System => {
+                        v.text(tr(s.lang, "System & machine.db Telemetry", "Телеметрия системы и machine.db"), .{ bold: true })
+                        let limit = std.num.min(s.system_lines.len(), 18u64)
+                        for i in 0..limit {
+                            v.text(s.system_lines[i], .{})
+                        }
+                        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                            v.button("btn_sync", tr(s.lang, "S Sync DB", "S Обновить БД"), .RequestSync)
+                            v.button("btn_fix", tr(s.lang, "F Doctor --fix", "F Доктор --fix"), .RequestDoctorFix)
+                        }
+                    }
                     .Games => {
-                        v.text(tr(s.lang, "Indexed Games & Classifications", "Индексированные игры и классификация"), .{ bold: true })
-                        let limit = std.num.min(s.games_lines.len(), 20u64)
-                        for i in 0..limit {
-                            let prefix = if i == s.selected { "> " } else { "  " }
-                            v.text("${prefix}${s.games_lines[i]}", .{ bold: i == s.selected })
+                        let search_hdr = if s.search_active {
+                            tr(s.lang, "Search (typing): /${s.search_query}_", "Поиск (ввод): /${s.search_query}_")
+                        } else if !s.search_query.is_empty() {
+                            tr(s.lang, "Filter: /${s.search_query} (${s.filtered_indices.len()} match)", "Фильтр: /${s.search_query} (${s.filtered_indices.len()} совп.)")
+                        } else {
+                            tr(s.lang, "Games (${s.filtered_indices.len()}) — press / for fuzzy search", "Игры (${s.filtered_indices.len()}) — / для нечёткого поиска")
                         }
-                    }
-                    .Machine => {
-                        v.text(tr(s.lang, "Live Machine Knowledge DB", "Локальная база знаний ПК"), .{ bold: true })
-                        for i in 0..s.machine_lines.len() {
-                            v.text(s.machine_lines[i], .{})
-                        }
-                    }
-                    .Doctor => {
-                        v.text(tr(s.lang, "System Readiness & Recovery", "Готовность системы и восстановление"), .{ bold: true })
-                        let limit = std.num.min(s.doctor_lines.len(), 20u64)
-                        for i in 0..limit {
-                            v.text(s.doctor_lines[i], .{})
+                        v.text(search_hdr, .{ bold: true })
+                        if s.filtered_indices.is_empty() {
+                            v.text(tr(s.lang, "No matching games. Press S to sync or Esc to clear filter.", "Нет подходящих игр. Нажмите S для sync или Esc для сброса."), .{ dim: true })
+                        } else {
+                            let list_limit = std.num.min(s.filtered_indices.len(), 8u64)
+                            let start_idx: u64 = if s.selected >= list_limit { s.selected + 1 - list_limit } else { 0 }
+                            for offset in 0..list_limit {
+                                let fi = start_idx + offset
+                                let gi = s.filtered_indices[fi]
+                                let item = s.games[gi]
+                                let prefix = if fi == s.selected { "> " } else { "  " }
+                                let badges = format_game_badges(item)
+                                v.text("${prefix}${item.row.appid} ${item.row.name}  ${badges}", .{ bold: fi == s.selected })
+                            }
+                            if selected_game_pos(s) is .Some(gi) {
+                                let item = s.games[gi]
+                                let t = item.toggles
+                                v.divider()
+                                v.text("Toggles: [w]${wayland_label(t.xwayland)} [h]HDR:${tri_label(t.hdr)} [u]FSR4:${tri_label(t.fsr4)} [m]MLFG:${tri_label(t.mlfg)} [x]LL:${tri_label(t.low_latency)} [a]Spatial:${tri_label(t.spatial_audio)} [b]Safe:${tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
+                                let explain = build_selected_explain_text(s)
+                                let elines = explain.split("\n")
+                                let elen = std.num.min(elines.len(), 8u64)
+                                for ei in 0..elen {
+                                    v.text(elines[ei], .{ dim: true })
+                                }
+                            }
                         }
                     }
                     .Telemetry => {
-                        v.text(tr(s.lang, "Recent Launch Telemetry", "История телеметрии запусков"), .{ bold: true })
-                        let limit = std.num.min(s.telemetry_lines.len(), 20u64)
-                        for i in 0..limit {
+                        v.text(tr(s.lang, "Telemetry, Recovery & Changelog", "Телеметрия, восстановление и изменения"), .{ bold: true })
+                        let tlim = std.num.min(s.telemetry_lines.len(), 12u64)
+                        for i in 0..tlim {
                             v.text(s.telemetry_lines[i], .{})
                         }
+                        v.divider()
+                        let dlim = std.num.min(s.diff_lines.len(), 6u64)
+                        for i in 0..dlim {
+                            v.text(s.diff_lines[i], .{ dim: true })
+                        }
+                    }
+                    .Rules => {
+                        v.text(tr(s.lang, "Rules Registry & Proton Contract Audit", "Реестр правил и аудит контракта Proton"), .{ bold: true })
+                        let rlim = std.num.min(s.rules_lines.len(), 16u64)
+                        for i in 0..rlim {
+                            v.text(s.rules_lines[i], .{})
+                        }
+                        v.button("btn_export", tr(s.lang, "E Export Sanitized Diag", "E Экспорт диагностики"), .RequestExportDiag)
                     }
                 }
             }
         }
         let footer = tr(
             s.lang,
-            "1-4: Tabs | j/k: Select | L: EN/RU | D: DB Diff | Q: Quit",
-            "1-4: Вкладки | j/k: Выбор | L: EN/RU | D: Diff БД | Q: Выход",
+            "1-4: Tabs | /: Fuzzy | j/k: Move | w/h/u/m/x/a/b: Toggle | r: ClearRec | s: Sync | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
+            "1-4: Вкладки | /: Поиск | j/k: Выбор | w/h/u/m/x/a/b: Опции | r: Сброс | s: Sync | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
         )
         v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
     }
+}
+
+priv fn apply_profile_toggle(mut s: TuiState, which: str) -> tui.Action {
+    let .Some(idx) = selected_game_pos(s) else {
+        s.status_msg = tr(s.lang, "Select a game first.", "Сначала выберите игру.")
+        return .Redraw
+    }
+    match which {
+        "wayland" => s.games[idx].toggles.xwayland = cycle_tri(s.games[idx].toggles.xwayland)
+        "hdr" => s.games[idx].toggles.hdr = cycle_tri(s.games[idx].toggles.hdr)
+        "fsr4" => s.games[idx].toggles.fsr4 = cycle_tri(s.games[idx].toggles.fsr4)
+        "mlfg" => s.games[idx].toggles.mlfg = cycle_tri(s.games[idx].toggles.mlfg)
+        "ll" => s.games[idx].toggles.low_latency = cycle_tri(s.games[idx].toggles.low_latency)
+        "spatial" => s.games[idx].toggles.spatial_audio = cycle_tri(s.games[idx].toggles.spatial_audio)
+        "safe" => s.games[idx].toggles.safe_baseline = cycle_tri(s.games[idx].toggles.safe_baseline)
+        _ => ()
+    }
+    s.games[idx].has_custom = !is_all_auto(s.games[idx].toggles)
+    let aid = s.games[idx].row.appid.clone()
+    let tog = s.games[idx].toggles
+    s.pending_cmd = .SaveProfile { appid: aid.clone(), toggles: tog }
+    s.status_msg = tr(s.lang, "Queued profile update for AppID ${aid}.", "Сохранение профиля для AppID ${aid}.")
+    .Redraw
 }
 
 pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
@@ -188,6 +561,7 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
         .SelectTab(tab) => {
             s.tab = tab
             s.show_diff = false
+            s.search_active = false
             .Redraw
         }
         .ToggleLang => {
@@ -196,7 +570,7 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
             .Redraw
         }
         .NextItem => {
-            if s.selected + 1 < s.games_lines.len() {
+            if s.selected + 1 < s.filtered_indices.len() {
                 s.selected += 1
             }
             .Redraw
@@ -207,66 +581,218 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
             }
             .Redraw
         }
+        .StartSearch => {
+            s.tab = .Games
+            s.show_diff = false
+            s.search_active = true
+            s.status_msg = tr(s.lang, "Type to fuzzy-filter games (Enter=keep, Esc=exit).", "Введите текст для поиска (Enter=применить, Esc=выйти).")
+            .Redraw
+        }
+        .SearchChar(cp) => {
+            if cp >= 32 && cp <= 126 {
+                let ch_s = std.text.from_scalar(cp)
+                s.search_query.push(ch_s)
+                rebuild_filtered_games(mut s)
+            }
+            .Redraw
+        }
+        .SearchBackspace => {
+            let b: [u8] = s.search_query
+            if !b.is_empty() {
+                let cut = s.search_query.floor_char_boundary(b.len() - 1)
+                s.search_query = s.search_query[0..cut].clone()
+                rebuild_filtered_games(mut s)
+            }
+            .Redraw
+        }
+        .SearchAccept => {
+            s.search_active = false
+            s.status_msg = tr(s.lang, "Filter active: ${s.filtered_indices.len()} match(es).", "Фильтр активен: ${s.filtered_indices.len()} совп.")
+            .Redraw
+        }
+        .SearchClear => {
+            s.search_active = false
+            s.search_query = ""
+            rebuild_filtered_games(mut s)
+            s.status_msg = tr(s.lang, "Search cleared.", "Поиск очищен.")
+            .Redraw
+        }
+        .ToggleWayland => apply_profile_toggle(mut s, "wayland")
+        .ToggleHdr => apply_profile_toggle(mut s, "hdr")
+        .ToggleFsr4 => apply_profile_toggle(mut s, "fsr4")
+        .ToggleMlfg => apply_profile_toggle(mut s, "mlfg")
+        .ToggleLowLatency => apply_profile_toggle(mut s, "ll")
+        .ToggleSpatialAudio => apply_profile_toggle(mut s, "spatial")
+        .ToggleSafeBaseline => apply_profile_toggle(mut s, "safe")
+        .ClearSelectedRecovery => {
+            let .Some(idx) = selected_game_pos(s) else {
+                s.status_msg = tr(s.lang, "Select a game first.", "Сначала выберите игру.")
+                return .Redraw
+            }
+            let aid = s.games[idx].row.appid.clone()
+            s.games[idx].recovery_stage = 0
+            s.games[idx].recovery_mode = .None
+            s.games[idx].recovery_crashes = 0
+            s.pending_cmd = .ClearRecovery { appid: aid.clone() }
+            s.status_msg = tr(s.lang, "Cleared recovery state for AppID ${aid}.", "Состояние восстановления сброшено для AppID ${aid}.")
+            .Redraw
+        }
         .RequestSync => {
-            s.wants_sync = true
-            s.status_msg = tr(s.lang, "Run `sap db sync` to refresh machine.db.", "Запустите `sap db sync` для обновления machine.db.")
+            s.pending_cmd = .SyncDb
+            s.status_msg = tr(s.lang, "Running incremental sap db sync...", "Выполняется инкрементальный sap db sync...")
+            .Redraw
+        }
+        .RequestDoctorFix => {
+            s.pending_cmd = .DoctorFix
+            s.status_msg = tr(s.lang, "Running sap doctor --fix...", "Выполняется sap doctor --fix...")
             .Redraw
         }
         .RequestDiff => {
             s.show_diff = !s.show_diff
             .Redraw
         }
+        .RequestExportDiag => {
+            let aid = if selected_game_pos(s) is .Some(idx) { s.games[idx].row.appid.clone() } else { "system" }
+            let out_path = "/tmp/sap-diag-${aid}.txt"
+            let raw = if aid != "system" { build_selected_explain_text(s) } else { std.text.join(s.system_lines, "\n") }
+            s.pending_cmd = .ExportDiag { out_path: out_path.clone(), raw }
+            s.status_msg = tr(s.lang, "Exporting sanitized diagnostics to ${out_path}...", "Экспорт диагностики в ${out_path}...")
+            .Redraw
+        }
+        .CmdDone { status, cleared_appid } => {
+            if !cleared_appid.is_empty() {
+                for i in 0..s.games.len() {
+                    if s.games[i].row.appid == cleared_appid {
+                        s.games[i].recovery_stage = 0
+                        s.games[i].recovery_mode = .None
+                        s.games[i].recovery_crashes = 0
+                    }
+                }
+            }
+            s.status_msg = status.clone()
+            .Redraw
+        }
         .Quit => .Quit
     }
 }
 
-pub fn on_key(ev: terminal.Event) -> tui.Action {
-    if tui.matches_chord(tui.chord('q', 0), ev) || tui.matches_chord(tui.chord('Q', 0), ev) {
-        .Quit
-    } else {
-        .None
-    }
-}
-
 pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
+    if s.search_active {
+        if ev is terminal.Event.Key { code, mods, kind, .. } {
+            if kind == terminal.KEY_RELEASE {
+                return .None
+            }
+            if code == terminal.KEY_ESCAPE {
+                s.search_active = false
+                return .Redraw
+            }
+            if code == terminal.KEY_ENTER {
+                return update(mut s, .SearchAccept)
+            }
+            if code == terminal.KEY_BACKSPACE {
+                return update(mut s, .SearchBackspace)
+            }
+            if code >= 32 && code <= 126 && mods <= 1 {
+                return update(mut s, .SearchChar(code))
+            }
+        }
+        return .None
+    }
+
     if tui.matches_chord(tui.chord('q', 0), ev) || tui.matches_chord(tui.chord('Q', 0), ev) {
         return .Quit
     }
+    if ev is terminal.Event.Key { code, kind, .. } {
+        if kind != terminal.KEY_RELEASE && code == terminal.KEY_ESCAPE && !s.search_query.is_empty() {
+            return update(mut s, .SearchClear)
+        }
+        if kind != terminal.KEY_RELEASE && code == terminal.KEY_DOWN {
+            return update(mut s, .NextItem)
+        }
+        if kind != terminal.KEY_RELEASE && code == terminal.KEY_UP {
+            return update(mut s, .PrevItem)
+        }
+    }
+    if tui.matches_chord(tui.chord('/', 0), ev) { return update(mut s, .StartSearch) }
     if tui.matches_chord(tui.chord('l', 0), ev) || tui.matches_chord(tui.chord('L', 0), ev) {
         return update(mut s, .ToggleLang)
     }
     if tui.matches_chord(tui.chord('d', 0), ev) || tui.matches_chord(tui.chord('D', 0), ev) {
         return update(mut s, .RequestDiff)
     }
-    if tui.matches_chord(tui.chord('1', 0), ev) { return update(mut s, .SelectTab(.Games)) }
-    if tui.matches_chord(tui.chord('2', 0), ev) { return update(mut s, .SelectTab(.Machine)) }
-    if tui.matches_chord(tui.chord('3', 0), ev) { return update(mut s, .SelectTab(.Doctor)) }
-    if tui.matches_chord(tui.chord('4', 0), ev) { return update(mut s, .SelectTab(.Telemetry)) }
+    if tui.matches_chord(tui.chord('1', 0), ev) { return update(mut s, .SelectTab(.System)) }
+    if tui.matches_chord(tui.chord('2', 0), ev) { return update(mut s, .SelectTab(.Games)) }
+    if tui.matches_chord(tui.chord('3', 0), ev) { return update(mut s, .SelectTab(.Telemetry)) }
+    if tui.matches_chord(tui.chord('4', 0), ev) { return update(mut s, .SelectTab(.Rules)) }
     if tui.matches_chord(tui.chord('j', 0), ev) { return update(mut s, .NextItem) }
     if tui.matches_chord(tui.chord('k', 0), ev) { return update(mut s, .PrevItem) }
     if tui.matches_chord(tui.chord('s', 0), ev) || tui.matches_chord(tui.chord('S', 0), ev) {
         return update(mut s, .RequestSync)
     }
+    if tui.matches_chord(tui.chord('f', 0), ev) || tui.matches_chord(tui.chord('F', 0), ev) {
+        return update(mut s, .RequestDoctorFix)
+    }
+    if tui.matches_chord(tui.chord('e', 0), ev) || tui.matches_chord(tui.chord('E', 0), ev) {
+        return update(mut s, .RequestExportDiag)
+    }
+    if s.tab == .Games {
+        if tui.matches_chord(tui.chord('w', 0), ev) || tui.matches_chord(tui.chord('W', 0), ev) { return update(mut s, .ToggleWayland) }
+        if tui.matches_chord(tui.chord('h', 0), ev) || tui.matches_chord(tui.chord('H', 0), ev) { return update(mut s, .ToggleHdr) }
+        if tui.matches_chord(tui.chord('u', 0), ev) || tui.matches_chord(tui.chord('U', 0), ev) { return update(mut s, .ToggleFsr4) }
+        if tui.matches_chord(tui.chord('m', 0), ev) || tui.matches_chord(tui.chord('M', 0), ev) { return update(mut s, .ToggleMlfg) }
+        if tui.matches_chord(tui.chord('x', 0), ev) || tui.matches_chord(tui.chord('X', 0), ev) { return update(mut s, .ToggleLowLatency) }
+        if tui.matches_chord(tui.chord('a', 0), ev) || tui.matches_chord(tui.chord('A', 0), ev) { return update(mut s, .ToggleSpatialAudio) }
+        if tui.matches_chord(tui.chord('b', 0), ev) || tui.matches_chord(tui.chord('B', 0), ev) { return update(mut s, .ToggleSafeBaseline) }
+        if tui.matches_chord(tui.chord('r', 0), ev) || tui.matches_chord(tui.chord('R', 0), ev) { return update(mut s, .ClearSelectedRecovery) }
+    }
     .None
 }
 
-/// Run the interactive terminal UI (requires a real TTY).
-pub fn run_tui(mut state: TuiState) -> u8 needs { std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
-    let config = tui.RunConfig { title: "Steam Auto-Profiler v3.0" }
-    let rt = tui.Runtime.new<Msg>(100, 32, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
-    let wake = terminal.WakeChannel.open()
-    defer terminal.WakeChannel.close(move wake)
-    let inbox = std.sync.Channel.new<Msg>(16)
-    defer std.sync.Channel.release(inbox)
+/// Run the interactive terminal UI with optional command forwarding to a background worker.
+pub fn run_tui_with_cmd_sink(
+    mut state: TuiState,
+    wch: terminal.WakeChannel,
+    inbox: std.sync.Channel<Msg>,
+    cmd_tx: std.sync.Sink<TuiCommand>,
+) -> u8 needs { std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let config = tui.RunConfig { title: "Steam Auto-Profiler v3.1" }
+    let rt = tui.Runtime.new<Msg>(110, 34, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let status = tui.run(
         mut rt,
         mut state,
         config,
-        wake,
+        wch,
         inbox,
         { mut s, mut v => draw(s, mut v) },
-        { mut s, move msg => update(mut s, msg) },
-        { mut s, ev, _ => on_event(mut s, ev) },
+        { mut s, move msg =>
+            let act = update(mut s, msg)
+            let cmd = take_pending_command(mut s)
+            if !(cmd is .None) {
+                let _ = cmd_tx.try_send(move cmd)
+            }
+            act
+        },
+        { mut s, ev, _ =>
+            let act = on_event(mut s, ev)
+            let cmd = take_pending_command(mut s)
+            if !(cmd is .None) {
+                let _ = cmd_tx.try_send(move cmd)
+            }
+            act
+        },
     )
     if status == 0 { 0 } else { 1 }
+}
+
+/// Standalone TUI launcher (no background worker).
+pub fn run_tui(mut state: TuiState) -> u8 needs { std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(16)
+    defer std.sync.Channel.release(inbox)
+    let cmd_ch = std.sync.Channel.new<TuiCommand>(8)
+    let cmd_tx = cmd_ch.sink()
+    defer std.sync.Sink.release(move cmd_tx)
+    defer std.sync.Channel.release(cmd_ch)
+    run_tui_with_cmd_sink(mut state, wake, inbox, cmd_tx)
 }

@@ -14,8 +14,7 @@ Dry-run release preparation checklist:
   1. Validates semver tag format (e.g. v3.0.0).
   2. Verifies CHANGELOG.md contains a heading for the release version.
   3. Runs ./scripts/check.sh (unless --skip-checks is passed).
-  4. Checks AUR PKGBUILD pkgver parity.
-  5. Prints exact manual commands to tag, push, publish via gh, and update AUR.
+  4. Prints exact manual commands to tag, push, and publish via gh.
 
 This script never creates git tags, pushes commits, or runs sudo.
 EOF
@@ -76,24 +75,11 @@ if ! grep -Eq "^## \\[${VER_ESC}\\]" CHANGELOG.md; then
 fi
 echo "OK: found '## [$VER]' in CHANGELOG.md"
 
-echo "=== [2/3] Checking repository verification suite ==="
+echo "=== [2/2] Checking repository verification suite ==="
 if [[ "$SKIP_CHECKS" -eq 1 ]]; then
     echo "SKIP: ./scripts/check.sh skipped (--skip-checks)"
 else
     ./scripts/check.sh
-fi
-
-echo "=== [3/3] Checking AUR PKGBUILD pkgver parity ==="
-AUR_PKGBUILD="packaging/aur/steam-auto-profiler/PKGBUILD"
-if [[ -f "$AUR_PKGBUILD" ]]; then
-    PKGVER="$(sed -n 's/^pkgver=//p' "$AUR_PKGBUILD" | head -n1 || true)"
-    if [[ "$PKGVER" == "$VER" ]]; then
-        echo "OK: $AUR_PKGBUILD pkgver=$PKGVER matches $TAG"
-    else
-        echo "WARN: $AUR_PKGBUILD has pkgver=${PKGVER:-<unset>} (expected $VER)"
-    fi
-else
-    echo "WARN: $AUR_PKGBUILD not found"
 fi
 
 cat <<EOF
@@ -108,10 +94,4 @@ git push origin main && git push origin ${TAG}
 
 # 3. Publish the GitHub release via gh CLI
 gh release create ${TAG} --title "${TAG}" --generate-notes
-
-# 4. Update AUR PKGBUILD checksums and .SRCINFO
-cd packaging/aur/steam-auto-profiler
-updpkgsums
-makepkg --printsrcinfo > .SRCINFO
-namcap PKGBUILD
 EOF

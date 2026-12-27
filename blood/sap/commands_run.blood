@@ -7,54 +7,19 @@ pub fn load_facts_for_appid(
     reg: sap_core.RulesRegistry,
     appid: str,
 ) -> (sap_core.MachineFacts, sap_core.GameFacts, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
-    ensure_parent_dir(paths.db_path)
-    let mf_out = sap_core.MachineFacts {}
-    let gf_out = sap_core.GameFacts { appid: appid.clone() }
-    let cache_status = "db=fallback"
-    let db_ok = try {
-        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
-            let _ = try sap_db.init_schema()
-            let (mf, cs) = sap_probe.load_or_probe_machine_facts_fast(paths, reg)
-            mf_out = mf
-            cache_status = cs
-            if !appid.is_empty() {
-                let g_opt = (try sap_db.load_game_facts(appid)).ok() ?? .None
-                if g_opt is .Some(g) {
-                    gf_out = g
-                }
-            }
-            true
-        }
-    } catch {
-        _ => false
-    }
-    if !db_ok {
-        mf_out = sap_probe.minimal_fallback_facts(paths, reg)
-    }
-    // If game wasn't in DB yet, classify cleanly from rule registry or fallback.
-    if gf_out.name.is_empty() && !appid.is_empty() {
-        gf_out = sap_core.classify_game_from_files(reg, appid, "", [], "", false)
-    }
-    (mf_out, gf_out, cache_status)
-}
-
-pub fn load_recovery_safe(paths: sap_probe.HostPaths, appid: str) -> sap_core.RecoveryState needs { std.sys.Fs, std.sys.Clock } {
-    if appid.is_empty() {
-        return sap_core.RecoveryState {}
-    }
-    let res = try {
-        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
-            sap_db.load_recovery_state(appid)?
-        }
-    } catch {
-        _ => sap_core.RecoveryState { appid: appid.clone() }
-    }
-    res
+    let (mf, gf, _, cs) = sap_probe.load_run_context_fast(paths, reg, appid)
+    (mf, gf, cs)
 }
 
 pub fn now_epoch_u64() -> u64 needs { std.sys.Clock } {
     let ts = std.sys.Clock.wall()
     if ts.ns <= 0 { 0 } else { (ts.ns / 1000000000).to_u64() }
+}
+
+/// Fast zero-PoolTasks entry for `sap run`. Returns `.None` when cold DB sync or
+/// SAP_NO_CACHE=1 / SAP_FORCE_DB_REBUILD=1 requires `std.tasks.Tasks`.
+pub fn cmd_run_warm_opt(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    cmd_run_inner(paths, reg, args, true)
 }
 
 pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
@@ -64,6 +29,7 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
     let want_inspect: bool = false
     let want_doctor: bool = false
     let clean_stale: bool = false
+    let want_fix: bool = false
     let want_export_diag: bool = false
     let want_list_profiles: bool = false
     let want_last_log: bool = false
@@ -99,7 +65,234 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
                 "--explain" => { want_explain = true; i += 1; continue }
                 "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
                 "--doctor" | "--check-system" => { want_doctor = true; i += 1; continue }
+                "--fix" => { want_fix = true; i += 1; continue }
                 "--clean-stale" => { clean_stale = true; i += 1; continue }
+                "--export-diag" => { want_export_diag = true; i += 1; continue }
+                "--vr" => { diag_vr = true; i += 1; continue }
+                "--list-profiles" => { want_list_profiles = true; i += 1; continue }
+                "--last-log" => { want_last_log = true; i += 1; continue }
+                "--ui" => { want_ui = true; i += 1; continue }
+                "--output" if i + 1 < args.len() => {
+                    i += 1
+                    diag_output = args[i].clone()
+                    i += 1
+                    continue
+                }
+                "--reset" if i + 1 < args.len() => {
+                    i += 1
+                    reset_appid = sap_core.normalize_appid(args[i])
+                    i += 1
+                    continue
+                }
+                "--reapply-input" if i + 1 < args.len() => {
+                    i += 1
+                    let aid = args[i].clone()
+                    let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${aid}"], 3)
+                    return 0
+                }
+                _ => {
+                    let norm = sap_core.normalize_appid(a)
+                    if !norm.is_empty() && explicit_appid.is_empty() && (dry_run || want_explain || want_inspect || want_export_diag || want_last_log) {
+                        explicit_appid = norm
+                        i += 1
+                        continue
+                    }
+                    cmd_args.push(a.clone())
+                }
+            }
+        } else {
+            cmd_args.push(a.clone())
+        }
+        i += 1
+    }
+
+    if want_doctor {
+        return run_doctor(paths, reg, want_fix || clean_stale, want_json)
+    }
+
+    let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
+    let env_compat_appid = std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? ""
+    let env_gameid = std.sys.Env.var("GAMEID") ?? ""
+    let appid = if !explicit_appid.is_empty() {
+        explicit_appid
+    } else {
+        sap_core.normalize_appid(
+            if !env_steam_appid.is_empty() { env_steam_appid }
+            else if !env_compat_appid.is_empty() { env_compat_appid }
+            else { env_gameid }
+        )
+    }
+    let ctx = sap_probe.load_run_context_fast(paths, reg, appid)
+    let _ = want_ui
+    let _ = reset_appid
+    let _ = want_list_profiles
+    let _ = want_last_log
+    let _ = want_export_diag
+    let _ = diag_output
+    let _ = diag_vr
+    execute_run_with_context(paths, reg, args, ctx)
+}
+
+priv fn cmd_run_inner(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+    warm_only: bool,
+) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let dry_run: bool = false
+    let want_json: bool = false
+    let want_explain: bool = false
+    let want_inspect: bool = false
+    let want_doctor: bool = false
+    let want_export_diag: bool = false
+    let want_list_profiles: bool = false
+    let want_last_log: bool = false
+    let want_ui: bool = false
+    let reset_appid = ""
+    let diag_output = ""
+    let explicit_appid = ""
+    let cmd_args: Vec<str> = []
+    let past_sep: bool = false
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if past_sep {
+            cmd_args.push(a.clone())
+            i += 1
+            continue
+        }
+        if a == "--" {
+            past_sep = true
+            i += 1
+            continue
+        }
+        if cmd_args.is_empty() {
+            match a {
+                "--help" | "-h" => {
+                    print_run_help()
+                    return .Some(0)
+                }
+                "--dry-run" => { dry_run = true; i += 1; continue }
+                "--json" => { want_json = true; i += 1; continue }
+                "--explain" => { want_explain = true; i += 1; continue }
+                "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
+                "--doctor" | "--check-system" => { want_doctor = true; i += 1; continue }
+                "--fix" | "--clean-stale" => { i += 1; continue }
+                "--export-diag" => { want_export_diag = true; i += 1; continue }
+                "--vr" => { i += 1; continue }
+                "--list-profiles" => { want_list_profiles = true; i += 1; continue }
+                "--last-log" => { want_last_log = true; i += 1; continue }
+                "--ui" => { want_ui = true; i += 1; continue }
+                "--output" if i + 1 < args.len() => {
+                    i += 1
+                    diag_output = args[i].clone()
+                    i += 1
+                    continue
+                }
+                "--reset" if i + 1 < args.len() => {
+                    i += 1
+                    reset_appid = sap_core.normalize_appid(args[i])
+                    i += 1
+                    continue
+                }
+                "--reapply-input" if i + 1 < args.len() => {
+                    i += 1
+                    let aid = args[i].clone()
+                    let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${aid}"], 3)
+                    return .Some(0)
+                }
+                _ => {
+                    let norm = sap_core.normalize_appid(a)
+                    if !norm.is_empty() && explicit_appid.is_empty() && (dry_run || want_explain || want_inspect || want_export_diag || want_last_log) {
+                        explicit_appid = norm
+                        i += 1
+                        continue
+                    }
+                    cmd_args.push(a.clone())
+                }
+            }
+        } else {
+            cmd_args.push(a.clone())
+        }
+        i += 1
+    }
+    let _ = want_json
+    let _ = want_ui
+    let _ = reset_appid
+    let _ = want_list_profiles
+    let _ = want_last_log
+    let _ = want_export_diag
+    let _ = diag_output
+
+    if want_doctor {
+        return .None
+    }
+    let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
+    let env_compat_appid = std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? ""
+    let env_gameid = std.sys.Env.var("GAMEID") ?? ""
+    let appid = if !explicit_appid.is_empty() {
+        explicit_appid
+    } else {
+        sap_core.normalize_appid(
+            if !env_steam_appid.is_empty() { env_steam_appid }
+            else if !env_compat_appid.is_empty() { env_compat_appid }
+            else { env_gameid }
+        )
+    }
+    if warm_only {
+        let warm_opt = sap_probe.load_run_context_warm(paths, reg, appid)
+        let .Some(ctx) = warm_opt else { return .None }
+        return .Some(execute_run_with_context(paths, reg, args, ctx))
+    }
+    .None
+}
+
+priv fn execute_run_with_context(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+    ctx: (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str),
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let dry_run: bool = false
+    let want_json: bool = false
+    let want_explain: bool = false
+    let want_inspect: bool = false
+    let want_export_diag: bool = false
+    let want_list_profiles: bool = false
+    let want_last_log: bool = false
+    let want_ui: bool = false
+    let reset_appid = ""
+    let diag_output = ""
+    let diag_vr: bool = false
+    let explicit_appid = ""
+    let cmd_args: Vec<str> = []
+    let past_sep: bool = false
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if past_sep {
+            cmd_args.push(a.clone())
+            i += 1
+            continue
+        }
+        if a == "--" {
+            past_sep = true
+            i += 1
+            continue
+        }
+        if cmd_args.is_empty() {
+            match a {
+                "--help" | "-h" => {
+                    print_run_help()
+                    return 0
+                }
+                "--dry-run" => { dry_run = true; i += 1; continue }
+                "--json" => { want_json = true; i += 1; continue }
+                "--explain" => { want_explain = true; i += 1; continue }
+                "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
+                "--doctor" | "--check-system" | "--fix" | "--clean-stale" => { i += 1; continue }
                 "--export-diag" => { want_export_diag = true; i += 1; continue }
                 "--vr" => { diag_vr = true; i += 1; continue }
                 "--list-profiles" => { want_list_profiles = true; i += 1; continue }
@@ -153,15 +346,25 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
         return exit_code_u8(out.status)
     }
 
-    if want_doctor {
-        return run_doctor(paths, reg, clean_stale)
+    if want_ui {
+        let ui_bin = sap_probe.find_in_path("steam-auto-ui", paths.path_env) ?? "steam-auto-ui"
+        let cmd = std.sys.command(ui_bin)
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let out = std.sys.Process.run_status(cmd) catch {
+            e => {
+                write_stderr("steam-auto-run: failed to launch steam-auto-ui: $e")
+                return 1
+            }
+        }
+        return exit_code_u8(out.status)
     }
 
     if !reset_appid.is_empty() {
         let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${reset_appid}.env"
         let _ = try std.sys.Fs.remove(pfile)
         let _ = try {
-            provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+            provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
                 sap_db.delete_recovery_state(reset_appid)?
             }
         }
@@ -196,20 +399,15 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
         return 0
     }
 
-    let appid = if !explicit_appid.is_empty() {
-        explicit_appid
-    } else {
-        sap_core.normalize_appid(
-            std.sys.Env.var("SteamAppId")
-                ?? (std.sys.Env.var("STEAM_COMPAT_APP_ID")
-                ?? (std.sys.Env.var("GAMEID") ?? ""))
-        )
+    let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
+    let env_gameid = std.sys.Env.var("GAMEID") ?? ""
+    let is_umu_ctx = env_steam_appid.is_empty()
+        && (!env_gameid.is_empty() || (!cmd_args.is_empty() && cmd_args[0].contains("umu-run")))
+    let (mf, gf, rec, cache_status) = ctx
+    if is_umu_ctx {
+        gf.launcher_client = "umu"
     }
-
-    // Fail-open load of facts, overrides, and recovery state.
-    let (mf, gf, cache_status) = load_facts_for_appid(paths, reg, appid)
-    let ov = sap_probe.load_profile_overrides(paths, appid)
-    let rec = load_recovery_safe(paths, appid)
+    let ov = sap_probe.load_profile_overrides(paths, gf.appid)
     let plan = sap_core.resolve_launch_plan(reg, mf, gf, ov, rec, now_epoch_u64(), cache_status)
 
     if want_export_diag {
@@ -245,7 +443,7 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
         if want_json {
             write_stdout(sap_core.format_plan_json(plan))
         } else {
-            write_stdout("Steam Auto-Profiler v3.0 (Blood) dry run\n")
+            write_stdout("Steam Auto-Profiler v3.1 (Blood) dry run\n")
             write_stdout("AppID: ${plan.appid} (${plan.game_name}) | Class: ${plan.game_class} | Runtime: ${plan.runtime_target}\n")
             write_stdout("Exported variables:\n")
             for ei in 0..plan.env_set.len() {
@@ -261,7 +459,7 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
     }
 
     // Bypass SteamVR (250820) immediately with DISABLE_AFMF=1 (fail-open).
-    if appid == "250820" {
+    if gf.appid == "250820" {
         let bypass_env = build_child_envp([sap_core.EnvPair { key: "DISABLE_AFMF", value: "1" }], ["AFMF_ENABLE"])
         return exec_inherited(cmd_args.view_of(), move bypass_env)
     }
@@ -318,7 +516,7 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
         let _ = try write_text_atomic("${log_dir}/last-${plan.appid}.log", summary)
     }
     let _ = try {
-        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
             let _ = try sap_db.init_schema()
             let now_s = sap_db.now_unix_s()
             let _ = try sap_db.record_launch_telemetry(
@@ -362,7 +560,7 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     let keep_video = (std.sys.Env.var("VR_KEEP_RADV_VIDEO_FLAGS") ?? "0") == "1"
     let plan = sap_core.resolve_vr_plan(mf, keep_video)
     if dry_run {
-        write_stdout("Steam Auto-Profiler v3.0 (Blood) VR dry run\n")
+        write_stdout("Steam Auto-Profiler v3.1 (Blood) VR dry run\n")
         write_stdout("GPU: ${plan.gpu}\n")
         write_stdout("VR backend: ${mf.vr_backend}\n")
         write_stdout("VR service active: ${mf.vr_service_active}\n")
@@ -397,51 +595,212 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     rc
 }
 
-priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, clean_stale: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    let _ = clean_stale
-    let (mf, _, cs) = load_facts_for_appid(paths, reg, "")
-    write_stdout("=== Steam Auto-Profiler v3.0 (Blood): System Doctor ===\n")
-    write_stdout("[INFO] DB status: ${paths.db_path} (${cs})\n")
-    write_stdout("[INFO] Kernel: ${mf.kernel}\n")
-    if mf.ntsync_available {
-        write_stdout("[OK] /dev/ntsync is accessible\n")
-    } else {
-        write_stdout("[INFO] /dev/ntsync not detected\n")
+/// Public `sap doctor [--fix] [--clean-stale] [--json]` subcommand handler.
+pub fn cmd_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let do_fix: bool = false
+    let want_json: bool = false
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap doctor [--fix] [--clean-stale] [--json]\n")
+                return 0
+            }
+            "--fix" | "--clean-stale" => do_fix = true
+            "--json" => want_json = true
+            _ => ()
+        }
     }
-    write_stdout("[INFO] CPU: ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})\n")
-    write_stdout("[INFO] sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})\n")
-    write_stdout("[INFO] GPU: ${mf.gpu_name} | vendor=${mf.gpu_vendor.as_str()} | rdna3=${mf.gpu_is_rdna3} | rdna4=${mf.gpu_is_rdna4} | pin=${mf.gpu_select_token}\n")
-    write_stdout("[INFO] Mesa: ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}\n")
-    write_stdout("[OK] RADV ELF common experimental: ${std.text.join(mf.radv_experimental_common, ",")}\n")
-    write_stdout("[OK] RADV ELF common perftest: ${std.text.join(mf.radv_perftest_common, ",")}\n")
-    write_stdout("[OK] Vulkan key extensions: anti_lag=${mf.vk_has_anti_lag} descriptor_heap=${mf.vk_has_descriptor_heap} present_timing=${mf.vk_has_present_timing} vcn_dec=${mf.vk_has_video_decode} vcn_enc=${mf.vk_has_video_encode}\n")
-    write_stdout("[INFO] Display: ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}\n")
-    write_stdout("[INFO] PipeWire: active=${mf.pipewire_active} ${mf.pipewire_rate}Hz/${mf.pipewire_quantum} sink=${mf.audio_sink_name} (${mf.audio_form_factor.as_str()})\n")
-    write_stdout("[INFO] Proton default: ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]\n")
-    write_stdout("[INFO] VR: backend=${mf.vr_backend} active=${mf.vr_service_active} encoder=${mf.vr_encoder_summary} openvr=${mf.vr_openvr_compat}\n")
-    write_stdout("[INFO] Optional layers: afmf=${mf.afmf_installed} lsfg=${mf.lsfg_installed} discord_ipc=${mf.discord_ipc_active}\n")
-    if mf.steam_controller_present {
-        write_stdout("[INFO] Steam Controller 2026 / Puck detected: ${mf.steam_controller_vidpid}\n")
+    run_doctor(paths, reg, do_fix, want_json)
+}
+
+@derive(Show, std.Json)
+pub struct DoctorJsonReport {
+    pub version: str
+    pub db_path: str
+    pub db_status: str
+    pub blood_binary: str = ""
+    pub blood_version: str = ""
+    pub blood_update: str = ""
+    pub path_conflicts: Vec<sap_probe.PathShadowReport> = []
+    pub proton_drift: Vec<sap_core.ProtonDriftReport> = []
+    pub fixed_stale_recoveries: u64 = 0
+    pub fixed_symlinks: u64 = 0
+    pub db_integrity: str = ""
+    pub systemd_units: Vec<str> = []
+}
+
+priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_fix: bool, want_json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let (mf, _, _, cs) = sap_probe.load_run_context_fast(paths, reg, "")
+    let report = DoctorJsonReport {
+        version: sap_core.VERSION
+        db_path: paths.db_path.clone()
+        db_status: cs.clone()
     }
 
-    // PATH shadowing check (e.g. /usr/local/bin vs ~/.local/bin).
-    let shadow_cmds = ["steam-auto-run", "steam-auto-ui", "vr-run"]
-    for sc in shadow_cmds {
-        let hits = sap_probe.find_all_in_path(sc, paths.path_env)
-        if hits.len() > 1 {
-            write_stdout("[WARN] PATH shadowing for ${sc}: ${std.text.join(hits, " -> ")}\n")
-        } else if hits.len() == 1 {
-            write_stdout("[OK] PATH ${sc}: ${hits[0]}\n")
+    if !want_json {
+        write_stdout("=== Steam Auto-Profiler v3.1 (Blood): System Doctor ===\n")
+        write_stdout("[INFO] DB status: ${paths.db_path} (${cs})\n")
+        write_stdout("[INFO] Kernel: ${mf.kernel}\n")
+        if mf.ntsync_available {
+            write_stdout("[OK] /dev/ntsync is accessible\n")
+        } else {
+            write_stdout("[INFO] /dev/ntsync not detected\n")
+        }
+        write_stdout("[INFO] CPU: ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})\n")
+        write_stdout("[INFO] sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})\n")
+        write_stdout("[INFO] GPU: ${mf.gpu_name} | vendor=${mf.gpu_vendor.as_str()} | rdna3=${mf.gpu_is_rdna3} | rdna4=${mf.gpu_is_rdna4} | pin=${mf.gpu_select_token}\n")
+        write_stdout("[INFO] Mesa: ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}\n")
+        write_stdout("[OK] RADV ELF common experimental: ${std.text.join(mf.radv_experimental_common, ",")}\n")
+        write_stdout("[OK] RADV ELF common perftest: ${std.text.join(mf.radv_perftest_common, ",")}\n")
+        write_stdout("[OK] Vulkan key extensions: anti_lag=${mf.vk_has_anti_lag} descriptor_heap=${mf.vk_has_descriptor_heap} present_timing=${mf.vk_has_present_timing} vcn_dec=${mf.vk_has_video_decode} vcn_enc=${mf.vk_has_video_encode}\n")
+        write_stdout("[INFO] Display: ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}\n")
+        write_stdout("[INFO] PipeWire: active=${mf.pipewire_active} ${mf.pipewire_rate}Hz/${mf.pipewire_quantum} sink=${mf.audio_sink_name} (${mf.audio_form_factor.as_str()})\n")
+        write_stdout("[INFO] Proton default: ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]\n")
+        write_stdout("[INFO] VR: backend=${mf.vr_backend} active=${mf.vr_service_active} encoder=${mf.vr_encoder_summary} openvr=${mf.vr_openvr_compat}\n")
+        write_stdout("[INFO] Optional layers: afmf=${mf.afmf_installed} lsfg=${mf.lsfg_installed} discord_ipc=${mf.discord_ipc_active}\n")
+        if mf.steam_controller_present {
+            write_stdout("[INFO] Steam Controller 2026 / Puck detected: ${mf.steam_controller_vidpid}\n")
         }
     }
 
-    // Read-only Blood toolchain update check.
-    let blood_out = sap_probe.run_cmd_capture("blood", ["update", "--check"], 6)
-    if !blood_out.is_empty() {
-        let first = blood_out.trim().replace("\n", " | ")
-        write_stdout("[INFO] Blood toolchain update check: ${first}\n")
+    // 1. Realpath-aware PATH shadowing check.
+    let shadow_cmds = ["steam-auto-run", "steam-auto-ui", "vr-run"]
+    for sc in shadow_cmds {
+        let rep = sap_probe.inspect_path_shadowing(sc, paths.path_env)
+        if rep.has_conflict {
+            report.path_conflicts.push(rep.clone())
+            if !want_json {
+                write_stdout("[WARN] PATH shadowing for ${sc}: ${std.text.join(rep.matches, " -> ")} (distinct targets: ${std.text.join(rep.canonical_targets, ", ")})\n")
+            }
+        } else if rep.matches.len() > 1 {
+            if !want_json {
+                write_stdout("[OK] PATH ${sc}: ${rep.matches[0]} (shared symlink target ${rep.canonical_targets[0]})\n")
+            }
+        } else if rep.matches.len() == 1 {
+            if !want_json {
+                write_stdout("[OK] PATH ${sc}: ${rep.matches[0]}\n")
+            }
+        }
+    }
+
+    // 2. Blood toolchain discovery (PATH + $HOME/.blood/bin/blood fallback).
+    if sap_probe.find_blood_binary(paths) is .Some(blood_bin) {
+        report.blood_binary = blood_bin.clone()
+        let ver_out = sap_probe.run_cmd_capture(blood_bin, ["--version"], 4).trim()
+        report.blood_version = ver_out.clone()
+        let upd_out = sap_probe.run_cmd_capture(blood_bin, ["update", "--check"], 6)
+        let upd_line = if !upd_out.is_empty() { upd_out.trim().replace("\n", " | ") } else { "offline or unavailable" }
+        report.blood_update = upd_line.clone()
+        if !want_json {
+            write_stdout("[OK] Blood toolchain: ${ver_out} (${blood_bin})\n")
+            write_stdout("[INFO] Blood toolchain update check: ${upd_line}\n")
+        }
     } else {
-        write_stdout("[INFO] Blood toolchain: check unavailable (offline or blood not in PATH)\n")
+        if !want_json {
+            write_stdout("[INFO] Blood toolchain: not found on PATH or ~/.blood/bin/blood\n")
+        }
+    }
+
+    // 3. Read-only live Proton contract drift audit.
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if roots.len() > 0 { roots[0].clone() } else { "" }
+    let builds = sap_probe.probe_proton_builds(steam_root)
+    for bi in 0..builds.len() {
+        let b = builds[bi]
+        if sap_core.contains_ci(b.slot_name, "cachyos") && !sap_core.contains_ci(b.slot_name, "native") {
+            let p_path = "${b.install_path}/proton"
+            let p_txt = std.sys.Fs.read_text(p_path) catch { _ => "" }
+            if p_txt.is_empty() { continue }
+            let drift = sap_core.audit_proton_contract(reg, b.slot_name, p_path, p_txt)
+            report.proton_drift.push(drift.clone())
+            if !want_json {
+                write_stdout("[OK] Proton contract (${drift.slot_name}): ${drift.managed_present.len()} managed / ${drift.total_keys} PROTON_* keys\n")
+                if drift.unknown_new_keys.len() > 0 {
+                    write_stdout("[WARN] Proton contract drift (${drift.slot_name}): ${drift.unknown_new_keys.len()} new upstream key(s): ${std.text.join(drift.unknown_new_keys, ", ")}\n")
+                }
+            }
+        }
+    }
+
+    // 4. User systemd units status.
+    let units = ["sap-db-sync.path", "sap-db-sync.timer", "steam-auto-profiler-sync.path", "steam-auto-proton-update.timer"]
+    for u in units {
+        let st = sap_probe.run_cmd_capture("systemctl", ["--user", "is-enabled", u.clone()], 2).trim()
+        let label = if st.is_empty() { "not-installed" } else { st }
+        report.systemd_units.push("${u}=${label}")
+        if !want_json {
+            write_stdout("[INFO] systemd --user ${u}: ${label}\n")
+        }
+    }
+
+    // 5. Optional strictly user-space self-maintenance (--fix / --clean-stale).
+    if do_fix {
+        let now_s = now_epoch_u64()
+        let pruned_rec: u64 = 0
+        let _ = try {
+            provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+                let _ = try sap_db.init_schema()
+                let rows = sap_db.list_recovery_states()?
+                for ri in 0..rows.len() {
+                    let r = rows[ri]
+                    let rs = sap_core.RecoveryState {
+                        appid: r.appid.clone()
+                        stage: std.num.clamp(r.stage, 0i64, 3i64).to_u8()
+                        mode: sap_core.parse_recovery_mode(r.mode)
+                        consecutive_crashes: std.num.max(r.consecutive_crashes, 0i64).to_u64()
+                        last_crash_reason: r.last_crash_reason.clone()
+                        recorded_proton_version: r.recorded_proton_version.clone()
+                        recorded_mesa_version: r.recorded_mesa_version.clone()
+                        recorded_epoch: std.num.max(r.recorded_epoch, 0i64).to_u64()
+                    }
+                    let stale = (rs.stage == 0 && rs.consecutive_crashes == 0)
+                        || sap_core.recovery_should_expire(rs, mf.proton_version, mf.mesa_version, now_s)
+                    if stale {
+                        sap_db.delete_recovery_state(r.appid)?
+                        sap_db.record_changelog("recovery", r.appid, "expired-pruned", "stage=${r.stage}", "removed", now_s.to_i64())?
+                        pruned_rec += 1
+                    }
+                }
+                let mrep = sap_db.maintain_db(500)?
+                report.db_integrity = mrep.integrity.clone()
+                if !want_json {
+                    write_stdout("[FIX] Expired/pruned ${pruned_rec} stale recovery state(s)\n")
+                    write_stdout("[FIX] Maintained machine.db: integrity=${mrep.integrity} pages=${mrep.page_count} freelist=${mrep.freelist_count} wal_checkpoint=${mrep.wal_checkpoint_ok} changelog_pruned=${mrep.changelog_pruned} optimize=${mrep.optimize_ran}\n")
+                }
+                true
+            }
+        }
+        report.fixed_stale_recoveries = pruned_rec
+
+        // Verify and repair ~/.local/bin multi-call symlinks (strictly user-space).
+        let local_bin = "${paths.home}/.local/bin"
+        let sap_bin = "${local_bin}/sap"
+        let fixed_links: u64 = 0
+        if std.sys.Fs.exists(sap_bin) catch { _ => false } {
+            let links = [
+                "steam-auto-run", "vr-run", "steam-auto-detect", "steam-auto-bench",
+                "steam-auto-clean-shaders", "steam-auto-sync", "steam-auto-proton-update",
+            ]
+            let sap_resolved = std.sys.Fs.resolve(sap_bin) catch { _ => sap_bin.clone() }
+            for ln in links {
+                let target_path = "${local_bin}/${ln}"
+                let cur_resolved = std.sys.Fs.resolve(target_path) catch { _ => "" }
+                if cur_resolved != sap_resolved {
+                    let _ = try std.sys.Fs.remove(target_path)
+                    if (try std.sys.Fs.symlink("sap", target_path)) is .Ok(_) {
+                        fixed_links += 1
+                    }
+                }
+            }
+            if !want_json {
+                write_stdout("[FIX] Multi-call symlinks in ${local_bin}: repaired=${fixed_links}\n")
+            }
+        }
+        report.fixed_symlinks = fixed_links
+    }
+
+    if want_json {
+        write_stdout("${std.json.encode(report)}\n")
     }
     0
 }
@@ -516,8 +875,8 @@ Options:
   --reset APPID               Remove a saved profile and recovery state
   --list-profiles             List saved profiles
   --last-log [APPID]          Show the latest launch log
-  --doctor [--clean-stale], --check-system
-                              Run a read-only system readiness audit (includes blood update --check)
+  --doctor [--fix] [--clean-stale] [--json], --check-system
+                              Run system readiness audit, drift check, and optional user-space self-maintenance
   --reapply-input <APPID|0>   Re-apply Steam Input layout via steam://forceinputappid/<APPID>
   --ui                        Launch the control center UI
 """

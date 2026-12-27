@@ -94,7 +94,7 @@ A clean session (`>= 120s`, `exit_code=0`, zero crash signals) resets the consec
 
 ---
 
-### Are shell completions, man pages, and AUR packaging available?
+### Are shell completions, man pages, and user-space installation supported?
 
 - **Shell completions (`bash`, `zsh`, `fish`):**
   ```bash
@@ -105,7 +105,7 @@ A clean session (`>= 120s`, `exit_code=0`, zero crash signals) resets the consec
   ./install.sh --with-man
   ```
   Combine either flag with `--system` to install into `/usr/share/...` instead of user XDG directories.
-- **AUR packaging:** Packaging assets live under `packaging/aur/` when present in your checkout or release branch.
+- **Installation:** Build and install strictly in user space with `make build && ./install.sh --with-auto-sync --with-proton-updater --with-completions --with-man` (zero `sudo`, no external `libsqlite3` dependency).
 
 ---
 

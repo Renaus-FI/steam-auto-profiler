@@ -103,3 +103,20 @@ test "2073850 rule triggers XWayland guard after merge_rules_json" {
     assert p.use_xwayland
     assert env_get(p.env_set.view_of(), "PROTON_ENABLE_WAYLAND") == .Some("0")
 }
+
+test "proton contract drift audit classifies managed, retired, upstream, and new keys" {
+    let reg = default_rules()
+    let script = """
+if "PROTON_ENABLE_WAYLAND" in env:
+    pass
+# MY_PROTON_IGNORED=1
+flags = ["PROTON_SPATIAL_SOUND", "PROTON_ENABLE_HDR", "PROTON_LOG", "PROTON_FUTURE_MAGIC_2027"]
+"""
+    let rep = audit_proton_contract(reg, "proton-test", "/opt/proton/proton", script)
+    assert rep.total_keys == 5
+    assert vec_has_str(rep.managed_present.view_of(), "PROTON_ENABLE_WAYLAND")
+    assert vec_has_str(rep.managed_present.view_of(), "PROTON_SPATIAL_SOUND")
+    assert vec_has_str(rep.retired_in_script.view_of(), "PROTON_ENABLE_HDR")
+    assert rep.unknown_new_keys.len() == 1
+    assert rep.unknown_new_keys[0] == "PROTON_FUTURE_MAGIC_2027"
+}

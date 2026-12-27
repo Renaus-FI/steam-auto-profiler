@@ -44,7 +44,7 @@ class UiTests(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         data = json.loads(res.stdout)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "3.0.0")
+        self.assertEqual(data["version"], "3.1.0")
         self.assertEqual(data["backend"], "sap-blood")
         self.assertEqual(data["locales"], ["en", "ru"])
         self.assertEqual(data["active_locale"], "en")
@@ -53,6 +53,9 @@ class UiTests(unittest.TestCase):
         mod = _load_ui()
         self.assertEqual(sorted(mod.I18N.keys()), ["en", "ru"])
         self.assertEqual(set(mod.I18N["en"].keys()), set(mod.I18N["ru"].keys()))
+        for key in ("btn_doctor_fix", "btn_clear_recovery", "btn_clear_all_recovery"):
+            self.assertIn(key, mod.I18N["en"])
+            self.assertIn(key, mod.I18N["ru"])
         self.assertTrue(all(v.strip() for v in mod.I18N["en"].values()))
         self.assertTrue(all(v.strip() for v in mod.I18N["ru"].values()))
 

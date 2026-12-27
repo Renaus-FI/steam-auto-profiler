@@ -1,7 +1,7 @@
 namespace sap_core
 
-pub const VERSION: str = "3.0.0"
+pub const VERSION: str = "3.1.0"
 
 test "smoke core" {
-    assert VERSION == "3.0.0"
+    assert VERSION == "3.1.0"
 }

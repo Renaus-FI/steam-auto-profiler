@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# User-space-first installer for steam-auto-profiler v3.0 (Blood `sap`).
+# User-space-first installer for steam-auto-profiler v3.1 (Blood `sap`).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -110,7 +110,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             "$CONFIG_HOME/fish/completions/$cmd.fish" \
             "$DATA_HOME/man/man1/$cmd.1"
     done
-    echo "Steam Auto-Profiler v3.0 (user-space) uninstalled."
+    echo "Steam Auto-Profiler v3.1 (user-space) uninstalled."
     exit 0
 fi
 
@@ -152,7 +152,7 @@ atomic_write_file "$APPLICATIONS_DIR/steam-auto-profiler.desktop" 644 <<EOF
 Type=Application
 Name=Steam Auto-Profiler
 GenericName=Steam Gaming Control Center
-Comment=Manage Steam Auto-Profiler v3.0 (Blood) profiles, machine.db, VR, and recovery
+Comment=Manage Steam Auto-Profiler v3.1 (Blood) profiles, machine.db, VR, and recovery
 Exec=$TARGET_DIR/steam-auto-ui --gui
 TryExec=$TARGET_DIR/steam-auto-ui
 Icon=steam
@@ -299,4 +299,4 @@ if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
-echo "Steam Auto-Profiler v3.0 (Blood) installed into $TARGET_DIR"
+echo "Steam Auto-Profiler v3.1 (Blood) installed into $TARGET_DIR"

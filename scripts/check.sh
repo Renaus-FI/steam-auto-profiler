@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified local & CI verification entrypoint for steam-auto-profiler v3.0 (Blood).
+# Unified local & CI verification entrypoint for steam-auto-profiler v3.1 (Blood).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,8 +38,6 @@ if ((${#shell_scripts[@]} > 0)); then
     shellcheck -x "${shell_scripts[@]}"
     echo "OK: shellcheck passed (${#shell_scripts[@]} script(s))"
 fi
-shellcheck -x packaging/aur/*/PKGBUILD packaging/aur/*/*.install
-echo "OK: shellcheck passed (AUR package scripts)"
 
 echo "=== [4/9] py_compile (Python UI + tests) ==="
 python3 -B -m py_compile bin/steam-auto-ui tests/*.py

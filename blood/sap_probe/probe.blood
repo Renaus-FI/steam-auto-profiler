@@ -32,3 +32,50 @@ Output: 1 DP-1 uuid-123
     assert d.peak_nits == 465
     assert d.wcg_enabled
 }
+
+test "parse_wireplumber_default_sink extracts default configured sink" {
+    let sample = """
+[default-nodes]
+default.audio.sink=fallback_sink
+default.configured.audio.sink=active_sink_node
+default.configured.audio.sink.0=older_sink
+"""
+    assert parse_wireplumber_default_sink(sample) == "active_sink_node"
+    let fallback_only = "[default-nodes]\ndefault.audio.sink=only_default\n"
+    assert parse_wireplumber_default_sink(fallback_only) == "only_default"
+    assert parse_wireplumber_default_sink("") == ""
+}
+
+test "inspect_path_shadowing suppresses warning for identical canonical symlinks and warns on distinct targets" {
+    provide { std.sys.SystemFs } {
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-shadow")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let d1 = std.path.join(td.path(), "bin1")
+        let d2 = std.path.join(td.path(), "bin2")
+        let d3 = std.path.join(td.path(), "bin3")
+        std.sys.Fs.make_dir_all(d1)?
+        std.sys.Fs.make_dir_all(d2)?
+        std.sys.Fs.make_dir_all(d3)?
+
+        let real1 = std.path.join(d1, "sap")
+        let real3 = std.path.join(d3, "other-sap")
+        std.sys.write_text(real1, "#!/bin/sh\n")?
+        std.sys.write_text(real3, "#!/bin/sh\n")?
+        let link1 = std.path.join(d1, "steam-auto-run")
+        let link2 = std.path.join(d2, "steam-auto-run")
+        std.sys.Fs.symlink(real1, link1)?
+        std.sys.Fs.symlink(real1, link2)?
+
+        let same_rep = inspect_path_shadowing("steam-auto-run", "${d1}:${d2}")
+        assert same_rep.matches.len() == 2
+        assert same_rep.canonical_targets.len() == 1
+        assert !same_rep.has_conflict
+
+        let link3 = std.path.join(d3, "steam-auto-run")
+        std.sys.Fs.symlink(real3, link3)?
+        let diff_rep = inspect_path_shadowing("steam-auto-run", "${d1}:${d3}")
+        assert diff_rep.matches.len() == 2
+        assert diff_rep.canonical_targets.len() == 2
+        assert diff_rep.has_conflict
+    }
+}

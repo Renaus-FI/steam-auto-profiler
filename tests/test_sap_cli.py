@@ -227,6 +227,177 @@ class SapCliTests(unittest.TestCase):
             self.assertEqual(res_diff.returncode, 0, res_diff.stderr)
             self.assertIsInstance(json.loads(res_diff.stdout), list)
 
+    def test_v31_stats_recovery_doctor_fix_path_shadow_and_live_sink(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            env_sync = self._isolated_env(tmp_path)
+            # 1. Cold seed isolated machine.db once
+            r_seed = subprocess.run(
+                [str(SAP), "db", "sync", "--json"],
+                env=env_sync,
+                text=True,
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+            self.assertEqual(r_seed.returncode, 0, r_seed.stderr)
+
+            # 2. Warm path hits db=hit; SAP_NO_CACHE=1 hits db=volatile-refresh; SAP_FORCE_DB_REBUILD=1 rebuilds
+            env_warm = {**env_sync, "SAP_NO_CACHE": "0", "SAP_FORCE_DB_REBUILD": "0"}
+            r_warm = subprocess.run(
+                [str(SAP), "run", "--dry-run", "--json", "1091500"],
+                env=env_warm,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            warm_doc = json.loads(r_warm.stdout)
+            self.assertTrue(warm_doc["cache_status"].startswith("db=hit"), warm_doc["cache_status"])
+
+            env_vol = {**env_sync, "SAP_NO_CACHE": "1", "SAP_FORCE_DB_REBUILD": "0"}
+            r_vol = subprocess.run(
+                [str(SAP), "run", "--dry-run", "--json", "1091500"],
+                env=env_vol,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            vol_doc = json.loads(r_vol.stdout)
+            self.assertTrue(vol_doc["cache_status"].startswith("db=volatile-refresh"), vol_doc["cache_status"])
+
+            # 3. umu-run / GAMEID context sets launcher_client == "umu"
+            env_umu = {**env_warm, "GAMEID": "umu-1091500"}
+            env_umu.pop("SteamAppId", None)
+            r_umu = subprocess.run(
+                [str(SAP), "run", "--dry-run", "--json"],
+                env=env_umu,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            umu_doc = json.loads(r_umu.stdout)
+            self.assertEqual(umu_doc["appid"], "1091500")
+            self.assertEqual(umu_doc["launcher_client"], "umu")
+
+            # 4. Live WirePlumber default-nodes / SAP_DEFAULT_AUDIO_SINK switching
+            r_spk = subprocess.run(
+                [str(SAP), "run", "--dry-run", "--json", "1091500"],
+                env={**env_warm, "SAP_DEFAULT_AUDIO_SINK": "synthetic_speaker_sink"},
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            spk_doc = json.loads(r_spk.stdout)
+            self.assertEqual(spk_doc["spatial_audio"]["enabled"], 0)
+            self.assertEqual(spk_doc["spatial_audio"]["openal_mode"], "speakers-basic")
+
+            wp_dir = tmp_path / "home" / ".local" / "state" / "wireplumber"
+            wp_dir.mkdir(parents=True, exist_ok=True)
+            (wp_dir / "default-nodes").write_text(
+                "[default-nodes]\ndefault.configured.audio.sink=synthetic_headphone_sink\n",
+                encoding="utf-8",
+            )
+            env_hp = {**env_warm, "SAP_DEFAULT_AUDIO_SINK": "synthetic_headphone_sink"}
+            r_hp = subprocess.run(
+                [str(SAP), "run", "--dry-run", "--json", "1091500"],
+                env=env_hp,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            hp_doc = json.loads(r_hp.stdout)
+            self.assertEqual(hp_doc["spatial_audio"]["sink"], "synthetic_headphone_sink")
+            self.assertEqual(hp_doc["spatial_audio"]["openal_mode"], "headphones-hrtf")
+
+            # 5. sap stats --json and sap recovery list/clear
+            r_stats = subprocess.run(
+                [str(SAP), "stats", "--json"],
+                env=env_warm,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            st_doc = json.loads(r_stats.stdout)
+            self.assertIn("total_launches", st_doc)
+            self.assertIn("median_resolve_us", st_doc)
+
+            r_rl = subprocess.run(
+                [str(SAP), "recovery", "list", "--json"],
+                env=env_warm,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertIsInstance(json.loads(r_rl.stdout), list)
+
+            r_rc = subprocess.run(
+                [str(SAP), "recovery", "clear", "1091500", "--json"],
+                env=env_warm,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertEqual(json.loads(r_rc.stdout)["appid"], "1091500")
+
+            r_ra = subprocess.run(
+                [str(SAP), "recovery", "clear", "--all", "--json"],
+                env=env_warm,
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertEqual(json.loads(r_ra.stdout)["scope"], "all")
+
+            # 6. sap doctor --fix --json with realpath PATH shadowing (shared target OK vs distinct target conflict)
+            bin_a = tmp_path / "bin_a"
+            bin_b = tmp_path / "bin_b"
+            bin_c = tmp_path / "bin_c"
+            for d in (bin_a, bin_b, bin_c):
+                d.mkdir()
+            (bin_a / "steam-auto-run").symlink_to(SAP)
+            (bin_b / "steam-auto-run").symlink_to(SAP)
+            r_doc_same = subprocess.run(
+                [str(SAP), "doctor", "--fix", "--json"],
+                env={**env_warm, "PATH": f"{bin_a}:{bin_b}"},
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=20,
+            )
+            doc_same = json.loads(r_doc_same.stdout)
+            self.assertEqual(doc_same["version"], "3.1.0")
+            self.assertEqual(doc_same["db_integrity"], "ok")
+            self.assertEqual(
+                [c for c in doc_same["path_conflicts"] if c["command"] == "steam-auto-run"],
+                [],
+            )
+
+            other_bin = bin_c / "other-launcher"
+            other_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            other_bin.chmod(0o755)
+            (bin_c / "steam-auto-run").symlink_to(other_bin)
+            r_doc_diff = subprocess.run(
+                [str(SAP), "doctor", "--json"],
+                env={**env_warm, "PATH": f"{bin_a}:{bin_c}"},
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=20,
+            )
+            doc_diff = json.loads(r_doc_diff.stdout)
+            self.assertTrue(
+                any(c["command"] == "steam-auto-run" and c["has_conflict"] for c in doc_diff["path_conflicts"])
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

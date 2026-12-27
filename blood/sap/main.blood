@@ -1,22 +1,54 @@
 namespace sap
 
-/// Unified multi-call native entrypoint for steam-auto-profiler v3.0 (Blood).
+/// Unified multi-call native entrypoint for steam-auto-profiler v3.1 (Blood).
 /// Strictly catches and formats all errors at the CLI boundary.
+/// Warm `run` invocations finish without initializing std.tasks.PoolTasks.
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks } {
-        let rc: u8 = try {
-            run_main()?
-        } catch {
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("sap: I/O error at ${path}: $kind")
-                1u8
-            }
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        let rc_opt = run_main_fast()
+        if rc_opt is .Some(rc) {
+            return rc
         }
-        rc
+        provide { std.tasks.PoolTasks } {
+            run_main_with_tasks()
+        }
     }
 }
 
-priv fn run_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+/// Fast path that executes without PoolTasks (version, help, bench, clean-shaders, warm run).
+priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    let argv0 = resolve_argv0_name()
+    let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
+
+    match sub {
+        "version" | "--version" | "-V" => {
+            write_stdout("sap ${sap_core.VERSION} (steam-auto-profiler v3.1 in Blood)\n")
+            return .Some(0u8)
+        }
+        "help" | "--help" | "-h" => {
+            print_sap_help()
+            return .Some(0u8)
+        }
+        "bench" => return .Some(cmd_bench(rest.view_of()))
+        _ => ()
+    }
+
+    let paths = sap_probe.resolve_host_paths()
+    match sub {
+        "clean-shaders" => return .Some(cmd_clean_shaders(paths, rest.view_of()))
+        "stats" => return .Some(cmd_stats(paths, rest.view_of()))
+        "recovery" => return .Some(cmd_recovery(paths, rest.view_of()))
+        "run" => {
+            let reg = sap_probe.load_rules_merged(paths, "")
+            return cmd_run_warm_opt(paths, reg, rest.view_of())
+        }
+        _ => ()
+    }
+    .None
+}
+
+priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let args = std.os.args()
     let argv0 = resolve_argv0_name()
     let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
@@ -25,63 +57,219 @@ priv fn run_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.s
 
     match sub {
         "run" => cmd_run(paths, reg, rest.view_of())
+        "doctor" => cmd_doctor(paths, reg, rest.view_of())
         "vr-run" => cmd_vr_run(paths, reg, rest.view_of())
         "detect" => cmd_detect(paths, reg, rest.view_of())
-        "db" => cmd_db(paths, reg, rest.view_of())
-        "bench" => cmd_bench(rest.view_of())
-        "clean-shaders" => cmd_clean_shaders(paths, rest.view_of())
         "sync" => cmd_sync(paths, reg, rest.view_of())
         "proton-update" => cmd_proton_update(paths, reg, rest.view_of())
-        "tui" => {
-            let loc = std.sys.Env.var("LC_ALL") ?? (std.sys.Env.var("LANG") ?? "en")
-            let lang = sap_tui.detect_initial_lang(loc)
-            let (mf, _, _) = load_facts_for_appid(paths, reg, "")
-            let games: Vec<sap_db.GameRow> = []
-            let recs: Vec<sap_db.RecoveryRow> = []
-            let tel: Vec<sap_db.TelemetryRow> = []
-            let chg: Vec<sap_db.ChangelogRow> = []
-            let _ = try {
-                provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
-                    let _ = try sap_db.init_schema()
-                    games = (try sap_db.list_games()).ok() ?? []
-                    recs = (try sap_db.list_recovery_states()).ok() ?? []
-                    tel = (try sap_db.list_telemetry(25)).ok() ?? []
-                    chg = (try sap_db.list_changelog(25)).ok() ?? []
-                    true
-                }
-            }
-            let summary: Vec<str> = [
-                "Kernel: ${mf.kernel}",
-                "GPU: ${mf.gpu_name} | pin=${mf.gpu_select_token}",
-                "sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})",
-                "PipeWire: ${mf.audio_sink_name} (${mf.audio_form_factor.as_str()})",
-                "Display: ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz HDR=${mf.hdr_state}",
-            ]
-            let st = sap_tui.build_tui_state(lang, mf, games.view_of(), recs.view_of(), tel.view_of(), chg.view_of(), summary.view_of())
-            sap_tui.run_tui(mut st)
-        }
-        "version" | "--version" | "-V" => {
-            write_stdout("sap ${sap_core.VERSION} (steam-auto-profiler v3.0 in Blood)\n")
-            0u8
-        }
-        "help" | "--help" | "-h" => {
-            write_stdout("sap ${sap_core.VERSION} — steam-auto-profiler v3.0 multi-call Blood binary\n\n")
-            write_stdout("Subcommands (or invoke via symlink argv[0]):\n")
-            write_stdout("  run            (steam-auto-run)           Pre-launch orchestrator, --dry-run, --explain, --doctor\n")
-            write_stdout("  vr-run         (vr-run)                   Isolated WiVRn/XRizer VR launcher\n")
-            write_stdout("  detect         (steam-auto-detect)        Game/upscaler/anti-cheat classifier\n")
-            write_stdout("  db             sync|inspect|diff          Self-updating machine.db SQLite knowledge base\n")
-            write_stdout("  bench          (steam-auto-bench)         SIMD MangoHud CSV A/B comparator\n")
-            write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
-            write_stdout("  sync           (steam-auto-sync)          Span-accurate VDF LaunchOptions sync\n")
-            write_stdout("  proton-update  (steam-auto-proton-update) Proton-CachyOS tracker (host curl/gh + sha512sum)\n")
-            write_stdout("  tui                                       Native Blood terminal UI (EN + RU)\n")
-            write_stdout("  version                                   Print version\n")
-            0u8
-        }
+        "db" => cmd_db(paths, reg, rest.view_of())
+        "tui" => run_tui_entry(paths, reg)
         other => {
             write_stderr("sap: unknown subcommand '${other}' (run 'sap help')")
             2u8
         }
     }
+}
+
+priv fn print_sap_help() needs { std.sys.Stdio } {
+    write_stdout("sap ${sap_core.VERSION} — steam-auto-profiler v3.1 multi-call Blood binary\n\n")
+    write_stdout("Subcommands (or invoke via symlink argv[0]):\n")
+    write_stdout("  run            (steam-auto-run)           Pre-launch orchestrator, --dry-run, --explain, --doctor\n")
+    write_stdout("  vr-run         (vr-run)                   Isolated WiVRn/XRizer VR launcher\n")
+    write_stdout("  detect         (steam-auto-detect)        Game/upscaler/anti-cheat classifier\n")
+    write_stdout("  db             sync|inspect|diff          Self-updating machine.db SQLite knowledge base\n")
+    write_stdout("  stats          [--json] [--limit N]       Launch telemetry, median overhead, and recent diffs\n")
+    write_stdout("  recovery       list|clear <APPID|--all>   Inspect and reset crash-recovery tiers\n")
+    write_stdout("  doctor         [--fix] [--json]           System audit, drift check, and user-space repair\n")
+    write_stdout("  bench          (steam-auto-bench)         SIMD MangoHud CSV A/B comparator\n")
+    write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
+    write_stdout("  sync           (steam-auto-sync)          Span-accurate VDF LaunchOptions sync\n")
+    write_stdout("  proton-update  (steam-auto-proton-update) Proton-CachyOS tracker (host curl/gh + sha512sum)\n")
+    write_stdout("  tui                                       Native Blood terminal UI (EN + RU)\n")
+    write_stdout("  version                                   Print version\n")
+}
+
+priv fn run_tui_worker(
+    cmd_ch: std.sync.Channel<sap_tui.TuiCommand>,
+    move w_inbox: std.sync.Sink<sap_tui.Msg>,
+    w_waker: terminal.Waker,
+    w_sap_bin: str,
+    w_paths: sap_probe.HostPaths,
+    w_user: str,
+    w_host: str,
+    w_sinks: Vec<str>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, terminal.TermWakeSys } {
+    while true {
+        let cmd = cmd_ch.recv() catch { _ => break }
+        match cmd {
+            .None => ()
+            .SyncDb => {
+                let out = sap_probe.run_cmd_capture(w_sap_bin, ["db", "sync", "--json"], 30)
+                let msg_txt = if !out.is_empty() {
+                    let cur = std.json.Cursor.new(out)
+                    let ms = cur.u64_or("elapsed_ms", 0) catch { _ => 0 }
+                    let gc = cur.u64_or("games_count", 0) catch { _ => 0 }
+                    let pc = cur.u64_or("packages_count", 0) catch { _ => 0 }
+                    "DB synced in ${ms}ms (${gc} games, ${pc} pkgs)"
+                } else {
+                    "sap db sync failed"
+                }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
+                let _ = w_waker.wake()
+            }
+            .DoctorFix => {
+                let out = sap_probe.run_cmd_capture(w_sap_bin, ["doctor", "--fix", "--json"], 30)
+                let msg_txt = if !out.is_empty() {
+                    let cur = std.json.Cursor.new(out)
+                    let pruned = cur.u64_or("fixed_stale_recoveries", 0) catch { _ => 0 }
+                    let links = cur.u64_or("fixed_symlinks", 0) catch { _ => 0 }
+                    let integ = cur.str_or("db_integrity", "ok") catch { _ => "ok" }
+                    "doctor --fix ok: pruned=${pruned}, db=${integ}, links=${links}"
+                } else {
+                    "sap doctor --fix failed"
+                }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
+                let _ = w_waker.wake()
+            }
+            .SaveProfile { appid, toggles } => {
+                let msg_txt = try {
+                    let p = sap_tui.persist_profile_toggles(w_paths.config_home, appid, toggles)?
+                    "Saved ${p}"
+                } catch { _ => "Failed saving profile for ${appid}" }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
+                let _ = w_waker.wake()
+            }
+            .ClearRecovery { appid } => {
+                let msg_txt = try {
+                    provide { sql.sqlite.Open(w_paths.db_path, sap_db.local_open_options()) } {
+                        let ok = sap_tui.clear_tui_recovery(appid)?
+                        if ok { "Cleared recovery state for ${appid}" } else { "No recovery state stored for ${appid}" }
+                    }
+                } catch { _ => "Failed clearing recovery for ${appid}" }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: appid })
+                let _ = w_waker.wake()
+            }
+            .ExportDiag { out_path, raw } => {
+                let msg_txt = try {
+                    sap_tui.export_tui_diag(out_path, raw, w_user, w_host, w_sinks.view_of())?
+                    "Exported sanitized diagnostics to ${out_path}"
+                } catch { _ => "Failed exporting diagnostics to ${out_path}" }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
+                let _ = w_waker.wake()
+            }
+        }
+    }
+    std.sync.Sink.release(move w_inbox)
+}
+
+priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+    let loc = std.sys.Env.var("LC_ALL") ?? (std.sys.Env.var("LANG") ?? "en")
+    let lang = sap_tui.detect_initial_lang(loc)
+    let (mf, _, _, _) = sap_probe.load_run_context_fast(paths, reg, "")
+    let games: Vec<sap_db.GameRow> = []
+    let recs: Vec<sap_db.RecoveryRow> = []
+    let tel: Vec<sap_db.TelemetryRow> = []
+    let chg: Vec<sap_db.ChangelogRow> = []
+    let stats_line = ""
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            let _ = try sap_db.init_schema()
+            games = (try sap_db.list_games()).ok() ?? []
+            recs = (try sap_db.list_recovery_states()).ok() ?? []
+            tel = (try sap_db.list_telemetry(25)).ok() ?? []
+            chg = (try sap_db.list_changelog(25)).ok() ?? []
+            if (try sap_db.compute_stats(10)) is .Ok(sr) {
+                stats_line = "Launches: ${sr.total_launches} total | ${sr.total_crashes} crashes | median=${sr.median_resolve_us}us | games=${sr.indexed_games} | pkgs=${sr.indexed_packages}"
+            }
+            true
+        }
+    }
+
+    // Load existing saved per-game profile toggles for Tab 2 live badges.
+    let saved_profiles: Vec<(str, sap_tui.ProfileToggleState)> = []
+    let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
+    let pentries = std.sys.Fs.list(pdir) catch { _ => [] }
+    for pi in 0..pentries.len() {
+        let fname = pentries[pi].name
+        if fname.ends_with(".env") && fname.len() > 4 {
+            let aid = sap_core.normalize_appid(fname[0..(fname.len() - 4)])
+            if !aid.is_empty() {
+                let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
+                if !txt.is_empty() {
+                    saved_profiles.push((aid, sap_tui.profile_toggles_from_env(txt)))
+                }
+            }
+        }
+    }
+
+    let blood_ver = ""
+    if sap_probe.find_blood_binary(paths) is .Some(bb) {
+        blood_ver = sap_probe.run_cmd_capture(bb, ["--version"], 3).trim()
+    }
+
+    let rules_audit: Vec<str> = []
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    if roots.len() > 0 {
+        let builds = sap_probe.probe_proton_builds(roots[0])
+        for bi in 0..builds.len() {
+            let b = builds[bi]
+            if sap_core.contains_ci(b.slot_name, "cachyos") && !sap_core.contains_ci(b.slot_name, "native") {
+                let p_path = "${b.install_path}/proton"
+                let p_txt = std.sys.Fs.read_text(p_path) catch { _ => "" }
+                if !p_txt.is_empty() {
+                    let dr = sap_core.audit_proton_contract(reg, b.slot_name, p_path, p_txt)
+                    rules_audit.push("[OK] ${dr.slot_name}: ${dr.managed_present.len()} managed / ${dr.total_keys} PROTON_* keys")
+                    if dr.unknown_new_keys.len() > 0 {
+                        rules_audit.push("[WARN] New upstream keys: ${std.text.join(dr.unknown_new_keys, ", ")}")
+                    }
+                }
+            }
+        }
+    }
+
+    let summary: Vec<str> = [
+        "DB path:   ${paths.db_path}",
+        "Indexed:   ${games.len()} games | ${recs.len()} active recovery | ${chg.len()} changelog rows",
+    ]
+    let st = sap_tui.build_tui_state_rich(
+        lang, reg, mf, games.view_of(), recs.view_of(), tel.view_of(), chg.view_of(),
+        summary.view_of(), rules_audit.view_of(), saved_profiles.view_of(), blood_ver, stats_line,
+    )
+
+    let wake = terminal.WakeChannel.open()
+    let waker = wake.waker()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<sap_tui.Msg>(32)
+    let inbox_tx = inbox.sink()
+    defer std.sync.Channel.release(inbox)
+    let cmd_ch = std.sync.Channel.new<sap_tui.TuiCommand>(16)
+    let cmd_tx = cmd_ch.sink()
+    defer std.sync.Channel.release(cmd_ch)
+    let user_name = std.sys.Env.var("USER") ?? ""
+    let host_name = std.sys.Env.var("HOSTNAME") ?? sap_probe.read_trimmed("/etc/hostname")
+    let sink_names: Vec<str> = [mf.audio_sink_name.clone(), mf.audio_parent_sink.clone()]
+
+    let sap_self = (try std.sys.Process.self_path()).ok() ?? "sap"
+    let rc: u8 = 0
+    scope {
+        let worker = fork {
+            let shared_inbox = inbox_tx.share()
+            run_tui_worker(
+                cmd_ch,
+                move shared_inbox,
+                waker,
+                sap_self.clone(),
+                paths.clone(),
+                user_name.clone(),
+                host_name.clone(),
+                sink_names.clone(),
+            )
+        }
+        rc = sap_tui.run_tui_with_cmd_sink(mut st, wake, inbox, cmd_tx)
+        cmd_tx.close()
+        std.sync.Sink.release(move cmd_tx)
+        let _ = std.tasks.Task.join_ok(move worker)
+    }
+    std.sync.Sink.release(move inbox_tx)
+    rc
 }

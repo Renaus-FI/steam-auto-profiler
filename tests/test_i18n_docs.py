@@ -1,4 +1,4 @@
-"""Tests for v3.0 EN/RU guides, troubleshooting/FAQ docs, completions, man pages, and AUR packaging."""
+"""Tests for v3.1 EN/RU guides, troubleshooting/FAQ docs, completions, and man pages."""
 
 import re
 import shutil
@@ -42,6 +42,9 @@ OBSOLETE_MARKERS = (
 REQUIRED_V30_MARKERS = (
     "machine.db",
     "sap db",
+    "sap stats",
+    "sap recovery",
+    "--fix",
     "sap tui",
     "share/rules.json",
     "SAP_NO_CACHE=1",
@@ -141,7 +144,7 @@ class I18nDocsAndPackagingTests(unittest.TestCase):
 
     def test_shell_completions_exist_and_parse(self):
         key_flags = {
-            "steam-auto-run": ("--dry-run", "--json", "--explain", "--export-diag", "--doctor", "--clean-stale"),
+            "steam-auto-run": ("--dry-run", "--json", "--explain", "--export-diag", "--doctor", "--fix", "--clean-stale"),
             "steam-auto-detect": ("--inspect", "--json", "--audio-info"),
             "steam-auto-sync": ("--sanitize", "--report", "--keep-backups"),
             "steam-auto-proton-update": ("--toolchain", "--set-toolchain", "--audit-contract"),
@@ -198,53 +201,6 @@ class I18nDocsAndPackagingTests(unittest.TestCase):
                 )
                 self.assertEqual(res.returncode, 0, res.stderr)
                 self.assertEqual(res.stderr.strip(), "", f"groff warnings in {man_f}: {res.stderr}")
-
-    def test_aur_packaging_conventions_and_syntax(self):
-        shellcheck = shutil.which("shellcheck")
-        makepkg = shutil.which("makepkg")
-        aur_root = ROOT / "packaging" / "aur"
-        self.assertTrue((aur_root / "README.md").is_file())
-
-        for pkg in ("steam-auto-profiler", "steam-auto-profiler-git"):
-            pkg_dir = aur_root / pkg
-            pkgbuild = pkg_dir / "PKGBUILD"
-            install_file = pkg_dir / "steam-auto-profiler.install"
-            srcinfo = pkg_dir / ".SRCINFO"
-            for path in (pkgbuild, install_file, srcinfo):
-                self.assertTrue(path.is_file(), f"Missing AUR file: {path}")
-
-            pb_text = pkgbuild.read_text(encoding="utf-8")
-            inst_text = install_file.read_text(encoding="utf-8")
-            si_text = srcinfo.read_text(encoding="utf-8")
-
-            self.assertIn("license=('MIT')", pb_text)
-            for label, txt in ((pkgbuild, pb_text), (install_file, inst_text), (srcinfo, si_text)):
-                self.assertNotIn("/usr/local/", txt, f"Forbidden /usr/local/ in {label}")
-            for label, txt in ((pkgbuild, pb_text), (install_file, inst_text)):
-                for lineno, line in enumerate(txt.splitlines(), 1):
-                    self.assertLess(len(line), 100, f"Line {lineno} >= 100 chars in {label}")
-
-            for script in (pkgbuild, install_file):
-                res = subprocess.run(["bash", "-n", str(script)], text=True, capture_output=True, check=False)
-                self.assertEqual(res.returncode, 0, res.stderr)
-            if shellcheck:
-                res_pb = subprocess.run(
-                    [shellcheck, "-s", "bash", "-e", "SC2034,SC2154,SC2164", str(pkgbuild)],
-                    text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(res_pb.returncode, 0, res_pb.stdout + res_pb.stderr)
-                res_in = subprocess.run(
-                    [shellcheck, "-s", "bash", str(install_file)],
-                    text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(res_in.returncode, 0, res_in.stdout + res_in.stderr)
-            if makepkg:
-                res_si = subprocess.run(
-                    [makepkg, "--printsrcinfo"],
-                    cwd=pkg_dir, text=True, capture_output=True, check=False,
-                )
-                self.assertEqual(res_si.returncode, 0, res_si.stderr)
-                self.assertEqual(res_si.stdout, si_text, f".SRCINFO out of sync in {pkg_dir}")
 
 
 if __name__ == "__main__":

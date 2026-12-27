@@ -190,6 +190,27 @@ CREATE TABLE IF NOT EXISTS save_backups (
     status TEXT NOT NULL,
     detail TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS bench_sessions (
+    appid TEXT PRIMARY KEY,
+    stage TEXT NOT NULL,
+    label_a TEXT NOT NULL,
+    env_a TEXT NOT NULL,
+    label_b TEXT NOT NULL,
+    env_b TEXT NOT NULL,
+    run_a_csv TEXT NOT NULL,
+    run_a_json TEXT NOT NULL,
+    allow_anticheat INTEGER NOT NULL,
+    armed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bench_run_stats (
+    run_id INTEGER PRIMARY KEY,
+    avg_ms REAL NOT NULL,
+    var_ms REAL NOT NULL,
+    median_ms REAL NOT NULL,
+    p95_ms REAL NOT NULL
+);
 """
 
 @derive(sql.Row, std.Json, Show)
@@ -392,6 +413,29 @@ pub struct SaveBackupRow {
     pub last_backup_at: i64
     pub status: str
     pub detail: str
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct BenchSessionRow {
+    pub appid: str
+    pub stage: str
+    pub label_a: str
+    pub env_a: str
+    pub label_b: str
+    pub env_b: str
+    pub run_a_csv: str
+    pub run_a_json: str
+    pub allow_anticheat: i64
+    pub armed_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct BenchRunStatsRow {
+    pub run_id: i64
+    pub avg_ms: f64
+    pub var_ms: f64
+    pub median_ms: f64
+    pub p95_ms: f64
 }
 
 @derive(Show, std.Json)

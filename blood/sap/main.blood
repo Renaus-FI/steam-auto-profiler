@@ -33,7 +33,8 @@ priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.P
         "--validate-rules" | "validate-rules" => return .Some(cmd_validate_rules(rest.view_of())),
         "bench" => {
             let paths = sap_probe.resolve_host_paths()
-            return .Some(cmd_bench(paths, rest.view_of()))
+            let reg = sap_probe.load_rules_merged(paths, "")
+            return .Some(cmd_bench(paths, reg, rest.view_of()))
         }
         _ => ()
     }
@@ -203,7 +204,7 @@ priv fn print_sap_help() needs { std.sys.Stdio } {
     write_stdout("  stats          [--json] [--limit N]       Launch telemetry, median overhead, and recent diffs\n")
     write_stdout("  recovery       list|clear <APPID|--all>   Inspect and reset crash-recovery tiers\n")
     write_stdout("  doctor         [--fix] [--json]           HDR/LACT/OpenAL/catalog drift audit & repair\n")
-    write_stdout("  bench          [history] [--save]         SIMD MangoHud CSV A/B comparator & history\n")
+    write_stdout("  bench          arm|status|cancel|run|history A/B MangoHud CSV + Welch t-test\n")
     write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
     write_stdout("  clean-prefixes [--report] [--json]        Read-only compatdata/shadercache orphan audit\n")
     write_stdout("  rules          update [--check] [--json]  Schema-validated upstream rules overlay\n")

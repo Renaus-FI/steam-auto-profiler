@@ -9,11 +9,12 @@ pub fn local_open_options() -> sql.sqlite.OpenOptions {
     }
 }
 
-/// Fast read-only bundle loaded from a single bsqlite handle on the warm launch path.
+/// Fast read-only bundle loaded from a single bsqlite handle (or fingerprinted warm cache).
 pub struct WarmRunBundle {
     pub machine: sap_core.MachineFacts
     pub game: Option<sap_core.GameFacts>
     pub recovery: sap_core.RecoveryState
+    pub bench_session: Option<BenchSessionRow> = .None
 }
 
 priv fn cell_str(rows: bsqlite.RowSet, col: u64) -> str {
@@ -73,6 +74,7 @@ priv struct WarmCacheRecord {
     pub machine: sap_core.MachineFacts
     pub game: Option<sap_core.GameFacts>
     pub recovery: sap_core.RecoveryState
+    pub bench_session: Option<BenchSessionRow> = .None
 }
 
 priv fn stat_fp(path: str) -> str needs { std.sys.Fs } {
@@ -139,6 +141,7 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
 
     let game: Option<sap_core.GameFacts> = .None
     let recovery = sap_core.RecoveryState { appid: appid.clone() }
+    let bench_session: Option<BenchSessionRow> = .None
     if !appid.is_empty() {
         let aid_param = [bsqlite.OwnedVal.text(appid)]
         let g_rows = db.query_params(
@@ -220,10 +223,29 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
                 }
             }
         }
+        if (try db.query_params(
+            "SELECT appid, stage, label_a, env_a, label_b, env_b, run_a_csv, run_a_json, allow_anticheat, armed_at FROM bench_sessions WHERE appid = ?1",
+            aid_param,
+        )) is .Ok(bs_rows) {
+            if !bs_rows.is_empty() {
+                bench_session = .Some(BenchSessionRow {
+                    appid: cell_str(bs_rows, 0)
+                    stage: cell_str(bs_rows, 1)
+                    label_a: cell_str(bs_rows, 2)
+                    env_a: cell_str(bs_rows, 3)
+                    label_b: cell_str(bs_rows, 4)
+                    env_b: cell_str(bs_rows, 5)
+                    run_a_csv: cell_str(bs_rows, 6)
+                    run_a_json: cell_str(bs_rows, 7)
+                    allow_anticheat: cell_i64(bs_rows, 8)
+                    armed_at: cell_i64(bs_rows, 9)
+                })
+            }
+        }
         let r_rows = db.query_params(
             "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch FROM recovery_states WHERE appid = ?1",
             aid_param,
-        ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery }) }
+        ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery, bench_session }) }
         if !r_rows.is_empty() {
             recovery = sap_core.RecoveryState {
                 appid: cell_str(r_rows, 0)
@@ -237,7 +259,7 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
             }
         }
     }
-    .Some(WarmRunBundle { machine, game, recovery })
+    .Some(WarmRunBundle { machine, game, recovery, bench_session })
 }
 
 /// Open machine.db via fingerprinted read-through warm sidecar cache (falling back
@@ -258,6 +280,7 @@ pub fn load_warm_bundle_ro(db_path: str, appid: str) -> Option<WarmRunBundle> ne
                         machine: rec.machine
                         game: rec.game
                         recovery: rec.recovery
+                        bench_session: rec.bench_session
                     })
                 }
             }
@@ -275,6 +298,7 @@ pub fn load_warm_bundle_ro(db_path: str, appid: str) -> Option<WarmRunBundle> ne
                     machine: bundle.machine.clone()
                     game: bundle.game.clone()
                     recovery: bundle.recovery.clone()
+                    bench_session: bundle.bench_session.clone()
                 }
                 let encoded = std.json.encode(rec)
                 let tmp = "${cp}.tmp"
@@ -1139,4 +1163,79 @@ pub fn upsert_save_backup(
 
 pub fn list_save_backups() -> Vec<SaveBackupRow> needs { sql.Db } fails { sql.Error } {
     sql"SELECT appid, game_name, last_backup_at, status, detail FROM save_backups ORDER BY last_backup_at DESC".query_as<SaveBackupRow>()?
+}
+
+pub fn record_bench_run_with_stats(
+    appid: str,
+    summary: sap_core.BenchSummary,
+    kernel: str,
+    mesa_version: str,
+    proton_version: str,
+    proton_toolchain: str,
+    sched_ext_ops: str,
+    env_flags: str,
+    now_s: i64,
+) -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    record_bench_run(appid, summary, kernel, mesa_version, proton_version, proton_toolchain, sched_ext_ops, env_flags, now_s)?
+    let run_id = sql.sqlite.Sqlite.last_insert_rowid()?
+    let _ = sql"""
+        INSERT INTO bench_run_stats(run_id, avg_ms, var_ms, median_ms, p95_ms)
+        VALUES($run_id, ${summary.avg_ms}, ${summary.var_ms}, ${summary.median_ms}, ${summary.p95_ms})
+        ON CONFLICT(run_id) DO UPDATE SET
+            avg_ms = excluded.avg_ms,
+            var_ms = excluded.var_ms,
+            median_ms = excluded.median_ms,
+            p95_ms = excluded.p95_ms
+    """.exec()?
+    run_id
+}
+
+pub fn list_bench_run_stats() -> Vec<BenchRunStatsRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT run_id, avg_ms, var_ms, median_ms, p95_ms FROM bench_run_stats ORDER BY run_id DESC".query_as<BenchRunStatsRow>()?
+}
+
+pub fn upsert_bench_session(s: BenchSessionRow) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO bench_sessions(
+            appid, stage, label_a, env_a, label_b, env_b,
+            run_a_csv, run_a_json, allow_anticheat, armed_at
+        ) VALUES(
+            ${s.appid}, ${s.stage}, ${s.label_a}, ${s.env_a}, ${s.label_b}, ${s.env_b},
+            ${s.run_a_csv}, ${s.run_a_json}, ${s.allow_anticheat}, ${s.armed_at}
+        )
+        ON CONFLICT(appid) DO UPDATE SET
+            stage = excluded.stage,
+            label_a = excluded.label_a,
+            env_a = excluded.env_a,
+            label_b = excluded.label_b,
+            env_b = excluded.env_b,
+            run_a_csv = excluded.run_a_csv,
+            run_a_json = excluded.run_a_json,
+            allow_anticheat = excluded.allow_anticheat,
+            armed_at = excluded.armed_at
+    """.exec()?
+}
+
+pub fn get_bench_session(appid: str) -> Option<BenchSessionRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, stage, label_a, env_a, label_b, env_b, run_a_csv, run_a_json, allow_anticheat, armed_at
+        FROM bench_sessions WHERE appid = $appid
+    """.query_opt<BenchSessionRow>()?
+}
+
+pub fn list_bench_sessions() -> Vec<BenchSessionRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, stage, label_a, env_a, label_b, env_b, run_a_csv, run_a_json, allow_anticheat, armed_at
+        FROM bench_sessions ORDER BY armed_at DESC
+    """.query_as<BenchSessionRow>()?
+}
+
+pub fn delete_bench_session(appid: str) -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let _ = sql"DELETE FROM bench_sessions WHERE appid = $appid".exec()?
+    sql.sqlite.Sqlite.changes()?
+}
+
+pub fn delete_all_bench_sessions() -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let _ = sql"DELETE FROM bench_sessions".exec()?
+    sql.sqlite.Sqlite.changes()?
 }

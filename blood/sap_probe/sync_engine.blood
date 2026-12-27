@@ -696,13 +696,12 @@ pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) n
     mf.gamescope_session = (std.sys.Env.var("GAMESCOPE_WAYLAND_DISPLAY") ?? "") != ""
 }
 
-/// Zero-PoolTasks warm launch-path loader (single read-only bsqlite handle).
-/// Returns `.None` when machine.db is missing, unreadable, or SAP_NO_CACHE/SAP_FORCE_DB_REBUILD is set.
-pub fn load_run_context_warm(
+/// Zero-PoolTasks warm launch-path loader (including optional armed bench session).
+pub fn load_run_context_warm_ex(
     paths: HostPaths,
     reg: sap_core.RulesRegistry,
     appid: str,
-) -> Option<(sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str)> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+) -> Option<(sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, Option<sap_db.BenchSessionRow>, str)> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let force_rebuild = (std.sys.Env.var("SAP_FORCE_DB_REBUILD") ?? "0") == "1"
     let no_cache = (std.sys.Env.var("SAP_NO_CACHE") ?? "0") == "1"
     if force_rebuild || no_cache {
@@ -722,10 +721,26 @@ pub fn load_run_context_warm(
         }
     }
     let rec = bundle.recovery
+    let bs = bundle.bench_session
     mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
     let aud = apply_live_audio_switch(paths, mut mf)
     let status = if aud.is_empty() { "db=hit" } else { "db=hit,audio=${aud}" }
-    .Some((mf, gf, rec, status))
+    .Some((mf, gf, rec, bs, status))
+}
+
+/// Zero-PoolTasks warm launch-path loader (single read-only bsqlite handle / warm sidecar).
+/// Returns `.None` when machine.db is missing, unreadable, or SAP_NO_CACHE/SAP_FORCE_DB_REBUILD is set.
+pub fn load_run_context_warm(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+    appid: str,
+) -> Option<(sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str)> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let opt = load_run_context_warm_ex(paths, reg, appid)
+    if opt is .Some(t) {
+        .Some((t.0, t.1, t.2, t.4))
+    } else {
+        .None
+    }
 }
 
 /// Unified fast launch-path loader:

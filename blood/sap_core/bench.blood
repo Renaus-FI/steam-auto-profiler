@@ -1,5 +1,17 @@
 namespace sap_core
 
+/// Exact two-sided Welch's t-test result for independent benchmark runs.
+@derive(Show, std.Json)
+pub struct WelchTest {
+    pub t_stat: f64
+    pub df: f64
+    pub p_value: f64
+    pub significant: bool
+    pub n_a: u64
+    pub n_b: u64
+    pub badge: str
+}
+
 /// Summary statistics computed from a MangoHud CSV frametime log.
 @derive(Show, std.Json)
 pub struct BenchSummary {
@@ -10,14 +22,16 @@ pub struct BenchSummary {
     pub max_fps: f64
     pub low_1_fps: f64
     pub low_01_fps: f64
+    pub p95_ms: f64
     pub p99_ms: f64
     pub avg_ms: f64
+    pub var_ms: f64
     pub median_ms: f64
     pub stutter_spikes: u64
     pub stutter_pct: f64
 }
 
-/// Side-by-side A/B benchmark comparison.
+/// Side-by-side A/B benchmark comparison with Welch's t-test significance.
 @derive(Show, std.Json)
 pub struct BenchComparison {
     pub baseline: BenchSummary
@@ -25,9 +39,209 @@ pub struct BenchComparison {
     pub avg_fps_delta_pct: f64
     pub low_1_delta_pct: f64
     pub low_01_delta_pct: f64
+    pub p95_ms_delta_pct: f64
     pub p99_ms_delta_pct: f64
+    pub median_ms_delta_pct: f64
     pub stutter_spikes_delta_pct: Option<f64>
     pub stutter_pct_delta_pct: Option<f64>
+    pub welch: WelchTest
+}
+
+// === Exact Two-Sided Welch's t-Test (Lanczos lgamma + Lentz betacf) ===
+
+priv const LN_SQRT_2PI: f64 = 0.91893853320467274
+priv const BETA_MAX_ITER: u64 = 300
+priv const BETA_EPS: f64 = 3.0e-14
+priv const BETA_TINY: f64 = 1.0e-300
+pub const WELCH_ALPHA: f64 = 0.05
+
+priv fn lgamma_approx(z: f64) -> f64 {
+    let coeffs: [f64] = [
+        0.99999999999980993,
+        676.5203681218851,
+        -1259.1392167224028,
+        771.3234287776531,
+        -176.6150291621406,
+        12.507343278686905,
+        -0.13857109526572012,
+        9.984369578019572e-6,
+        1.5056327351493116e-7,
+    ]
+    if z < 0.5 {
+        let pi = 3.14159265358979323846
+        let s = std.f64.sin(pi * z)
+        return std.f64.ln(pi) - std.f64.ln(std.f64.abs(s)) - lgamma_approx(1.0 - z)
+    }
+    let zm = z - 1.0
+    let x = coeffs[0]
+    for i in 1..coeffs.len() {
+        x += coeffs[i] / (zm + i.to_f64())
+    }
+    let t = zm + 7.5
+    LN_SQRT_2PI + (zm + 0.5) * std.f64.ln(t) - t + std.f64.ln(x)
+}
+
+priv fn betacf(a: f64, b: f64, x: f64) -> f64 {
+    let qab = a + b
+    let qap = a + 1.0
+    let qam = a - 1.0
+    let c = 1.0
+    let d = 1.0 - qab * x / qap
+    if std.f64.abs(d) < BETA_TINY { d = BETA_TINY }
+    d = 1.0 / d
+    let h = d
+    for m in 1..=BETA_MAX_ITER {
+        let mf = m.to_f64()
+        let m2 = 2.0 * mf
+        let aa = mf * (b - mf) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if std.f64.abs(d) < BETA_TINY { d = BETA_TINY }
+        c = 1.0 + aa / c
+        if std.f64.abs(c) < BETA_TINY { c = BETA_TINY }
+        d = 1.0 / d
+        h = h * d * c
+        let aa2 = -(a + mf) * (qab + mf) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa2 * d
+        if std.f64.abs(d) < BETA_TINY { d = BETA_TINY }
+        c = 1.0 + aa2 / c
+        if std.f64.abs(c) < BETA_TINY { c = BETA_TINY }
+        d = 1.0 / d
+        let del = d * c
+        h = h * del
+        if std.f64.abs(del - 1.0) <= BETA_EPS {
+            break
+        }
+    }
+    h
+}
+
+priv fn regularized_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 { return 0.0 }
+    if x >= 1.0 { return 1.0 }
+    let ln_bt = lgamma_approx(a + b) - lgamma_approx(a) - lgamma_approx(b)
+        + a * std.f64.ln(x) + b * std.f64.ln(1.0 - x)
+    let bt = std.f64.exp(ln_bt)
+    if x < (a + 1.0) / (a + b + 2.0) {
+        bt * betacf(a, b, x) / a
+    } else {
+        1.0 - bt * betacf(b, a, 1.0 - x) / b
+    }
+}
+
+priv fn is_finite_f64(x: f64) -> bool {
+    x == x && std.f64.abs(x) < 1.0e300
+}
+
+priv fn student_t_two_sided_p(t: f64, df: f64) -> f64 {
+    if df <= 0.0 || !(t == t) || !(df == df) { return 1.0 }
+    let t2 = t * t
+    let denom = df + t2
+    if denom <= 0.0 { return 1.0 }
+    let p = regularized_incomplete_beta(df / denom, df / 2.0, 0.5)
+    std.num.clamp(p, 0.0, 1.0)
+}
+
+/// Human-readable statistical confidence badge for Welch's t-test p-value.
+pub fn welch_confidence_badge(p: f64, n_a: u64, n_b: u64) -> str {
+    if n_a < 2 || n_b < 2 {
+        return "ns"
+    }
+    if p < 0.001 { "*** p<0.001" }
+    else if p < 0.01 { "** p<0.01" }
+    else if p < 0.05 { "* p<0.05" }
+    else { "ns" }
+}
+
+/// Exact two-sided Welch's t-test from precomputed means, Bessel-corrected variances, and counts.
+pub fn welch_test_summary(
+    mean_a: f64,
+    var_a: f64,
+    n_a: u64,
+    mean_b: f64,
+    var_b: f64,
+    n_b: u64,
+) -> WelchTest {
+    if n_a < 2 || n_b < 2 {
+        return WelchTest { t_stat: 0.0, df: 0.0, p_value: 1.0, significant: false, n_a, n_b, badge: "ns" }
+    }
+    let na = n_a.to_f64()
+    let nb = n_b.to_f64()
+    let ta = std.num.max(var_a, 0.0) / na
+    let tb = std.num.max(var_b, 0.0) / nb
+    let se2 = ta + tb
+    if !is_finite_f64(mean_a) || !is_finite_f64(mean_b) || !is_finite_f64(se2) {
+        return WelchTest { t_stat: 0.0, df: 0.0, p_value: 1.0, significant: false, n_a, n_b, badge: "ns" }
+    }
+    if !(se2 > 0.0) {
+        let p = if mean_a == mean_b { 1.0 } else { 0.0 }
+        return WelchTest {
+            t_stat: 0.0, df: 0.0, p_value: p, significant: p < WELCH_ALPHA,
+            n_a, n_b, badge: welch_confidence_badge(p, n_a, n_b),
+        }
+    }
+    let t = (mean_a - mean_b) / std.f64.sqrt(se2)
+    let ra = ta / se2
+    let rb = tb / se2
+    let df_denom = (ra * ra) / (na - 1.0) + (rb * rb) / (nb - 1.0)
+    let df = if df_denom > 0.0 { 1.0 / df_denom } else { 0.0 }
+    if !is_finite_f64(t) || !is_finite_f64(df) || df <= 0.0 {
+        return WelchTest { t_stat: 0.0, df: 0.0, p_value: 1.0, significant: false, n_a, n_b, badge: "ns" }
+    }
+    let p = student_t_two_sided_p(t, df)
+    WelchTest {
+        t_stat: t
+        df
+        p_value: p
+        significant: p < WELCH_ALPHA
+        n_a
+        n_b
+        badge: welch_confidence_badge(p, n_a, n_b)
+    }
+}
+
+priv fn sample_mean_shifted(xs: [f64]) -> f64 {
+    let n = xs.len()
+    if n == 0 { return 0.0 }
+    let base = xs[0]
+    let sum = 0.0
+    for i in 1..n { sum += xs[i] - base }
+    base + sum / n.to_f64()
+}
+
+priv fn sample_var_bessel(xs: [f64], mean: f64) -> f64 {
+    let n = xs.len()
+    if n < 2 { return 0.0 }
+    let sq = 0.0
+    for i in 0..n {
+        let d = xs[i] - mean
+        sq += d * d
+    }
+    sq / (n - 1).to_f64()
+}
+
+/// Exact two-sided Welch's t-test directly on two independent frametime sample slices.
+pub fn welch_test_samples(a: [f64], b: [f64]) -> WelchTest {
+    let ma = sample_mean_shifted(a)
+    let mb = sample_mean_shifted(b)
+    let va = sample_var_bessel(a, ma)
+    let vb = sample_var_bessel(b, mb)
+    welch_test_summary(ma, va, a.len(), mb, vb, b.len())
+}
+
+/// Format a p-value concisely (`<0.0001` or 4 decimal places).
+pub fn fmt_p_value(p: f64) -> str {
+    if p < 0.0001 {
+        "<0.0001"
+    } else {
+        let scaled = (std.num.clamp(p, 0.0, 1.0) * 10000.0 + 0.5).to_u64()
+        let whole = scaled / 10000
+        let frac = scaled % 10000
+        let f_s = if frac < 10 { "000${frac}" }
+            else if frac < 100 { "00${frac}" }
+            else if frac < 1000 { "0${frac}" }
+            else { "${frac}" }
+        "${whole}.${f_s}"
+    }
 }
 
 /// SIMD-accelerated byte scanner using std.simd.u8x32.
@@ -155,15 +369,12 @@ pub fn summarize_frametimes(label: str, frametimes_ms: Vec<f64>, stutter_factor:
     if n == 0 {
         return BenchSummary {
             label: label.clone(), samples: 0, avg_fps: 0.0, min_fps: 0.0,
-            max_fps: 0.0, low_1_fps: 0.0, low_01_fps: 0.0, p99_ms: 0.0, avg_ms: 0.0,
-            median_ms: 0.0, stutter_spikes: 0, stutter_pct: 0.0,
+            max_fps: 0.0, low_1_fps: 0.0, low_01_fps: 0.0, p95_ms: 0.0, p99_ms: 0.0,
+            avg_ms: 0.0, var_ms: 0.0, median_ms: 0.0, stutter_spikes: 0, stutter_pct: 0.0,
         }
     }
-    let sum_ms: f64 = 0.0
-    for i in 0..n {
-        sum_ms += sorted[i]
-    }
-    let avg_ms = sum_ms / n.to_f64()
+    let avg_ms = sample_mean_shifted(sorted.view_of())
+    let var_ms = sample_var_bessel(sorted.view_of(), avg_ms)
     let avg_fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 }
 
     sorted.sort_by { a, b =>
@@ -178,6 +389,8 @@ pub fn summarize_frametimes(label: str, frametimes_ms: Vec<f64>, stutter_factor:
     } else {
         (sorted[(n / 2) - 1] + sorted[n / 2]) / 2.0
     }
+    let p95_idx = ((n - 1) * 95) / 100
+    let p95_ms = sorted[p95_idx]
     let p99_idx = ((n - 1) * 99) / 100
     let p99_ms = sorted[p99_idx]
 
@@ -212,8 +425,10 @@ pub fn summarize_frametimes(label: str, frametimes_ms: Vec<f64>, stutter_factor:
         max_fps: if min_ms > 0.0 { 1000.0 / min_ms } else { 0.0 }
         low_1_fps
         low_01_fps
+        p95_ms
         p99_ms
         avg_ms
+        var_ms
         median_ms
         stutter_spikes
         stutter_pct
@@ -229,10 +444,30 @@ priv fn delta_pct(base: f64, cand: f64) -> f64 {
 }
 
 pub fn compare_benchmarks(baseline: BenchSummary, candidate: BenchSummary) -> BenchComparison {
+    let welch = welch_test_summary(
+        baseline.avg_ms, baseline.var_ms, baseline.samples,
+        candidate.avg_ms, candidate.var_ms, candidate.samples,
+    )
+    build_comparison(baseline, candidate, welch)
+}
+
+pub fn compare_benchmarks_with_samples(
+    baseline: BenchSummary,
+    base_samples: [f64],
+    candidate: BenchSummary,
+    cand_samples: [f64],
+) -> BenchComparison {
+    let welch = welch_test_samples(base_samples, cand_samples)
+    build_comparison(baseline, candidate, welch)
+}
+
+priv fn build_comparison(baseline: BenchSummary, candidate: BenchSummary, welch: WelchTest) -> BenchComparison {
     let avg_fps_delta_pct = delta_pct(baseline.avg_fps, candidate.avg_fps)
     let low_1_delta_pct = delta_pct(baseline.low_1_fps, candidate.low_1_fps)
     let low_01_delta_pct = delta_pct(baseline.low_01_fps, candidate.low_01_fps)
+    let p95_ms_delta_pct = delta_pct(baseline.p95_ms, candidate.p95_ms)
     let p99_ms_delta_pct = delta_pct(baseline.p99_ms, candidate.p99_ms)
+    let median_ms_delta_pct = delta_pct(baseline.median_ms, candidate.median_ms)
     let stutter_spikes_delta_pct = delta_pct_opt(baseline.stutter_spikes.to_f64(), candidate.stutter_spikes.to_f64())
     let stutter_pct_delta_pct = delta_pct_opt(baseline.stutter_pct, candidate.stutter_pct)
     BenchComparison {
@@ -241,9 +476,12 @@ pub fn compare_benchmarks(baseline: BenchSummary, candidate: BenchSummary) -> Be
         avg_fps_delta_pct
         low_1_delta_pct
         low_01_delta_pct
+        p95_ms_delta_pct
         p99_ms_delta_pct
+        median_ms_delta_pct
         stutter_spikes_delta_pct
         stutter_pct_delta_pct
+        welch: welch.clone()
     }
 }
 
@@ -259,7 +497,7 @@ priv fn json_opt_pct(x: Option<f64>) -> str {
 }
 
 priv fn format_metrics_json(s: BenchSummary) -> str {
-    "{\"label\": ${std.json.encode(s.label)}, \"metrics\": {\"samples\": ${s.samples}, \"avg_fps\": ${json_num_2dp(s.avg_fps)}, \"min_fps\": ${json_num_2dp(s.min_fps)}, \"max_fps\": ${json_num_2dp(s.max_fps)}, \"low_1pct_fps\": ${json_num_2dp(s.low_1_fps)}, \"low_01pct_fps\": ${json_num_2dp(s.low_01_fps)}, \"p99_ms\": ${json_num_2dp(s.p99_ms)}, \"avg_ms\": ${json_num_2dp(s.avg_ms)}, \"median_ms\": ${json_num_2dp(s.median_ms)}, \"stutter_spikes\": ${s.stutter_spikes}, \"stutter_pct\": ${json_num_2dp(s.stutter_pct)}}}"
+    "{\"label\": ${std.json.encode(s.label)}, \"metrics\": {\"samples\": ${s.samples}, \"avg_fps\": ${json_num_2dp(s.avg_fps)}, \"min_fps\": ${json_num_2dp(s.min_fps)}, \"max_fps\": ${json_num_2dp(s.max_fps)}, \"low_1pct_fps\": ${json_num_2dp(s.low_1_fps)}, \"low_01pct_fps\": ${json_num_2dp(s.low_01_fps)}, \"p95_ms\": ${json_num_2dp(s.p95_ms)}, \"p99_ms\": ${json_num_2dp(s.p99_ms)}, \"avg_ms\": ${json_num_2dp(s.avg_ms)}, \"var_ms\": ${json_num_2dp(s.var_ms)}, \"median_ms\": ${json_num_2dp(s.median_ms)}, \"stutter_spikes\": ${s.stutter_spikes}, \"stutter_pct\": ${json_num_2dp(s.stutter_pct)}}}"
 }
 
 /// Format a single BenchSummary as v2.x-compatible JSON (`schema_version: 1`).
@@ -267,25 +505,31 @@ pub fn format_bench_single_json(s: BenchSummary) -> str {
     "{\"schema_version\": 1, \"baseline\": ${format_metrics_json(s)}}\n"
 }
 
-/// Format a BenchComparison as v2.x-compatible JSON (`schema_version: 1`).
+/// Format a BenchComparison as v2.x-compatible JSON (`schema_version: 1`) with Welch's t-test.
 pub fn format_bench_json(cmp: BenchComparison) -> str {
-    let deltas = "{\"avg_fps\": ${fmt_2dp(cmp.avg_fps_delta_pct)}, \"low_1pct_fps\": ${fmt_2dp(cmp.low_1_delta_pct)}, \"low_01pct_fps\": ${fmt_2dp(cmp.low_01_delta_pct)}, \"p99_ms\": ${fmt_2dp(cmp.p99_ms_delta_pct)}, \"stutter_spikes\": ${json_opt_pct(cmp.stutter_spikes_delta_pct)}, \"stutter_pct\": ${json_opt_pct(cmp.stutter_pct_delta_pct)}}"
-    "{\"schema_version\": 1, \"baseline\": ${format_metrics_json(cmp.baseline)}, \"candidate\": ${format_metrics_json(cmp.candidate)}, \"delta_pct\": ${deltas}}\n"
+    let deltas = "{\"avg_fps\": ${fmt_2dp(cmp.avg_fps_delta_pct)}, \"low_1pct_fps\": ${fmt_2dp(cmp.low_1_delta_pct)}, \"low_01pct_fps\": ${fmt_2dp(cmp.low_01_delta_pct)}, \"p95_ms\": ${fmt_2dp(cmp.p95_ms_delta_pct)}, \"p99_ms\": ${fmt_2dp(cmp.p99_ms_delta_pct)}, \"median_ms\": ${fmt_2dp(cmp.median_ms_delta_pct)}, \"stutter_spikes\": ${json_opt_pct(cmp.stutter_spikes_delta_pct)}, \"stutter_pct\": ${json_opt_pct(cmp.stutter_pct_delta_pct)}}"
+    let w = cmp.welch
+    let w_json = "{\"t_stat\": ${fmt_2dp(w.t_stat)}, \"df\": ${fmt_2dp(w.df)}, \"p_value\": ${w.p_value}, \"significant\": ${if w.significant { "true" } else { "false" }}, \"n_a\": ${w.n_a}, \"n_b\": ${w.n_b}, \"badge\": ${std.json.encode(w.badge)}}"
+    "{\"schema_version\": 1, \"baseline\": ${format_metrics_json(cmp.baseline)}, \"candidate\": ${format_metrics_json(cmp.candidate)}, \"delta_pct\": ${deltas}, \"welch\": ${w_json}}\n"
 }
 
-/// Format a BenchComparison as a compact Markdown table.
+/// Format a BenchComparison as a compact Markdown table with Welch's t-test significance.
 pub fn format_bench_markdown(cmp: BenchComparison) -> str {
     let b = cmp.baseline
     let c = cmp.candidate
+    let w = cmp.welch
     let out = "| Metric | ${b.label} | ${c.label} | Delta |\n"
     out.push("| --- | ---: | ---: | ---: |\n")
     out.push("| Avg FPS | ${fmt_2dp(b.avg_fps)} | ${fmt_2dp(c.avg_fps)} | ${fmt_signed_pct_2dp(cmp.avg_fps_delta_pct)} |\n")
+    out.push("| Median (ms) | ${fmt_2dp(b.median_ms)} | ${fmt_2dp(c.median_ms)} | ${fmt_signed_pct_2dp(cmp.median_ms_delta_pct)} |\n")
     out.push("| 1% Low FPS | ${fmt_2dp(b.low_1_fps)} | ${fmt_2dp(c.low_1_fps)} | ${fmt_signed_pct_2dp(cmp.low_1_delta_pct)} |\n")
     out.push("| 0.1% Low FPS | ${fmt_2dp(b.low_01_fps)} | ${fmt_2dp(c.low_01_fps)} | ${fmt_signed_pct_2dp(cmp.low_01_delta_pct)} |\n")
+    out.push("| P95 Frametime (ms) | ${fmt_2dp(b.p95_ms)} | ${fmt_2dp(c.p95_ms)} | ${fmt_signed_pct_2dp(cmp.p95_ms_delta_pct)} |\n")
     out.push("| P99 Frametime (ms) | ${fmt_2dp(b.p99_ms)} | ${fmt_2dp(c.p99_ms)} | ${fmt_signed_pct_2dp(cmp.p99_ms_delta_pct)} |\n")
     out.push("| Stutter Spikes | ${b.stutter_spikes} | ${c.stutter_spikes} | ${fmt_opt_signed_pct_2dp(cmp.stutter_spikes_delta_pct)} |\n")
     out.push("| Stutter (%) | ${fmt_2dp(b.stutter_pct)}% | ${fmt_2dp(c.stutter_pct)}% | ${fmt_opt_signed_pct_2dp(cmp.stutter_pct_delta_pct)} |\n")
     out.push("| Samples | ${b.samples} | ${c.samples} | - |\n")
+    out.push("| Welch's t-test | t=${fmt_2dp(w.t_stat)} | df=${fmt_1dp(w.df)} | p=${fmt_p_value(w.p_value)} (${w.badge}) |\n")
     out
 }
 

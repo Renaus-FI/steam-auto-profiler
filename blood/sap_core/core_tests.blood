@@ -226,3 +226,39 @@ test "LSFG 4.0 smart auto model, HDR pipeline, VKD3D 3.2+ clean emission, and ba
     assert !should_trigger_auto_save_backup(true, 120, 0, false, false, 60)
     assert !should_trigger_auto_save_backup(false, 120, 0, false, true, 60)
 }
+
+test "welch t-test accuracy and edge cases" {
+    // Clear separation with unequal variances -> highly significant
+    let a: [f64] = [10.0f64, 10.2, 9.8, 10.1, 9.9, 10.3, 9.7, 10.0, 10.1, 9.9]
+    let b: [f64] = [8.0f64, 8.5, 7.5, 8.8, 7.2, 8.4, 7.6, 8.3, 7.7, 8.0]
+    let w_sig = welch_test_samples(a, b)
+    assert w_sig.significant
+    assert w_sig.t_stat > 5.0
+    assert w_sig.df > 9.0 && w_sig.df < 18.0
+    assert w_sig.p_value < 0.001
+    assert w_sig.badge == "*** p<0.001"
+
+    // Identical samples -> not significant, p = 1.0
+    let w_eq = welch_test_samples(a, a)
+    assert !w_eq.significant
+    assert w_eq.p_value > 0.99
+    assert w_eq.badge == "ns"
+
+    // Zero variance, identical vs distinct means
+    let z_same = welch_test_summary(10.0, 0.0, 10, 10.0, 0.0, 10)
+    assert !z_same.significant && z_same.badge == "ns"
+    let z_diff = welch_test_summary(10.0, 0.0, 10, 8.0, 0.0, 10)
+    assert z_diff.significant && z_diff.p_value == 0.0 && z_diff.badge == "*** p<0.001"
+
+    // Insufficient sample count (<2) -> ns
+    let w_tiny = welch_test_samples([10.0f64], [5.0f64, 5.1])
+    assert !w_tiny.significant && w_tiny.badge == "ns"
+
+    // Badge thresholds
+    assert welch_confidence_badge(0.0005, 10, 10) == "*** p<0.001"
+    assert welch_confidence_badge(0.005, 10, 10) == "** p<0.01"
+    assert welch_confidence_badge(0.03, 10, 10) == "* p<0.05"
+    assert welch_confidence_badge(0.08, 10, 10) == "ns"
+    assert fmt_p_value(0.00001) == "<0.0001"
+    assert fmt_p_value(0.0234) == "0.0234"
+}

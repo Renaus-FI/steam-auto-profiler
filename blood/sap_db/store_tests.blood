@@ -197,7 +197,7 @@ test "v1 to v2 schema migration preserves existing rows and adds intelligence ta
             "1091500",
             sap_core.BenchSummary {
                 label: "gcc", samples: 100, avg_fps: 120.5, min_fps: 60.0, max_fps: 160.0,
-                low_1_fps: 92.3, low_01_fps: 78.1, p99_ms: 10.8, avg_ms: 8.3, median_ms: 8.1,
+                low_1_fps: 92.3, low_01_fps: 78.1, p95_ms: 9.8, p99_ms: 10.8, avg_ms: 8.3, var_ms: 0.4, median_ms: 8.1,
                 stutter_spikes: 1, stutter_pct: 1.0,
             },
             "7.4.0", "27.0", "11.0-slr", "gcc", "cake", "HDR=1", 200,

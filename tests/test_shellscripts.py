@@ -31,8 +31,8 @@ class ShellScriptTests(unittest.TestCase):
             sorted(script for script in (ROOT / "bin").glob("*") if _is_shell_script(script))
         )
         self.assertIn(ROOT / "bin" / "vr-run", scripts)
+        self.assertIn(ROOT / "bin" / "steam-auto-sync", scripts)
         self.assertNotIn(ROOT / "bin" / "steam-auto-ui", scripts)
-        self.assertNotIn(ROOT / "bin" / "steam-auto-sync", scripts)
         result = subprocess.run(
             [shellcheck, *[str(script) for script in scripts]],
             text=True,

@@ -1,0 +1,666 @@
+namespace sap_probe
+
+@derive(Show, std.Json)
+pub struct DisplayInfo {
+    pub output: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub hz: u16 = 60
+    pub vrr_state: str = "unknown"
+    pub hdr_state: str = "unknown"
+    pub sdr_nits: u64 = 0
+    pub peak_nits: u64 = 0
+    pub wcg_enabled: bool = false
+}
+
+@derive(Show, std.Json)
+pub struct AudioInfo {
+    pub pipewire_active: bool = false
+    pub clock_rate: u64 = 48000
+    pub clock_quantum: u64 = 256
+    pub default_sink: str = ""
+    pub parent_sink: str = ""
+    pub default_source: str = ""
+    pub form_factor: sap_core.AudioFormFactor = .Unknown
+    pub reason: str = "unknown"
+}
+
+@derive(Show, std.Json)
+pub struct VulkanInfoCaps {
+    pub api_major: u64 = 1
+    pub api_minor: u64 = 4
+    pub driver_info: str = ""
+    pub has_anti_lag: bool = false
+    pub has_descriptor_heap: bool = false
+    pub has_descriptor_buffer: bool = false
+    pub has_present_timing: bool = false
+    pub has_present_wait2: bool = false
+    pub has_video_decode: bool = false
+    pub has_video_encode: bool = false
+}
+
+@derive(Show, std.Json)
+pub struct ProtonBuildInfo {
+    pub slot_name: str
+    pub install_path: str
+    pub display_name: str
+    pub version: str
+    pub toolchain: str
+    pub is_slr: bool
+    pub env_switches: Vec<str> = []
+}
+
+@derive(Show, std.Json)
+pub struct VrInfo {
+    pub backend: str = ""
+    pub openxr_runtime: str = ""
+    pub openvr_compat: str = ""
+    pub encoder_summary: str = ""
+    pub service_active: bool = false
+    pub socket_path: str = ""
+    pub vr_mode_path: str = ""
+}
+
+/// Run a short read-only host command with timeout and return stdout on success ("" on error).
+pub fn run_cmd_capture(program: str, args: [str], timeout_secs: u64) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    std.sys.timeout(mut cmd, timeout_secs * 1000000000)
+    let out = std.sys.Process.run_status(cmd) catch { _ => return "" }
+    match out.status {
+        .Code { code } if code == 0 => out.stdout
+        _ => ""
+    }
+}
+
+/// Probe active Wayland/X11 display via kscreen-doctor -o (fallback wlr-randr / xrandr).
+pub fn probe_display() -> DisplayInfo needs { std.sys.Process } {
+    let info = DisplayInfo {}
+    let kd = run_cmd_capture("kscreen-doctor", ["-o"], 3)
+    if !kd.is_empty() {
+        return parse_kscreen_doctor(kd)
+    }
+    let wr = run_cmd_capture("wlr-randr", [], 3)
+    if !wr.is_empty() {
+        return parse_wlr_randr(wr)
+    }
+    info
+}
+
+/// Parse kscreen-doctor -o output (stripping ANSI codes).
+pub fn parse_kscreen_doctor(raw: str) -> DisplayInfo {
+    let clean = strip_ansi_simple(raw)
+    let info = DisplayInfo {}
+    let lines = clean.split("\n")
+    let cur_output = ""
+    let is_enabled: bool = false
+    let found_active: bool = false
+    for raw_line in move lines {
+        let line = raw_line.trim()
+        if line.starts_with("Output:") {
+            if found_active { break }
+            let parts = line.split(" ")
+            if parts.len() >= 3 {
+                cur_output = parts[2].trim()
+            }
+            is_enabled = false
+            continue
+        }
+        if line == "enabled" {
+            is_enabled = true
+            info.output = cur_output.clone()
+            continue
+        }
+        if is_enabled && line.starts_with("Modes:") {
+            // Find active mode marked with '*'.
+            let tokens = line.split(" ")
+            for i in 0..tokens.len() {
+                let tok = tokens[i].trim()
+                if tok.contains("*") {
+                    // Format: 2:3440x1440@239.98*
+                    let body = tok.replace("*", "")
+                    let colon = body.find(":") catch { _ => 0 }
+                    let spec = if colon > 0 && colon + 1 < body.len() {
+                        body[(colon + 1)..body.len()].clone()
+                    } else {
+                        body
+                    }
+                    if (try spec.find("@")) is .Ok(at_pos) {
+                        let res = spec[0..at_pos].clone()
+                        let hz_s = spec[(at_pos + 1)..spec.len()].clone()
+                        if (try res.find("x")) is .Ok(xp) {
+                            info.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
+                            info.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
+                        }
+                        let hz_f = std.num.parse_f64(hz_s) catch { _ => 60.0 }
+                        let hz_u = (hz_f + 0.5).to_u64()
+                        if sap_core.check_refresh_hz(hz_u) is .Some(_) {
+                            info.hz = hz_u.to_u16()
+                        }
+                        found_active = true
+                    }
+                }
+            }
+            continue
+        }
+        if is_enabled && line.starts_with("Vrr:") {
+            info.vrr_state = line[4..line.len()].trim()
+        } else if is_enabled && line.starts_with("HDR:") {
+            info.hdr_state = line[4..line.len()].trim()
+        } else if is_enabled && line.starts_with("SDR brightness:") {
+            info.sdr_nits = extract_first_u64(line)
+        } else if is_enabled && line.starts_with("Peak brightness:") {
+            info.peak_nits = extract_first_u64(line)
+        } else if is_enabled && line.starts_with("Wide Color Gamut:") {
+            info.wcg_enabled = line.contains("enabled")
+        }
+    }
+    info
+}
+
+priv fn parse_wlr_randr(raw: str) -> DisplayInfo {
+    let info = DisplayInfo {}
+    let lines = raw.split("\n")
+    for l in move lines {
+        let t = l.trim()
+        if t.contains("current") && t.contains("Hz") && t.contains("px") {
+            let parts = t.split(" ")
+            if parts.len() >= 3 {
+                let res = parts[0]
+                if (try res.find("x")) is .Ok(xp) {
+                    info.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
+                    info.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
+                }
+                let hz_f = std.num.parse_f64(parts[2]) catch { _ => 60.0 }
+                let hz_u = (hz_f + 0.5).to_u64()
+                if sap_core.check_refresh_hz(hz_u) is .Some(_) {
+                    info.hz = hz_u.to_u16()
+                }
+            }
+        }
+    }
+    info
+}
+
+priv fn strip_ansi_simple(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == '[' {
+            i += 2
+            while i < b.len() && !((b[i] >= 'A' && b[i] <= 'Z') || (b[i] >= 'a' && b[i] <= 'z')) {
+                i += 1
+            }
+            if i < b.len() { i += 1 }
+            continue
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+priv fn extract_first_u64(s: str) -> u64 {
+    let b: [u8] = s
+    let i: u64 = 0
+    while i < b.len() && (b[i] < '0' || b[i] > '9') { i += 1 }
+    let start = i
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    if i == start { return 0 }
+    let tok = std.text.from_utf8_slice(b[start..i]) catch { _ => return 0 }
+    std.num.parse_u64(tok) catch { _ => 0 }
+}
+
+/// Probe PipeWire graph via pw-dump (fast fallback to pactl get-default-sink).
+pub fn probe_pipewire() -> AudioInfo needs { std.sys.Process } {
+    let info = AudioInfo {}
+    let dump = run_cmd_capture("pw-dump", [], 4)
+    if dump.is_empty() {
+        let sink = run_cmd_capture("pactl", ["get-default-sink"], 2).trim()
+        if !sink.is_empty() {
+            info.pipewire_active = true
+            info.default_sink = sink
+            info.form_factor = guess_form_factor_from_name(info.default_sink)
+            info.reason = "pactl-fallback"
+        }
+        return info
+    }
+    info.pipewire_active = true
+    parse_pw_dump_summary(dump, mut info)
+    info
+}
+
+/// Lightweight PipeWire default sink lookup for launch-time hot fingerprint check.
+pub fn fast_default_sink() -> str needs { std.sys.Process } {
+    let out = run_cmd_capture("pactl", ["get-default-sink"], 2)
+    out.trim()
+}
+
+priv fn parse_pw_dump_summary(dump: str, mut info: AudioInfo) {
+    let bytes: [u8] = dump
+    let root = std.json.Cursor.new(bytes)
+    while true {
+        let elem = root.next_elem() catch { _ => break }
+        let .Some(obj) = elem else { break }
+        let otype = obj.str_or("type", "") catch { _ => "" }
+        if otype == "PipeWire:Interface:Metadata" {
+            let props_opt = obj.opt_field("props") catch { _ => .None }
+            let mname = if props_opt is .Some(p) {
+                p.str_or("metadata.name", "") catch { _ => "" }
+            } else { "" }
+            let meta_opt = obj.opt_field("metadata") catch { _ => .None }
+            if meta_opt is .Some(arr_in) {
+                let arr = arr_in
+                while true {
+                    let me = arr.next_elem() catch { _ => break }
+                    let .Some(item) = me else { break }
+                    let k = item.str_or("key", "") catch { _ => "" }
+                    if mname == "settings" {
+                        if k == "clock.rate" {
+                            let vs = item.str_or("value", "") catch { _ => "" }
+                            let r = std.num.parse_u64(vs) catch { _ => 0 }
+                            if r > 0 { info.clock_rate = r }
+                        } else if k == "clock.quantum" {
+                            let vs = item.str_or("value", "") catch { _ => "" }
+                            let q = std.num.parse_u64(vs) catch { _ => 0 }
+                            if q > 0 { info.clock_quantum = q }
+                        }
+                    } else if mname == "default" {
+                        if k == "default.audio.sink" {
+                            let v_opt = item.opt_field("value") catch { _ => .None }
+                            if v_opt is .Some(vc) {
+                                let nm = vc.str_or("name", "") catch { _ => "" }
+                                if !nm.is_empty() { info.default_sink = nm }
+                            }
+                        } else if k == "default.audio.source" {
+                            let v_opt = item.opt_field("value") catch { _ => .None }
+                            if v_opt is .Some(vc) {
+                                let nm = vc.str_or("name", "") catch { _ => "" }
+                                if !nm.is_empty() { info.default_source = nm }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if info.default_sink.is_empty() {
+        return
+    }
+    // Second pass over nodes to inspect default sink's form-factor, icon-name, and filter-chain target.
+    let root2 = std.json.Cursor.new(bytes)
+    let sink_link_group = ""
+    let sink_target = ""
+    while true {
+        let elem = root2.next_elem() catch { _ => break }
+        let .Some(obj) = elem else { break }
+        let otype = obj.str_or("type", "") catch { _ => "" }
+        if otype != "PipeWire:Interface:Node" { continue }
+        let info_opt = obj.opt_field("info") catch { _ => .None }
+        let .Some(io) = info_opt else { continue }
+        let p_opt = io.opt_field("props") catch { _ => .None }
+        let .Some(p) = p_opt else { continue }
+        let nname = p.str_or("node.name", "") catch { _ => "" }
+        if nname == info.default_sink {
+            let ff = p.str_or("device.form-factor", "") catch { _ => "" }
+            if !ff.is_empty() {
+                info.form_factor = sap_core.parse_audio_form_factor(ff)
+                info.reason = "form-factor"
+            } else {
+                let icon = p.str_or("device.icon-name", "") catch { _ => "" }
+                if icon.contains("headphone") || icon.contains("headset") {
+                    info.form_factor = .Headphone
+                    info.reason = "icon-name"
+                } else if icon.contains("speaker") {
+                    info.form_factor = .Speaker
+                    info.reason = "icon-name"
+                }
+            }
+            sink_link_group = p.str_or("node.link-group", "") catch { _ => "" }
+            sink_target = p.str_or("target.object", "") catch { _ => "" }
+            break
+        }
+    }
+    // Trace filter-chain downstream target if form-factor was unknown.
+    if !sink_link_group.is_empty() {
+        let root3 = std.json.Cursor.new(bytes)
+        while true {
+            let elem = root3.next_elem() catch { _ => break }
+            let .Some(obj) = elem else { break }
+            if (obj.str_or("type", "") catch { _ => "" }) != "PipeWire:Interface:Node" { continue }
+            let io_opt = obj.opt_field("info") catch { _ => .None }
+            let .Some(io) = io_opt else { continue }
+            let p_opt = io.opt_field("props") catch { _ => .None }
+            let .Some(p) = p_opt else { continue }
+            let mc = p.str_or("media.class", "") catch { _ => "" }
+            let lg = p.str_or("node.link-group", "") catch { _ => "" }
+            if lg == sink_link_group && mc == "Stream/Output/Audio" {
+                let tgt = p.str_or("target.object", "") catch { _ => "" }
+                if !tgt.is_empty() {
+                    info.parent_sink = tgt
+                }
+            }
+        }
+    } else if !sink_target.is_empty() {
+        info.parent_sink = sink_target
+    }
+    if info.form_factor == .Unknown {
+        info.form_factor = guess_form_factor_from_name(info.default_sink)
+        if info.form_factor != .Unknown {
+            info.reason = "name-heuristic"
+        }
+    }
+}
+
+priv fn guess_form_factor_from_name(name: str) -> sap_core.AudioFormFactor {
+    let low = sap_core.to_ascii_lower(name)
+    if low.contains("headphone") || low.contains("headset") || low.contains("earphone") || low.contains("iem") {
+        .Headphone
+    } else if low.contains("speaker") || low.contains("monitor") || low.contains("hifi") {
+        .Speaker
+    } else {
+        .Unknown
+    }
+}
+
+/// Probe active Vulkan extensions via vulkaninfo.
+pub fn probe_vulkan_extensions() -> VulkanInfoCaps needs { std.sys.Process } {
+    let caps = VulkanInfoCaps {}
+    let out = run_cmd_capture("vulkaninfo", [], 5)
+    if out.is_empty() {
+        return caps
+    }
+    if out.contains("VK_AMD_anti_lag") { caps.has_anti_lag = true }
+    if out.contains("VK_EXT_descriptor_heap") { caps.has_descriptor_heap = true }
+    if out.contains("VK_EXT_descriptor_buffer") { caps.has_descriptor_buffer = true }
+    if out.contains("VK_EXT_present_timing") { caps.has_present_timing = true }
+    if out.contains("VK_KHR_present_wait2") { caps.has_present_wait2 = true }
+    if out.contains("VK_KHR_video_decode_queue") { caps.has_video_decode = true }
+    if out.contains("VK_KHR_video_encode_queue") { caps.has_video_encode = true }
+    let lines = out.split("\n")
+    for raw in move lines {
+        let l = raw.trim()
+        if caps.driver_info.is_empty() && l.starts_with("driverInfo") {
+            if (try l.find("=")) is .Ok(eq) {
+                caps.driver_info = l[(eq + 1)..l.len()].trim()
+            }
+        } else if l.starts_with("apiVersion") {
+            if (try l.find("=")) is .Ok(eq) {
+                let v = l[(eq + 1)..l.len()].trim()
+                let parts = v.split(".")
+                if parts.len() >= 2 {
+                    caps.api_major = std.num.parse_u64(parts[0]) catch { _ => 1 }
+                    caps.api_minor = std.num.parse_u64(parts[1]) catch { _ => 4 }
+                }
+            }
+        }
+    }
+    caps
+}
+
+/// Probe VR stack (WiVRn, OpenXR, XRizer, vr-mode).
+pub fn probe_vr_stack(home: str, config_home: str, data_home: str, runtime_dir: str) -> VrInfo needs { std.sys.Fs, std.sys.Process } {
+    let vr = VrInfo {}
+    let user_oxr = "${config_home}/openxr/1/active_runtime.json"
+    let slr_oxr = "${data_home}/wivrn-slr/openxr_wivrn.json"
+    let sys_oxr = "/usr/share/openxr/1/openxr_wivrn.json"
+    if std.sys.Fs.exists(slr_oxr) catch { _ => false } {
+        vr.openxr_runtime = slr_oxr
+        vr.backend = "wivrn"
+    } else if std.sys.Fs.exists(user_oxr) catch { _ => false } {
+        vr.openxr_runtime = user_oxr
+    } else if std.sys.Fs.exists(sys_oxr) catch { _ => false } {
+        vr.openxr_runtime = sys_oxr
+        vr.backend = "wivrn"
+    }
+    if std.sys.Fs.exists("/opt/xrizer") catch { _ => false } {
+        vr.openvr_compat = "/opt/xrizer"
+    } else if std.sys.Fs.exists("${data_home}/xrizer") catch { _ => false } {
+        vr.openvr_compat = "${data_home}/xrizer"
+    }
+    let wcfg = std.sys.Fs.read_text("${config_home}/wivrn/config.json") catch { _ => "" }
+    if !wcfg.is_empty() {
+        let root = std.json.Cursor.new(wcfg)
+        let bits = root.u64_or("bit-depth", 8) catch { _ => 8 }
+        let enc_opt = root.opt_field("encoder") catch { _ => .None }
+        if enc_opt is .Some(ec) {
+            let encoder = ec.str_or("encoder", "auto") catch { _ => "auto" }
+            let codec = ec.str_or("codec", "h265") catch { _ => "h265" }
+            vr.encoder_summary = "${encoder} (${codec}, ${bits}-bit)"
+        }
+    }
+    let sock = "${runtime_dir}/wivrn/comp_ipc"
+    if !runtime_dir.is_empty() && (std.sys.Fs.exists(sock) catch { _ => false }) {
+        vr.socket_path = sock
+        vr.service_active = true
+    } else {
+        let st = run_cmd_capture("systemctl", ["--user", "is-active", "wivrn.service"], 2).trim()
+        vr.service_active = st == "active"
+    }
+    let vrm = "${home}/.local/bin/vr-mode"
+    if std.sys.Fs.exists(vrm) catch { _ => false } {
+        vr.vr_mode_path = vrm
+    }
+    vr
+}
+
+/// Discover all installed Proton compatibility tools and extract supported env switches.
+pub fn probe_proton_builds(steam_root: str) -> Vec<ProtonBuildInfo> needs { std.sys.Fs } {
+    let out: Vec<ProtonBuildInfo> = []
+    let dirs: Vec<str> = ["/usr/share/steam/compatibilitytools.d"]
+    if !steam_root.is_empty() {
+        dirs.push("${steam_root}/compatibilitytools.d")
+    }
+    for i in 0..dirs.len() {
+        let entries = std.sys.Fs.list(dirs[i]) catch { _ => continue }
+        for j in 0..entries.len() {
+            let slot = entries[j].name
+            let full = "${dirs[i]}/${slot}"
+            let ver_txt = read_trimmed("${full}/version")
+            let vdf_txt = std.sys.Fs.read_text("${full}/compatibilitytool.vdf") catch { _ => "" }
+            let disp = slot.clone()
+            let lines = vdf_txt.split("\n")
+            for raw in move lines {
+                if sap_core.extract_vdf_kv_value(raw.trim(), "display_name") is .Some(d) {
+                    disp = sap_core.vdf_unescape(d)
+                }
+            }
+            let manifest = std.sys.Fs.read_text("${full}/toolmanifest.vdf") catch { _ => "" }
+            let is_slr = manifest.contains("require_tool_appid") || sap_core.contains_ci(slot, "slr")
+            let toolchain = if sap_core.contains_ci(ver_txt, "llvm") || sap_core.contains_ci(slot, "llvm") {
+                "llvm"
+            } else {
+                "gcc"
+            }
+            let switches = extract_proton_switches("${full}/proton")
+            out.push(ProtonBuildInfo {
+                slot_name: slot.clone()
+                install_path: full
+                display_name: disp
+                version: ver_txt
+                toolchain
+                is_slr
+                env_switches: switches
+            })
+        }
+    }
+    out
+}
+
+priv fn extract_proton_switches(proton_path: str) -> Vec<str> needs { std.sys.Fs } {
+    let known = [
+        "PROTON_SPATIAL_SOUND", "PROTON_ENABLE_WAYLAND", "PROTON_FSR4_UPGRADE",
+        "PROTON_FSR4_MODEL", "PROTON_FFX4_UPGRADE", "PROTON_MLFG_UPGRADE",
+        "PROTON_USE_WOW64", "PROTON_DXVK_LOWLATENCY", "PROTON_VKD3D_LOWLATENCY",
+        "PROTON_LOCAL_SHADER_CACHE", "PROTON_NATIVE_AGS", "PROTON_USE_OPTISCALER",
+        "PROTON_XESS_UPGRADE", "PROTON_DISCORD_BRIDGE", "LOW_LATENCY_LAYER",
+    ]
+    let out: Vec<str> = []
+    let txt = std.sys.Fs.read_text(proton_path) catch { _ => return out }
+    for k in known {
+        if txt.contains(k) {
+            out.push(k.clone())
+        }
+    }
+    out
+}
+
+/// Discover Steam root directories (native + Flatpak).
+pub fn find_steam_roots(home: str, data_home: str) -> Vec<str> needs { std.sys.Fs } {
+    let candidates = [
+        "${data_home}/Steam",
+        "${home}/.local/share/Steam",
+        "${home}/.steam/steam",
+        "${home}/.steam/root",
+        "${home}/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+    ]
+    let out: Vec<str> = []
+    for c in candidates {
+        if !c.is_empty() && (std.sys.Fs.exists("${c}/steamapps") catch { _ => false }) {
+            let resolved = std.sys.Fs.resolve(c) catch { _ => c.clone() }
+            sap_core.vec_push_unique(mut out, resolved)
+        }
+    }
+    out
+}
+
+/// Discover all Steam library paths from libraryfolders.vdf.
+pub fn discover_library_paths(steam_root: str) -> Vec<str> needs { std.sys.Fs } {
+    let libs: Vec<str> = []
+    if steam_root.is_empty() { return libs }
+    sap_core.vec_push_unique(mut libs, steam_root)
+    let lf = std.sys.Fs.read_text("${steam_root}/steamapps/libraryfolders.vdf") catch { _ => return libs }
+    let parsed = sap_core.parse_library_folders_vdf(lf)
+    for p in move parsed {
+        if std.sys.Fs.exists("${p}/steamapps") catch { _ => false } {
+            sap_core.vec_push_unique(mut libs, p)
+        }
+    }
+    libs
+}
+
+/// Scan a game directory (pruned, bounded depth) for anti-cheat, VR, upscalers, and engines.
+pub fn scan_game_files(install_dir: str, max_depth: u64) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if install_dir.is_empty() { return out }
+    scan_dir_rec(install_dir, "", 0, max_depth, mut out)
+    out
+}
+
+priv fn should_prune_dir(name: str) -> bool {
+    match sap_core.to_ascii_lower(name) {
+        "screenshots" | "saves" | "logs" | "shadercache" | "workshop"
+        | "movies" | "videos" | "localization" | ".git" | "__pycache__" => true
+        _ => false
+    }
+}
+
+priv fn scan_dir_rec(root: str, rel: str, depth: u64, max_depth: u64, mut out: Vec<str>) needs { std.sys.Fs } {
+    if depth > max_depth || out.len() > 2500 {
+        return
+    }
+    let full = if rel.is_empty() { root } else { "${root}/${rel}" }
+    let entries = std.sys.Fs.list(full) catch { _ => return }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let child_rel = if rel.is_empty() { e.name.clone() } else { "${rel}/${e.name}" }
+        match e.kind {
+            .Dir => {
+                if !should_prune_dir(e.name) {
+                    scan_dir_rec(root, child_rel, depth + 1, max_depth, mut out)
+                }
+            }
+            .File | .Symlink => {
+                let low = sap_core.to_ascii_lower(e.name)
+                if low.ends_with(".exe") || low.ends_with(".dll") || low.ends_with(".so")
+                    || low.contains("libopenxr_loader.so") || low.ends_with(".vrmanifest")
+                    || low.ends_with(".pak") || low.ends_with(".ucas") || low.ends_with(".utoc")
+                    || low.ends_with(".pck") || low.ends_with(".x86_64") || low == "dota2"
+                {
+                    out.push(child_rel)
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Discover all installed Steam games + Non-Steam shortcuts (read-only).
+pub fn probe_all_games(
+    reg: sap_core.RulesRegistry,
+    steam_root: str,
+) -> Vec<sap_core.GameFacts> needs { std.sys.Fs } {
+    let out: Vec<sap_core.GameFacts> = []
+    if steam_root.is_empty() { return out }
+    let libs = discover_library_paths(steam_root)
+    let cfg_txt = std.sys.Fs.read_text("${steam_root}/config/config.vdf") catch { _ => "" }
+    let compat_map = sap_core.parse_compat_tool_mapping(cfg_txt)
+
+    for li in 0..libs.len() {
+        let apps_dir = "${libs[li]}/steamapps"
+        let entries = std.sys.Fs.list(apps_dir) catch { _ => continue }
+        for ei in 0..entries.len() {
+            let fname = entries[ei].name
+            if !fname.starts_with("appmanifest_") || !fname.ends_with(".acf") {
+                continue
+            }
+            let acf_txt = std.sys.Fs.read_text("${apps_dir}/${fname}") catch { _ => continue }
+            let .Some(man) = sap_core.parse_appmanifest(acf_txt, libs[li]) else { continue }
+            if sap_core.vec_has_str(reg.ignored_appids.view_of(), man.appid) {
+                continue
+            }
+            let install_dir = "${apps_dir}/common/${man.install_dir}"
+            let files = scan_game_files(install_dir, 8)
+            let gf = sap_core.classify_game_from_files(reg, man.appid, man.name, files.view_of(), "", false)
+            gf.install_dir = install_dir
+            for ci in 0..compat_map.len() {
+                if compat_map[ci].appid == gf.appid {
+                    gf.compat_tool_override = compat_map[ci].tool_name.clone()
+                }
+            }
+            out.push(gf)
+        }
+    }
+
+    // Read-only Non-Steam shortcuts.vdf discovery.
+    let ud_dir = "${steam_root}/userdata"
+    let users = std.sys.Fs.list(ud_dir) catch { _ => [] }
+    for ui in 0..users.len() {
+        let sc_path = "${ud_dir}/${users[ui].name}/config/shortcuts.vdf"
+        let bytes = std.sys.Fs.read(sc_path) catch { _ => continue }
+        let entries = sap_core.parse_shortcuts_vdf_binary(bytes.view_of())
+        for si in 0..entries.len() {
+            let sc = entries[si]
+            let files = if !sc.start_dir.is_empty() {
+                let cleaned = sc.start_dir.replace("\"", "")
+                scan_game_files(cleaned, 4)
+            } else {
+                []
+            }
+            let low_opts = sap_core.to_ascii_lower(sc.launch_options)
+            let sc_vr = low_opts.contains("vr-run") || low_opts.contains(" -vr") || low_opts.contains(" --vr")
+            let gf = sap_core.classify_game_from_files(reg, sc.appid, sc.app_name, files.view_of(), sc.launch_options, sc_vr)
+            gf.is_non_steam = true
+            gf.install_dir = sc.start_dir.replace("\"", "")
+            out.push(gf)
+        }
+    }
+    out
+}
+
+/// Detect user OpenAL Soft config (~/.alsoftrc or ~/.config/alsoft.conf) and whether it forces basic encoding.
+pub fn probe_user_alsoft(home: str, config_home: str) -> (str, bool) needs { std.sys.Fs } {
+    let candidates = ["${home}/.alsoftrc", "${config_home}/alsoft.conf"]
+    for c in candidates {
+        if std.sys.Fs.exists(c) catch { _ => false } {
+            let txt = std.sys.Fs.read_text(c) catch { _ => "" }
+            let low = sap_core.to_ascii_lower(txt)
+            let forces_basic = low.contains("stereo-encoding = basic") || low.contains("stereo-encoding=basic")
+            return (c.clone(), forces_basic)
+        }
+    }
+    ("", false)
+}

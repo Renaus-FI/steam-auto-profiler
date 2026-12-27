@@ -281,7 +281,7 @@ tc qdisc show
 
 ---
 
-## 10. 3-Layer Cache Invalidation & Self-Healing Recovery
+## 10. `machine.db` Refresh & Self-Healing Recovery
 
 ### Symptom
 - Outdated GPU/audio/game classification appears after changing hardware, switching audio outputs, updating Proton, or editing Steam manifests.
@@ -289,16 +289,20 @@ tc qdisc show
 - You need a sanitized diagnostic report to attach to a bug report without leaking personal paths or IDs.
 
 ### Root Cause
-- `steam-auto-detect` caches detection results in three self-invalidating layers (`hw.env`, `audio.env`, `app-<APPID>.env`) under `$XDG_CACHE_HOME/steam-auto-profiler/` with fingerprint headers (`#FP=...`).
-- Escalating 3-stage self-healing persists per-AppID recovery flags in `~/.config/steam-auto-profiler/profiles/<APPID>.env` and state in `$XDG_STATE_HOME/steam-auto-profiler/recovery-<APPID>.state`.
+- In **v3.0 (Blood)**, `sap` maintains a fingerprint-gated SQLite knowledge base at `$XDG_STATE_HOME/steam-auto-profiler/machine.db` (`fp_pacman`, `fp_driver`, `fp_proton`, `fp_games`, `fp_audio`), refreshed automatically by `sap-db-sync.{service,path,timer}` and lazily on launch for PipeWire/HDR changes.
+- Escalating 3-stage self-healing persists per-AppID recovery flags in `machine.db` (`recovery_states` table) and auto-expires when Mesa or Proton upgrades (or after 30 days).
 
 ### Diagnosis
 ```bash
-# Bypass all three cache layers for a single preview
+# Force a full refresh of machine.db and inspect what changed
+sap db sync --force
+sap db diff
+
+# Bypass cached lookups for a single preview
 SAP_NO_CACHE=1 steam-auto-run --dry-run <APPID>
 
-# Inspect active recovery stage and saved profile
-steam-auto-run --inspect <APPID>
+# Inspect active recovery stage and decision trace
+steam-auto-run --explain <APPID>
 steam-auto-run --last-log <APPID>
 ```
 

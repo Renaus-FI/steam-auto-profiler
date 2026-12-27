@@ -1,0 +1,1118 @@
+namespace sap_core
+
+/// Resolve a complete flatscreen launch plan from live MachineFacts, GameFacts,
+/// RulesRegistry, ProfileOverrides, and current RecoveryState.
+/// This function is 100% pure: zero I/O, zero ambient state, deterministic output.
+pub fn resolve_launch_plan(
+    reg: RulesRegistry,
+    m: MachineFacts,
+    g: GameFacts,
+    ov: ProfileOverrides,
+    rec_in: RecoveryState,
+    now_epoch: u64,
+    cache_status: str,
+) -> ResolvedPlan {
+    let t0 = std.perf.now_ns()
+    let rec = apply_recovery_expiry(rec_in, m.proton_version, m.mesa_version, now_epoch)
+    let rule_opt = find_app_rule(reg, g.appid)
+    let plan = ResolvedPlan {
+        schema_version: 1
+        appid: g.appid.clone()
+        game_name: g.name.clone()
+        runtime_target: g.runtime_target.as_str()
+        proton_flavor: if !g.compat_tool_override.is_empty() { g.compat_tool_override.clone() } else { m.proton_flavor.clone() }
+        proton_version: if !g.compat_version_override.is_empty() { g.compat_version_override.clone() } else { m.proton_version.clone() }
+        proton_toolchain: if !g.compat_toolchain_override.is_empty() { g.compat_toolchain_override.clone() } else { m.proton_toolchain.clone() }
+        session: m.session.clone()
+        hdr_state: m.hdr_state.clone()
+        sched_ext: m.sched_ext_ops.clone()
+        profile_source: ov.profile_source.clone()
+        launcher_client: g.launcher_client.clone()
+        game_class: g.game_class.as_str()
+        gpu: m.gpu_vendor.as_str()
+        rdna3: m.gpu_is_rdna3
+        rdna4: m.gpu_is_rdna4
+        cache_status: cache_status.clone()
+        engine_unreal: g.engine_ue
+        engine_godot: g.engine_godot
+        recovery_stage: rec.stage
+        recovery_mode: rec.mode.as_str()
+        recovery_crashes: rec.consecutive_crashes
+        recovery_expired_archived: rec.expired_archived
+        spatial_sink: m.audio_sink_name.clone()
+        spatial_parent: m.audio_parent_sink.clone()
+        spatial_builtin_binaural: g.builtin_binaural
+    }
+
+    let is_native = g.runtime_target == .Native
+    let is_ac = g.game_class == .CompetitiveAnticheat || g.has_anticheat_files
+    let is_vr_title = g.game_class == .Vr || g.is_vr
+    if is_ac {
+        plan.anticheat = 1
+    }
+    if is_native {
+        plan.proton_flavor = "native"
+        plan.proton_version = ""
+    }
+
+    let is_proton_cachyos = !is_native && (
+        contains_ci(plan.proton_flavor, "proton-cachyos")
+        || contains_ci(plan.proton_version, "cachyos")
+    )
+    let is_valve_or_ge = !is_native && !is_proton_cachyos && (
+        contains_ci(plan.proton_flavor, "ge-proton")
+        || contains_ci(plan.proton_flavor, "proton - experimental")
+        || contains_ci(plan.proton_flavor, "proton hotfix")
+        || contains_ci(plan.proton_flavor, "proton 9")
+        || contains_ci(plan.proton_flavor, "proton 10")
+        || contains_ci(plan.proton_flavor, "proton 11")
+    )
+    let is_hunt_594650 = g.appid == "594650"
+
+    // Rule flags
+    let rule_no_be: bool = false
+    let rule_force_xw: bool = false
+    let rule_force_safe_dx12: bool = false
+    let rule_force_cef: bool = false
+    let rule_lock_afmf: bool = false
+    let rule_affected_xw: bool = false
+    let rule_vkd3d_cfg = ""
+    let rule_opti_rdna34: bool = false
+    let rule_issue = ""
+    if rule_opt is .Some(rule) {
+        rule_no_be = rule.no_bleeding_edge
+        rule_force_xw = rule.force_xwayland
+        rule_force_safe_dx12 = rule.force_safedx12
+        rule_force_cef = rule.force_cef_fix
+        rule_lock_afmf = rule.lock_afmf
+        rule_vkd3d_cfg = rule.vkd3d_config.clone()
+        rule_opti_rdna34 = rule.auto_optiscaler_rdna34
+        rule_issue = rule.issue.clone()
+        if rule.default_xwayland_when_affected
+            && !rule.proton_flavor_prefix.is_empty()
+            && contains_ci(plan.proton_flavor, rule.proton_flavor_prefix)
+        {
+            for idx in 0..rule.affected_version_contains.len() {
+                if plan.proton_version.contains(rule.affected_version_contains[idx]) {
+                    rule_affected_xw = true
+                    break
+                }
+            }
+        }
+    }
+
+    // Recovery stage overrides.
+    let conservative = ov.conservative == .On || rec.stage >= 2
+    let safe_baseline = ov.safe_baseline == .On || rec.stage >= 3
+    let stage1_safe_layers = rec.stage >= 1
+    plan.conservative = conservative
+    plan.safe_baseline = safe_baseline
+
+    // Session & XWayland decision.
+    let is_wayland_session = m.session == "wayland"
+    let use_xwayland: bool = !is_wayland_session || rule_force_xw || rule_affected_xw || rec.stage >= 2
+    if ov.xwayland == .On { use_xwayland = true }
+    else if ov.xwayland == .Off && !rule_force_xw && !rule_affected_xw { use_xwayland = false }
+
+    if rule_affected_xw && use_xwayland {
+        plan.guards.push("AppID ${g.appid} (${rule_issue}) guard: XWayland defaulted on Proton-CachyOS ${plan.proton_version}")
+        add_trace(mut plan, "display", "USE_XWAYLAND", "1", "rule:${rule_issue}", "affected Proton-CachyOS version")
+    } else if rule_force_xw && use_xwayland {
+        add_trace(mut plan, "display", "USE_XWAYLAND", "1", "rule:${g.appid}", "per-title XWayland stability guard")
+    }
+
+    // Steam Controller 2026 routing.
+    let sc_mode: SteamControllerMode = match ov.steam_controller {
+        .Auto => {
+            if m.steam_controller_present {
+                if use_xwayland || !is_wayland_session { .XWayland } else { .WaylandHdr }
+            } else {
+                .Off
+            }
+        }
+        other => other
+    }
+    if sc_mode == .XWayland && !is_native {
+        use_xwayland = true
+    }
+    plan.steam_controller_mode = sc_mode.as_str()
+    plan.use_xwayland = use_xwayland
+
+    // Safe DX12 decision.
+    let use_safedx12 = rule_force_safe_dx12 || conservative || safe_baseline
+    if ov.safedx12 == .On { use_safedx12 = true }
+    else if ov.safedx12 == .Off && !rule_force_safe_dx12 { use_safedx12 = false }
+
+    // NTSync decision.
+    let use_ntsync = m.ntsync_available && ov.no_ntsync != .On
+    plan.ntsync = if use_ntsync { 1u8 } else { 0u8 }
+
+    // game-performance availability.
+    plan.game_performance = if m.game_performance_available { 1u8 } else { 0u8 }
+
+    // Bleeding-edge auto default.
+    let auto_be = !is_native
+        && !is_ac
+        && !is_vr_title
+        && !rule_no_be
+        && !g.engine_ue
+        && !g.is_tool_or_2d
+        && !conservative
+        && !safe_baseline
+        && !stage1_safe_layers
+    let use_be = resolve_tri(ov.bleeding_edge, auto_be)
+    if is_ac || is_native || rule_no_be || conservative || safe_baseline {
+        use_be = false
+    }
+    plan.bleeding_edge = use_be
+
+    // Driver-level AMD RADV capability-gated toggles (safe on AC unless guarded/conservative).
+    let is_amd = m.gpu_vendor == .Amd
+    let has_radv_video_decode = vec_has_str(m.radv_experimental_common.view_of(), "video_decode")
+    let has_radv_tq_exp = vec_has_str(m.radv_experimental_common.view_of(), "transfer_queue")
+    let has_radv_hic = vec_has_str(m.radv_experimental_common.view_of(), "hic")
+    let has_radv_bf16 = vec_has_str(m.radv_experimental_common.view_of(), "bfloat16")
+    let has_radv_msrtss = vec_has_str(m.radv_experimental_common.view_of(), "msrtss")
+
+    let auto_vk_video_decode = is_amd
+        && has_radv_video_decode
+        && !conservative
+        && !safe_baseline
+        && !stage1_safe_layers
+        && !rule_no_be
+        && !is_hunt_594650
+    let use_vk_video_decode = resolve_tri(ov.vk_video_decode, auto_vk_video_decode)
+    if !is_amd || !has_radv_video_decode || conservative || safe_baseline {
+        use_vk_video_decode = false
+    }
+
+    let auto_transfer_queue = is_amd
+        && m.gpu_is_rdna3
+        && !m.gpu_is_rdna4
+        && !g.engine_ue
+        && !g.engine_godot
+        && !rule_no_be
+        && !conservative
+        && !safe_baseline
+        && !stage1_safe_layers
+    let use_transfer_queue = resolve_tri(ov.transfer_queue, auto_transfer_queue)
+    if !is_amd || conservative || safe_baseline {
+        use_transfer_queue = false
+    }
+
+    let auto_native_antilag = is_amd && m.vk_has_anti_lag && !conservative && !safe_baseline
+    let use_native_antilag = resolve_tri(ov.native_antilag, auto_native_antilag)
+    if !is_amd || !m.vk_has_anti_lag {
+        use_native_antilag = false
+    }
+
+    let use_radv_exp_compute = is_amd && ov.radv_exp_compute == .On && !is_ac && !conservative && !safe_baseline
+
+    // Frame Generation stack (strictly opt-in, Low-Latency-First default = off).
+    let use_mlfg = resolve_tri(ov.mlfg, false)
+    let use_afmf = resolve_tri(ov.afmf, false)
+    let use_lsfg = resolve_tri(ov.lsfg, false) && m.lsfg_installed
+
+    // Hard blocks on FG.
+    if is_ac || is_vr_title || rule_lock_afmf || safe_baseline || conservative {
+        use_mlfg = false
+        use_afmf = false
+        use_lsfg = false
+    }
+    if is_native {
+        use_mlfg = false
+    }
+    if g.has_native_fg {
+        use_afmf = false
+    }
+    // Mutual exclusion among FG stacks: MLFG > LSFG > AFMF.
+    if use_mlfg {
+        use_afmf = false
+        use_lsfg = false
+    } else if use_lsfg {
+        use_afmf = false
+    }
+
+    // OptiScaler auto-enable on AMD RDNA 3/4 legacy-upscaler non-AC Proton titles.
+    let auto_optiscaler = !is_native
+        && !is_ac
+        && !is_vr_title
+        && is_amd
+        && (m.gpu_is_rdna3 || m.gpu_is_rdna4)
+        && (g.game_class == .LegacyUpscaler || rule_opti_rdna34)
+        && m.proton_supports_optiscaler
+        && !conservative
+        && !safe_baseline
+        && !stage1_safe_layers
+        && !is_hunt_594650
+        && g.appid != "2483190"
+        && g.appid != "548430"
+    let use_optiscaler = resolve_tri(ov.optiscaler, auto_optiscaler)
+    if is_ac || is_native || is_vr_title || is_hunt_594650 || conservative || safe_baseline {
+        use_optiscaler = false
+    }
+    // Strict mutual exclusion: OptiScaler vs AFMF.
+    if use_optiscaler {
+        use_afmf = false
+    }
+
+    // Low-latency layers (mutually exclusive with FG and blocked on RDNA 4 per #39).
+    let any_fg = use_mlfg || use_afmf || use_lsfg
+    let auto_reflex_layer = is_amd
+        && !m.gpu_is_rdna4
+        && !is_ac
+        && !is_native
+        && g.has_reflex
+        && !any_fg
+        && !conservative
+        && !safe_baseline
+        && !stage1_safe_layers
+    let use_reflex_layer = resolve_tri(ov.reflex_layer, auto_reflex_layer)
+    if m.gpu_is_rdna4 || is_ac || is_native || any_fg || conservative || safe_baseline {
+        use_reflex_layer = false
+    }
+
+    // DXVK / VKD3D low-latency forks.
+    let auto_dxvk_ll = !is_native && !use_mlfg && !safe_baseline && !conservative
+    let use_dxvk_ll = auto_dxvk_ll && (m.proton_supports_dxvk_lowlatency || is_proton_cachyos)
+    let auto_vkd3d_ll = !is_native
+        && !any_fg
+        && !safe_baseline
+        && !conservative
+        && !is_hunt_594650
+        && m.gpu_vendor != .Intel
+        && !rule_force_safe_dx12
+    let use_vkd3d_ll = auto_vkd3d_ll && (m.proton_supports_vkd3d_lowlatency || is_proton_cachyos)
+    if use_vkd3d_ll {
+        use_reflex_layer = false
+    }
+
+    // FSR 4 / FFX4 / XeSS upgrades.
+    let auto_fsr4 = !is_native
+        && is_amd
+        && (m.gpu_is_rdna3 || m.gpu_is_rdna4)
+        && !is_valve_or_ge
+        && !safe_baseline
+        && !conservative
+    let use_fsr4 = resolve_tri(ov.fsr4, auto_fsr4)
+    if is_native || safe_baseline || conservative {
+        use_fsr4 = false
+    }
+    let auto_ffx4 = use_fsr4 && !is_ac && !is_hunt_594650 && !rule_force_safe_dx12 && (m.proton_supports_ffx4 || is_proton_cachyos)
+    let use_ffx4 = resolve_tri(ov.ffx4, auto_ffx4)
+    if is_native || is_ac || safe_baseline || conservative {
+        use_ffx4 = false
+    }
+    let use_xess_upgrade = !is_native && !is_ac && g.has_xess && !safe_baseline && !conservative
+
+    // Record Stage 1 experimental flag state for smart 0 -> 2 recovery skip.
+    plan.stage1_experimental_active = use_afmf || use_optiscaler || use_be || use_transfer_queue || use_vk_video_decode || use_reflex_layer
+
+    // Commit booleans to plan.
+    plan.afmf = use_afmf
+    plan.mlfg = use_mlfg
+    plan.lsfg = use_lsfg
+    plan.optiscaler = use_optiscaler
+    plan.use_net_opt = resolve_tri(ov.net_opt, is_ac && !is_native)
+    plan.use_cef_fix = resolve_tri(ov.cef_fix, rule_force_cef)
+    plan.use_vulkan_flag = ov.vulkan_flag == .On
+    plan.use_prime = ov.prime == .On
+    plan.use_bench = ov.bench == .On
+
+    // VRR cap calculation.
+    let vrr_minus = ov.vrr_minus_margin == .On
+    let computed_cap: u16 = if m.gamescope_session {
+        0u16
+    } else {
+        compute_vrr_cap(m.display_hz, vrr_minus)
+    }
+    let vrr_cap: u16 = match ov.vrr_cap_explicit {
+        .Some(c) => c
+        .None => computed_cap
+    }
+    plan.vrr_cap = vrr_cap
+    plan.afmf_vrr_cap = if use_afmf && vrr_cap > 0 { vrr_cap / 2 } else { 0u16 }
+
+    // Guard notes.
+    if is_hunt_594650 && ov.sharpen == .On {
+        let preset = if !ov.sharpen_preset.is_empty() { ov.sharpen_preset.clone() } else { "sharp-taa" }
+        plan.guards.push("AppID 594650 explicit vkBasalt opt-in active (preset=${preset}; denoised DLS+CAS, depthCapture=off, no gamma/tonemap; Crytek/EAC ReShade caveat applies)")
+    }
+    if rule_no_be {
+        plan.guards.push("AppID ${g.appid} per-title guard: bleeding-edge overrides disabled")
+    }
+    if is_ac {
+        plan.guards.push("anti-cheat guard: OptiScaler, MLFG, AFMF, Reflex layer, WoW64, async DXVK forks and bleeding-edge overrides blocked")
+    }
+
+    // Spatial audio & OpenAL HRTF policy (headphones-only, never double-HRTF).
+    let use_pipewire = resolve_tri(ov.pipewire, true)
+    let is_headphones = m.audio_form_factor == .Headphone
+    let spatial_auto = !is_native
+        && is_proton_cachyos
+        && m.proton_supports_spatial_sound
+        && is_headphones
+        && !g.builtin_binaural
+        && use_pipewire
+    let use_spatial = resolve_tri(ov.spatial_sound, spatial_auto)
+    if is_native || !is_proton_cachyos || !is_headphones {
+        if ov.spatial_sound != .On || is_native || !is_proton_cachyos {
+            use_spatial = false
+        }
+    }
+    if g.builtin_binaural && ov.spatial_sound != .On {
+        use_spatial = false
+    }
+    plan.spatial_enabled = if use_spatial { 1u8 } else { 0u8 }
+    plan.spatial_reason = if g.builtin_binaural {
+        "builtin-binaural"
+    } else if !m.audio_reason.is_empty() {
+        m.audio_reason.clone()
+    } else {
+        m.audio_form_factor.as_str()
+    }
+    if g.builtin_binaural && !use_spatial {
+        plan.guards.push("AppID ${g.appid} has built-in binaural audio: PROTON_SPATIAL_SOUND kept 0 to avoid double-HRTF stacking (override via USE_SPATIAL_SOUND=1 only if in-game binaural is disabled)")
+    }
+
+    // OpenAL Soft HRTF cache selection (non-clobbering).
+    let openal_mode = "disabled"
+    let openal_conf = ""
+    if use_pipewire && ov.caller_alsoft_conf.is_empty() && ov.openal_hrt_mode != "0" {
+        let want_hrtf = is_headphones && !g.builtin_binaural
+        let want_basic = !is_headphones || g.builtin_binaural
+        let has_user_cfg = !m.user_alsoft_path.is_empty()
+        if want_hrtf && (!has_user_cfg || m.user_alsoft_forces_basic || ov.openal_hrt_mode == "1") {
+            openal_mode = "headphones-hrtf"
+            if !m.cache_home.is_empty() {
+                openal_conf = "${m.cache_home}/steam-auto-profiler/alsoft-headphones.conf"
+            }
+            if has_user_cfg && m.user_alsoft_forces_basic {
+                plan.guards.push("OpenAL Soft HRTF: overriding speaker-safe basic user config on headphones via cached ALSOFT_CONF (preserving user ~/.alsoftrc / alsoft.conf)")
+            }
+        } else if want_basic {
+            openal_mode = "speakers-basic"
+            if !m.cache_home.is_empty() {
+                openal_conf = "${m.cache_home}/steam-auto-profiler/alsoft-speakers.conf"
+            }
+            if g.builtin_binaural {
+                plan.guards.push("OpenAL Soft: enforcing speaker-safe stereo-encoding=basic via cached ALSOFT_CONF (preserving user ~/.alsoftrc / alsoft.conf)")
+            }
+        }
+    }
+    plan.openal_mode = openal_mode
+    plan.openal_conf = openal_conf.clone()
+
+    // Overlay mode (keep LD_PRELOAD clean on native Wayland by default).
+    let keep_overlay = ov.keep_overlay == .On || (use_xwayland && is_ac && ov.no_overlay != .On)
+    let no_overlay = ov.no_overlay == .On
+    plan.overlay_mode = if no_overlay {
+        "force-disabled"
+    } else if keep_overlay {
+        "steam-overlay"
+    } else {
+        "disabled"
+    }
+
+    // HDR decision (Wayland native Proton only, non-AC/non-VR/non-XWayland/non-Gamescope).
+    let hdr_enabled = !is_native
+        && !use_xwayland
+        && !m.gamescope_session
+        && !is_vr_title
+        && !is_ac
+        && m.hdr_state == "enabled"
+        && ov.auto_hdr_switch != .Off
+    plan.hdr = if hdr_enabled { 1u8 } else { 0u8 }
+    plan.use_auto_hdr_switch = hdr_enabled && m.kscreen_doctor_available && ov.auto_hdr_switch != .Off
+
+    // Build exported environment map deterministically.
+    let env: Vec<EnvPair> = []
+    let unset: Vec<str> = []
+
+    // Common driver/cache/audio settings.
+    let cache_max = if !ov.caller_mesa_cache_max.is_empty() {
+        ov.caller_mesa_cache_max.clone()
+    } else {
+        m.default_shader_cache_size.clone()
+    }
+    env_set_kv(mut env, "MESA_DISK_CACHE_SINGLE_FILE", "1")
+    env_set_kv(mut env, "MESA_SHADER_CACHE_MAX_SIZE", cache_max)
+    add_trace(mut plan, "driver", "MESA_SHADER_CACHE_MAX_SIZE", env_get(env.view_of(), "MESA_SHADER_CACHE_MAX_SIZE") ?? "16G", "machine.db", "shader cache size cap")
+
+    if is_amd {
+        env_set_kv(mut env, "AMD_VULKAN_ICD", "RADV")
+        env_set_kv(mut env, "LIBVA_DRIVER_NAME", "radeonsi")
+        env_set_kv(mut env, "VDPAU_DRIVER", "radeonsi")
+        env_set_kv(mut env, "__EGL_VENDOR_LIBRARY_FILENAMES", m.egl_vendor_mesa_path)
+        if !m.gpu_select_token.is_empty() {
+            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token)
+            add_trace(mut plan, "gpu", "MESA_VK_DEVICE_SELECT", m.gpu_select_token.clone(), "machine.db", "discrete GPU pin")
+        }
+    }
+
+    // RADV_EXPERIMENTAL tokens strictly gated on live ELF extraction.
+    let radv_exp = ov.caller_radv_experimental.clone()
+    radv_exp = strip_csv_token(radv_exp, "sam")
+    if use_vk_video_decode && has_radv_video_decode {
+        radv_exp = merge_csv_tokens(radv_exp, "video_decode")
+        add_trace(mut plan, "driver", "RADV_EXPERIMENTAL", "video_decode", "elf:libvulkan_radeon.so", "64+32-bit ELF verified")
+    }
+    if use_transfer_queue && has_radv_tq_exp {
+        radv_exp = merge_csv_tokens(radv_exp, "transfer_queue")
+        add_trace(mut plan, "driver", "RADV_EXPERIMENTAL", "transfer_queue", "elf:libvulkan_radeon.so", "RDNA 3 async SDMA transfer queue")
+    }
+    if use_radv_exp_compute {
+        if has_radv_hic { radv_exp = merge_csv_tokens(radv_exp, "hic") }
+        if has_radv_bf16 { radv_exp = merge_csv_tokens(radv_exp, "bfloat16") }
+        if has_radv_msrtss { radv_exp = merge_csv_tokens(radv_exp, "msrtss") }
+    }
+    if !radv_exp.is_empty() {
+        env_set_kv(mut env, "RADV_EXPERIMENTAL", radv_exp)
+    }
+    if use_transfer_queue && m.radv_has_transfer_queue_driconf {
+        env_set_kv(mut env, "radv_enable_transfer_queue", "true")
+    }
+
+    // Strip retired RADV_PERFTEST=sam if inherited from older environment.
+    if !ov.caller_radv_perftest.is_empty() {
+        let cleaned_pt = strip_csv_token(ov.caller_radv_perftest, "sam")
+        if !cleaned_pt.is_empty() {
+            env_set_kv(mut env, "RADV_PERFTEST", cleaned_pt)
+        } else {
+            vec_push_unique(mut unset, "RADV_PERFTEST")
+        }
+    }
+
+    // Audio routing.
+    if use_pipewire {
+        env_set_kv(mut env, "SDL_AUDIO_DRIVER", "pipewire")
+        env_set_kv(mut env, "ALSOFT_DRIVERS", "pipewire")
+    }
+    if !openal_conf.is_empty() {
+        env_set_kv(mut env, "ALSOFT_CONF", openal_conf)
+    }
+
+    // SDL video & input routing.
+    if use_xwayland {
+        env_set_kv(mut env, "SDL_VIDEODRIVER", "x11")
+        env_set_kv(mut env, "SDL_VIDEO_DRIVER", "x11")
+    } else if is_wayland_session {
+        env_set_kv(mut env, "SDL_VIDEODRIVER", "wayland,x11")
+        env_set_kv(mut env, "SDL_VIDEO_DRIVER", "wayland")
+    }
+    env_set_kv(mut env, "SDL_GRAB_KEYBOARD", "0")
+    env_set_kv(mut env, "SDL_JOYSTICK_HIDAPI", "1")
+
+    // Overlay handling.
+    if no_overlay {
+        env_set_kv(mut env, "LD_PRELOAD", "")
+        env_set_kv(mut env, "DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1")
+    } else if !keep_overlay {
+        env_set_kv(mut env, "LD_PRELOAD", "")
+    } else if !ov.caller_ld_preload.is_empty() {
+        env_set_kv(mut env, "LD_PRELOAD", ov.caller_ld_preload)
+    }
+
+    // AFMF / LSFG / Anti-Lag / vkBasalt.
+    if use_afmf {
+        env_set_kv(mut env, "AFMF_ENABLE", "1")
+        env_set_kv(mut env, "AFMF_PACING", "1")
+        env_set_kv(mut env, "AFMF_PRESENT_MODE", "auto")
+        if m.gamescope_session {
+            env_set_kv(mut env, "AFMF_GAMESCOPE", "1")
+        }
+        vec_push_unique(mut unset, "DISABLE_AFMF")
+        env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
+    } else {
+        env_set_kv(mut env, "DISABLE_AFMF", "1")
+        vec_push_unique(mut unset, "AFMF_ENABLE")
+    }
+    if use_lsfg {
+        env_set_kv(mut env, "ENABLE_LSFG", "1")
+        env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
+    }
+    if use_native_antilag && !any_fg {
+        env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
+    } else if !any_fg && !is_amd {
+        env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "1")
+    } else {
+        env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
+    }
+
+    // vkBasalt mutual exclusion with FSR4 / OptiScaler / Bleeding-Edge.
+    let use_vkbasalt = ov.sharpen == .On && !use_fsr4 && !use_optiscaler && !use_be
+    env_set_kv(mut env, "ENABLE_VKBASALT", if use_vkbasalt { "1" } else { "0" })
+    if use_vkbasalt && !ov.sharpen_preset.is_empty() && !m.config_home.is_empty() {
+        env_set_kv(mut env, "VKBASALT_CONFIG_FILE", "${m.config_home}/vkBasalt/presets/${ov.sharpen_preset}.conf")
+    }
+
+    // Non-VR isolation (flatscreen always scrubs XR/OpenVR runtime overrides).
+    vec_push_unique(mut unset, "XR_RUNTIME_JSON")
+    if !is_native {
+        env_set_kv(mut env, "VR_PATHREG_OVERRIDE", "")
+    }
+    plan.guards.push("non-VR launch: OpenXR/OpenVR runtime isolated (XR_RUNTIME_JSON unset, VR_PATHREG_OVERRIDE isolated)")
+
+    // Purge retired and debug-only variables (except caller-explicit PROTON_ENABLE_MEDIACONV).
+    for i in 0..reg.retired_proton_vars.len() {
+        vec_push_unique(mut unset, reg.retired_proton_vars[i].clone())
+    }
+    for i in 0..reg.debug_only_proton_vars.len() {
+        let dv = reg.debug_only_proton_vars[i]
+        if dv == "PROTON_ENABLE_MEDIACONV" && !ov.caller_enable_mediaconv.is_empty() {
+            continue
+        }
+        vec_push_unique(mut unset, dv)
+    }
+
+    // Strict Native Linux isolation: zero PROTON_*/WINE_*/DXVK_*/VKD3D_*/WAYLANDDRV_* leaks.
+    if is_native {
+        vec_push_unique(mut unset, "VR_PATHREG_OVERRIDE")
+        let native_strip = [
+            "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "PROTON_USE_PIPEWIRE",
+            "PROTON_USE_NTSYNC", "PROTON_NO_NTSYNC", "PROTON_SPATIAL_SOUND",
+            "PROTON_FSR4_UPGRADE", "PROTON_FSR4_RDNA3_UPGRADE", "PROTON_FSR4_MODEL",
+            "PROTON_FFX4_UPGRADE", "PROTON_XESS_UPGRADE", "PROTON_MLFG_UPGRADE",
+            "PROTON_USE_OPTISCALER", "PROTON_NATIVE_AGS", "PROTON_USE_WOW64",
+            "PROTON_LOCAL_SHADER_CACHE", "PROTON_DXVK_LOWLATENCY", "PROTON_VKD3D_LOWLATENCY",
+            "PROTON_DXVK_SAREK", "PROTON_DISCORD_BRIDGE", "PROTON_ADD_CONFIG",
+            "STEAM_COMPAT_CONFIG", "WINE_SPATIAL_SOUND", "WINE_DISABLE_VULKAN_OPWR",
+            "WINE_NO_WM_DECORATION", "WAYLANDDRV_SHORTCUT_INHIBIT", "WAYLANDDRV_RAWINPUT",
+            "DXVK_HDR", "DXVK_FRAME_RATE", "DXVK_FRAME_PACE", "DXVK_ASYNC",
+            "DXVK_CONFIG", "VKD3D_CONFIG", "VKD3D_FEATURE_LEVEL", "VKD3D_SHADER_MODEL",
+            "VKD3D_FRAME_RATE", "VKD3D_LOW_LATENCY_OFFSET", "LOW_LATENCY_LAYER",
+            "LOW_LATENCY_LAYER_REFLEX", "MLFG_UPGRADE",
+        ]
+        for s in native_strip {
+            vec_push_unique(mut unset, s)
+        }
+        plan.guards.push("native Linux runtime: Proton, Wine, DXVK, VKD3D and Wayland-driver variables stripped")
+        env_sort(mut env)
+        plan.env_set = env
+        plan.env_unset = unset
+        let t1 = std.perf.now_ns()
+        plan.policy_time_us = (t1 - t0) / 1000
+        return plan
+    }
+
+    // Proton-only environment variables and compat tokens.
+    let tokens: Vec<str> = []
+
+    if !use_xwayland && is_wayland_session {
+        env_set_kv(mut env, "PROTON_ENABLE_WAYLAND", "1")
+        env_set_kv(mut env, "PROTON_USE_WAYLAND", "1")
+        env_set_kv(mut env, "WINE_DISABLE_VULKAN_OPWR", "1")
+        env_set_kv(mut env, "WAYLANDDRV_SHORTCUT_INHIBIT", if ov.wayland_shortcut_inhibit == .On { "1" } else { "0" })
+        if use_be && !m.gamescope_session && sc_mode == .Off {
+            env_set_kv(mut env, "WAYLANDDRV_RAWINPUT", "1")
+        }
+        if is_proton_cachyos {
+            vec_push_unique(mut tokens, "wayland")
+        }
+    } else {
+        env_set_kv(mut env, "PROTON_ENABLE_WAYLAND", "0")
+        env_set_kv(mut env, "PROTON_USE_WAYLAND", "0")
+        env_set_kv(mut env, "WAYLANDDRV_SHORTCUT_INHIBIT", "0")
+        env_set_kv(mut env, "PROTON_NO_WM_DECORATION", if ov.no_decoration == .On { "1" } else { "0" })
+        env_set_kv(mut env, "WINE_NO_WM_DECORATION", if ov.no_decoration == .On { "1" } else { "0" })
+        vec_push_unique(mut unset, "WAYLANDDRV_RAWINPUT")
+    }
+
+    // AMD native AGS.
+    let use_native_ags = is_amd && !is_hunt_594650 && !rule_no_be && !safe_baseline && !conservative && (m.proton_supports_native_ags || is_proton_cachyos)
+    env_set_kv(mut env, "PROTON_NATIVE_AGS", if use_native_ags { "1" } else { "0" })
+    if use_native_ags && is_proton_cachyos {
+        vec_push_unique(mut tokens, "nativeags")
+    }
+    if !use_xwayland && is_wayland_session && is_proton_cachyos {
+        vec_push_unique(mut tokens, "noopwr")
+    }
+
+    // Local shader cache.
+    if !safe_baseline && (m.proton_supports_local_shader_cache || is_proton_cachyos) {
+        env_set_kv(mut env, "PROTON_LOCAL_SHADER_CACHE", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "localshadercache") }
+    }
+
+    // NTSync.
+    if use_ntsync {
+        env_set_kv(mut env, "PROTON_USE_NTSYNC", "1")
+    } else {
+        env_set_kv(mut env, "PROTON_NO_NTSYNC", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "nontsync") }
+    }
+
+    // PipeWire + Spatial sound.
+    if use_pipewire {
+        env_set_kv(mut env, "PROTON_USE_PIPEWIRE", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "pipewire") }
+    }
+    if is_proton_cachyos {
+        env_set_kv(mut env, "PROTON_SPATIAL_SOUND", if use_spatial { "1" } else { "0" })
+        env_set_kv(mut env, "WINE_SPATIAL_SOUND", if use_spatial { "1" } else { "0" })
+        if use_spatial { vec_push_unique(mut tokens, "spatialsound") }
+    } else {
+        vec_push_unique(mut unset, "PROTON_SPATIAL_SOUND")
+        vec_push_unique(mut unset, "WINE_SPATIAL_SOUND")
+    }
+
+    // Low-latency DXVK / VKD3D forks.
+    if use_dxvk_ll {
+        env_set_kv(mut env, "PROTON_DXVK_LOWLATENCY", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "dxvklowlatency") }
+    } else {
+        env_set_kv(mut env, "PROTON_DXVK_LOWLATENCY", "0")
+    }
+    if use_vkd3d_ll {
+        env_set_kv(mut env, "PROTON_VKD3D_LOWLATENCY", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "vkd3dlowlatency") }
+        let ll_off = if !ov.vkd3d_low_latency_offset_explicit.is_empty() {
+            ov.vkd3d_low_latency_offset_explicit.clone()
+        } else if is_ac {
+            "200"
+        } else {
+            "150"
+        }
+        env_set_kv(mut env, "VKD3D_LOW_LATENCY_OFFSET", ll_off)
+    } else {
+        env_set_kv(mut env, "PROTON_VKD3D_LOWLATENCY", "0")
+        vec_push_unique(mut unset, "VKD3D_LOW_LATENCY_OFFSET")
+    }
+
+    // Reflex -> Anti-Lag 2 layer (hard 0 on RDNA 4 per low_latency_layer#39).
+    env_set_kv(mut env, "LOW_LATENCY_LAYER", if use_reflex_layer { "1" } else { "0" })
+    env_set_kv(mut env, "LOW_LATENCY_LAYER_REFLEX", if use_reflex_layer { "1" } else { "0" })
+    if use_reflex_layer && is_proton_cachyos {
+        vec_push_unique(mut tokens, "lowlatencylayer")
+    }
+
+    // FSR 4 / Model / #364 workaround / FFX4 / XeSS.
+    if use_fsr4 {
+        env_set_kv(mut env, "PROTON_FSR4_UPGRADE", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "fsr4") }
+        if m.gpu_is_rdna3 && is_proton_cachyos {
+            env_set_kv(mut env, "PROTON_FSR4_RDNA3_UPGRADE", "1")
+        }
+        if !ov.fsr4_model.is_empty() {
+            env_set_kv(mut env, "PROTON_FSR4_MODEL", ov.fsr4_model)
+            // Issue #364: strip conflicting wmma_rdna3_workaround when explicit FSR4 model is selected.
+            if !ov.caller_dxil_spirv_config.is_empty() {
+                let stripped = strip_csv_token(ov.caller_dxil_spirv_config, "wmma_rdna3_workaround")
+                if !stripped.is_empty() {
+                    env_set_kv(mut env, "DXIL_SPIRV_CONFIG", stripped)
+                } else {
+                    vec_push_unique(mut unset, "DXIL_SPIRV_CONFIG")
+                }
+            }
+            add_trace(mut plan, "upscaler", "PROTON_FSR4_MODEL", ov.fsr4_model.clone(), "override", "stripped wmma_rdna3_workaround per #364")
+        }
+    } else if ov.fsr4 == .Off {
+        env_set_kv(mut env, "PROTON_FSR4_UPGRADE", "0")
+    }
+    if ov.fsr_hud == .On {
+        env_set_kv(mut env, "PROTON_FSR4_INDICATOR", "1")
+    }
+    if use_xess_upgrade {
+        env_set_kv(mut env, "PROTON_XESS_UPGRADE", "1")
+    }
+
+    // MLFG & OptiScaler.
+    env_set_kv(mut env, "PROTON_MLFG_UPGRADE", if use_mlfg { "1" } else { "0" })
+    env_set_kv(mut env, "MLFG_UPGRADE", if use_mlfg { "1" } else { "0" })
+    if use_mlfg {
+        if is_proton_cachyos { vec_push_unique(mut tokens, "mlfg") }
+        if m.gpu_is_rdna3 && ov.fsr4_model.is_empty() {
+            env_set_kv(mut env, "DXIL_SPIRV_CONFIG", merge_csv_tokens(ov.caller_dxil_spirv_config, "wmma_rdna3_workaround"))
+        }
+    }
+    env_set_kv(mut env, "PROTON_USE_OPTISCALER", if use_optiscaler { "1" } else { "0" })
+    if use_optiscaler {
+        env_set_kv(mut env, "PROTON_OPTISCALER_STREAMLINE", "1")
+    }
+
+    // WoW64 (only non-AC, non-conservative, non-safe-baseline).
+    let use_wow64 = !is_ac && !conservative && !safe_baseline && (m.proton_supports_wow64 || is_proton_cachyos)
+    if use_wow64 {
+        env_set_kv(mut env, "PROTON_USE_WOW64", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "wow64") }
+    } else {
+        vec_push_unique(mut unset, "PROTON_USE_WOW64")
+    }
+
+    // FFX4 upgrade token.
+    if use_ffx4 {
+        env_set_kv(mut env, "PROTON_FFX4_UPGRADE", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "ffx4") }
+    }
+
+    // Anti-cheat blocks async DXVK & Sarek forks explicitly.
+    if is_ac {
+        env_set_kv(mut env, "DXVK_ASYNC", "0")
+        env_set_kv(mut env, "PROTON_DXVK_GPLASYNC", "0")
+        env_set_kv(mut env, "PROTON_DXVK_LLASYNC", "0")
+        env_set_kv(mut env, "PROTON_DXVK_SAREK", "0")
+    } else if m.vulkan_api_major == 1 && m.vulkan_api_minor < 3 && !safe_baseline {
+        env_set_kv(mut env, "PROTON_DXVK_SAREK", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "dxvksarek") }
+    }
+
+    // Discord Rich Presence bridge (only when IPC/client is active or explicitly requested).
+    let want_discord = resolve_tri(ov.discord_ipc_override, m.discord_ipc_active)
+    if want_discord && !safe_baseline && (m.proton_supports_discord_bridge || is_proton_cachyos) {
+        env_set_kv(mut env, "PROTON_DISCORD_BRIDGE", "1")
+    }
+
+    // Steam Input / SDL routing.
+    if sc_mode == .WaylandHdr || sc_mode == .XWayland {
+        env_set_kv(mut env, "PROTON_USE_SDL", "0")
+        env_set_kv(mut env, "PROTON_PREFER_SDL", "0")
+        env_set_kv(mut env, "PROTON_NO_STEAMINPUT", "0")
+    } else if ov.sdl == .On {
+        env_set_kv(mut env, "PROTON_USE_SDL", "1")
+        env_set_kv(mut env, "PROTON_PREFER_SDL", "1")
+        if is_proton_cachyos { vec_push_unique(mut tokens, "sdlinput") }
+    }
+
+    // HDR flag (only native Wayland HDR Proton).
+    if hdr_enabled {
+        env_set_kv(mut env, "DXVK_HDR", "1")
+    } else {
+        vec_push_unique(mut unset, "DXVK_HDR")
+    }
+
+    // VRR frame rate caps & DXVK_FRAME_PACE (omitted when MLFG=1).
+    if use_mlfg {
+        vec_push_unique(mut unset, "DXVK_FRAME_RATE")
+        vec_push_unique(mut unset, "VKD3D_FRAME_RATE")
+        vec_push_unique(mut unset, "DXVK_FRAME_PACE")
+    } else if vrr_cap > 0 {
+        let cap_val = if use_afmf { plan.afmf_vrr_cap } else { vrr_cap }
+        let cap_str = ""
+        std.text.push_u64(mut cap_str, cap_val.to_u64())
+        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str)
+        env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str)
+        env_set_kv(mut env, "DXVK_FRAME_PACE", "low-latency-vrr")
+    }
+
+    // Non-clobbering DXVK_CONFIG merge for optional low-latency tuning.
+    let dxvk_cfg = ov.caller_dxvk_config.clone()
+    if !ov.dxvk_low_latency_offset.is_empty() {
+        dxvk_cfg = merge_dxvk_config_kv(dxvk_cfg, "dxvk.lowLatencyOffset", ov.dxvk_low_latency_offset)
+    }
+    if !ov.dxvk_low_latency_allow_cpu_overlap.is_empty() {
+        let bval = if ov.dxvk_low_latency_allow_cpu_overlap == "1" || to_ascii_lower(ov.dxvk_low_latency_allow_cpu_overlap) == "true" {
+            "True"
+        } else {
+            "False"
+        }
+        dxvk_cfg = merge_dxvk_config_kv(dxvk_cfg, "dxvk.lowLatencyAllowCpuFramesOverlap", bval)
+    }
+    if !dxvk_cfg.is_empty() {
+        env_set_kv(mut env, "DXVK_CONFIG", dxvk_cfg)
+    }
+
+    // VKD3D_CONFIG (VKD3D-Proton 3.2 descriptor_heap default vs no_descriptor_heap on SafeDX12).
+    if !safe_baseline {
+        let vkd3d_cfg = if !rule_vkd3d_cfg.is_empty() {
+            rule_vkd3d_cfg
+        } else if use_safedx12 {
+            "no_descriptor_heap,dxr12"
+        } else if m.vk_has_descriptor_heap {
+            "descriptor_heap,dxr12"
+        } else {
+            "dxr12"
+        }
+        env_set_kv(mut env, "VKD3D_CONFIG", vkd3d_cfg)
+    }
+
+    // Bleeding-edge VKD3D feature level & shader model (never on anti-cheat).
+    if use_be && !is_ac {
+        env_set_kv(mut env, "VKD3D_FEATURE_LEVEL", "12_2")
+        env_set_kv(mut env, "VKD3D_SHADER_MODEL", "6_8")
+        add_trace(mut plan, "bleeding-edge", "VKD3D_FEATURE_LEVEL", "12_2", "policy:auto", "DX12 Ultimate feature level")
+        add_trace(mut plan, "bleeding-edge", "VKD3D_SHADER_MODEL", "6_8", "policy:auto", "Shader Model 6.8")
+    } else if is_ac {
+        vec_push_unique(mut unset, "VKD3D_FEATURE_LEVEL")
+        vec_push_unique(mut unset, "VKD3D_SHADER_MODEL")
+    }
+
+    // Optional winealsa spatial downmix ONLY when caller explicitly requested WINE_AUDIO_DRIVER=alsa.
+    if ov.wine_audio_driver == "alsa" && ov.winealsa_channels >= 2 {
+        env_set_kv(mut env, "WINEALSA_SPATIAL", "1")
+    }
+
+    // Compat tokens (merged without clobbering user PROTON_ADD_CONFIG / STEAM_COMPAT_CONFIG).
+    let tok_csv = std.text.join(tokens, ",")
+    if !tok_csv.is_empty() {
+        let add_cfg = merge_csv_tokens(ov.caller_proton_add_config, tok_csv)
+        let compat_cfg = merge_csv_tokens(ov.caller_steam_compat_config, tok_csv)
+        env_set_kv(mut env, "PROTON_ADD_CONFIG", add_cfg)
+        env_set_kv(mut env, "STEAM_COMPAT_CONFIG", compat_cfg)
+    }
+
+    plan.compat_tokens = tokens
+    env_sort(mut env)
+    plan.env_set = env
+    plan.env_unset = unset
+    let t1 = std.perf.now_ns()
+    plan.policy_time_us = (t1 - t0) / 1000
+    plan
+}
+
+/// Resolve an isolated VR launch plan for `vr-run`.
+/// Scrubs flatscreen HDR/Wayland/VRR/Anti-Lag/vkBasalt/MLFG/AFMF/MAKO/RADV video flags.
+pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
+    let plan = ResolvedPlan {
+        schema_version: 1
+        runtime_target: "vr"
+        game_class: "vr"
+        gpu: m.gpu_vendor.as_str()
+        rdna3: m.gpu_is_rdna3
+        rdna4: m.gpu_is_rdna4
+        sched_ext: m.sched_ext_ops.clone()
+        game_performance: if m.game_performance_available { 1u8 } else { 0u8 }
+    }
+    let env: Vec<EnvPair> = []
+    let unset: Vec<str> = [
+        "DXVK_FRAME_RATE", "VKD3D_FRAME_RATE", "DXVK_FRAME_PACE", "DXVK_HDR",
+        "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "WAYLANDDRV_RAWINPUT",
+        "ENABLE_LAYER_MESA_ANTI_LAG", "ENABLE_VKBASALT",
+        "PROTON_MLFG_UPGRADE", "MLFG_UPGRADE",
+        "AFMF_ENABLE", "AFMF_GAMESCOPE", "AFMF_PACING", "AFMF_PRESENT_MODE",
+        "LOW_LATENCY_LAYER", "LOW_LATENCY_LAYER_REFLEX",
+        "PROTON_VKD3D_LOWLATENCY", "PROTON_DXVK_LOWLATENCY",
+    ]
+    if !keep_radv_video {
+        vec_push_unique(mut unset, "RADV_EXPERIMENTAL")
+        vec_push_unique(mut unset, "RADV_PERFTEST")
+        vec_push_unique(mut unset, "radv_enable_transfer_queue")
+    }
+    env_set_kv(mut env, "DISABLE_AFMF", "1")
+    env_set_kv(mut env, "DISABLE_MAKO", "1")
+    if m.gpu_vendor == .Amd {
+        env_set_kv(mut env, "AMD_VULKAN_ICD", "RADV")
+        if !m.gpu_select_token.is_empty() {
+            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token)
+        }
+    }
+    let ro_paths: Vec<str> = []
+    let slr_dir = if !m.data_home.is_empty() { "${m.data_home}/wivrn-slr" } else { "" }
+    if !slr_dir.is_empty() {
+        env_set_kv(mut env, "LD_LIBRARY_PATH", slr_dir)
+        vec_push_unique(mut ro_paths, slr_dir)
+    }
+    if !m.vr_openvr_compat.is_empty() {
+        env_set_kv(mut env, "VR_OVERRIDE", m.vr_openvr_compat)
+        vec_push_unique(mut ro_paths, m.vr_openvr_compat)
+    }
+    if !m.config_home.is_empty() {
+        vec_push_unique(mut ro_paths, "${m.config_home}/openvr")
+    }
+    if ro_paths.len() > 0 {
+        env_set_kv(mut env, "PRESSURE_VESSEL_FILESYSTEMS_RO", std.text.join(ro_paths, ":"))
+    }
+    if !m.runtime_dir.is_empty() {
+        env_set_kv(mut env, "PRESSURE_VESSEL_FILESYSTEMS_RW", "${m.runtime_dir}/wivrn")
+    }
+    if !m.vr_openxr_runtime.is_empty() {
+        env_set_kv(mut env, "XR_RUNTIME_JSON", m.vr_openxr_runtime)
+    }
+    env_sort(mut env)
+    plan.env_set = env
+    plan.env_unset = unset
+    plan
+}
+
+priv fn resolve_tri(tb: TriBool, auto_val: bool) -> bool {
+    match tb {
+        .On => true
+        .Off => false
+        .Auto => auto_val
+    }
+}
+
+priv fn add_trace(mut plan: ResolvedPlan, phase: str, key: str, value: str, source: str, note: str) {
+    plan.trace.push(TraceEntry { phase: phase.clone(), key: key.clone(), value: value.clone(), source: source.clone(), note: note.clone() })
+}
+
+/// Emit schema_version=1 parity JSON matching legacy `steam-auto-run --dry-run --json`
+/// plus additive v3 metadata fields.
+pub fn format_plan_json(p: ResolvedPlan) -> str {
+    let b = std.bytes.Bytes.with_capacity(4096)
+    b.push_str("{\n")
+    json_kv_u64(mut b, "schema_version", p.schema_version, true)
+    json_kv_str(mut b, "appid", p.appid, true)
+    json_kv_str(mut b, "game_name", p.game_name, true)
+    json_kv_str(mut b, "runtime_target", p.runtime_target, true)
+    json_kv_str(mut b, "proton_flavor", p.proton_flavor, true)
+    json_kv_str(mut b, "proton_version", p.proton_version, true)
+    json_kv_str(mut b, "proton_toolchain", p.proton_toolchain, true)
+    json_kv_str(mut b, "session", p.session, true)
+    json_kv_u64(mut b, "hdr", p.hdr.to_u64(), true)
+    json_kv_str(mut b, "hdr_state", p.hdr_state, true)
+    json_kv_u64(mut b, "ntsync", p.ntsync.to_u64(), true)
+    json_kv_str(mut b, "sched_ext", p.sched_ext, true)
+    json_kv_u64(mut b, "game_performance", p.game_performance.to_u64(), true)
+    json_kv_u64(mut b, "anticheat", p.anticheat.to_u64(), true)
+    json_kv_str(mut b, "profile_source", p.profile_source, true)
+    json_kv_str(mut b, "launcher_client", p.launcher_client, true)
+    json_kv_str(mut b, "overlay_mode", p.overlay_mode, true)
+    json_kv_str(mut b, "class", p.game_class, true)
+    json_kv_str(mut b, "gpu", p.gpu, true)
+    json_kv_bool(mut b, "rdna3", p.rdna3, true)
+    json_kv_bool(mut b, "rdna4", p.rdna4, true)
+    json_kv_u64(mut b, "vrr_cap", p.vrr_cap.to_u64(), true)
+    json_kv_u64(mut b, "afmf_vrr_cap", p.afmf_vrr_cap.to_u64(), true)
+    b.push_str("  \"compat_tokens\": ")
+    push_str_array(mut b, p.compat_tokens.view_of())
+    b.push_str(",\n")
+    json_kv_str(mut b, "cache_status", p.cache_status, true)
+    json_kv_u64(mut b, "policy_time_us", p.policy_time_us, true)
+    b.push_str("  \"engines\": {\n")
+    b.push_str("    \"unreal\": ")
+    b.push_str(if p.engine_unreal { "true" } else { "false" })
+    b.push_str(",\n    \"godot\": ")
+    b.push_str(if p.engine_godot { "true" } else { "false" })
+    b.push_str("\n  },\n")
+    b.push_str("  \"recovery\": {\n")
+    b.push_str("    \"stage\": ")
+    b.push_u64(p.recovery_stage.to_u64())
+    b.push_str(",\n    \"mode\": ")
+    push_json_str(mut b, p.recovery_mode)
+    b.push_str(",\n    \"crashes\": ")
+    b.push_u64(p.recovery_crashes)
+    b.push_str(",\n    \"expired_archived\": ")
+    b.push_str(if p.recovery_expired_archived { "true" } else { "false" })
+    b.push_str("\n  },\n")
+    b.push_str("  \"spatial_audio\": {\n")
+    b.push_str("    \"enabled\": ")
+    b.push_u64(p.spatial_enabled.to_u64())
+    b.push_str(",\n    \"reason\": ")
+    push_json_str(mut b, p.spatial_reason)
+    b.push_str(",\n    \"sink\": ")
+    push_json_str(mut b, p.spatial_sink)
+    b.push_str(",\n    \"parent\": ")
+    push_json_str(mut b, p.spatial_parent)
+    b.push_str(",\n    \"builtin_binaural\": ")
+    b.push_str(if p.spatial_builtin_binaural { "true" } else { "false" })
+    b.push_str(",\n    \"openal_mode\": ")
+    push_json_str(mut b, p.openal_mode)
+    b.push_str(",\n    \"openal_conf\": ")
+    push_json_str(mut b, p.openal_conf)
+    b.push_str("\n  },\n")
+    b.push_str("  \"features\": {\n")
+    b.push_str("    \"bleeding_edge\": ")
+    b.push_str(if p.bleeding_edge { "true" } else { "false" })
+    b.push_str(",\n    \"afmf\": ")
+    b.push_str(if p.afmf { "true" } else { "false" })
+    b.push_str(",\n    \"mlfg\": ")
+    b.push_str(if p.mlfg { "true" } else { "false" })
+    b.push_str(",\n    \"lsfg\": ")
+    b.push_str(if p.lsfg { "true" } else { "false" })
+    b.push_str(",\n    \"optiscaler\": ")
+    b.push_str(if p.optiscaler { "true" } else { "false" })
+    b.push_str(",\n    \"safe_baseline\": ")
+    b.push_str(if p.safe_baseline { "true" } else { "false" })
+    b.push_str(",\n    \"conservative\": ")
+    b.push_str(if p.conservative { "true" } else { "false" })
+    b.push_str(",\n    \"steam_controller_mode\": ")
+    push_json_str(mut b, p.steam_controller_mode)
+    b.push_str("\n  },\n")
+    b.push_str("  \"guards\": ")
+    push_str_array(mut b, p.guards.view_of())
+    b.push_str(",\n  \"env_unset\": ")
+    push_str_array(mut b, p.env_unset.view_of())
+    b.push_str(",\n  \"env\": {\n")
+    for i in 0..p.env_set.len() {
+        b.push_str("    ")
+        push_json_str(mut b, p.env_set[i].key)
+        b.push_str(": ")
+        push_json_str(mut b, p.env_set[i].value)
+        if i + 1 < p.env_set.len() {
+            b.push_byte(',')
+        }
+        b.push_byte('\n')
+    }
+    b.push_str("  }\n}\n")
+    b.to_str() catch { _ => "{}" }
+}
+
+/// Format rich human-readable --explain decision trace.
+pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
+    let out = "=== Steam Auto-Profiler v3.0 (Blood) — Decision Trace ===\n"
+    out.push("[1] Target\n")
+    out.push("  AppID:           ${p.appid} (${p.game_name})\n")
+    out.push("  Runtime / Class: ${p.runtime_target} / ${p.game_class}\n")
+    out.push("  Proton:          ${p.proton_flavor} (${p.proton_version}) [${p.proton_toolchain}]\n")
+    out.push("  Anti-Cheat:      ${p.anticheat} | Profile Source: ${p.profile_source}\n\n")
+    out.push("[2] Workstation & Display (machine.db)\n")
+    out.push("  GPU:             ${m.gpu_name} (${p.gpu}, rdna3=${p.rdna3}, rdna4=${p.rdna4}, pin=${m.gpu_select_token})\n")
+    out.push("  Display:         ${m.display_output} ${m.display_width}x${m.display_height}@${m.display_hz}Hz | HDR=${p.hdr_state} (export=${p.hdr}) | VRR=${m.vrr_state} cap=${p.vrr_cap}\n")
+    out.push("  Scheduler:       sched_ext=${p.sched_ext} | ntsync=${p.ntsync} | game-performance=${p.game_performance}\n")
+    out.push("  Vulkan / Mesa:   ${m.mesa_version} | anti_lag=${m.vk_has_anti_lag} | desc_heap=${m.vk_has_descriptor_heap} | vcn_dec=${m.vk_has_video_decode}\n\n")
+    out.push("[3] Audio & Peripherals\n")
+    out.push("  Default Sink:    ${p.spatial_sink} (reason=${p.spatial_reason}, spatial=${p.spatial_enabled}, builtin_binaural=${p.spatial_builtin_binaural})\n")
+    out.push("  OpenAL HRTF:     ${p.openal_mode} (${p.openal_conf})\n")
+    out.push("  Overlay / Pad:   overlay=${p.overlay_mode} | steam_controller=${p.steam_controller_mode}\n\n")
+    out.push("[4] Features & Recovery\n")
+    out.push("  Bleeding-Edge:   ${p.bleeding_edge} | OptiScaler=${p.optiscaler} | MLFG=${p.mlfg} | AFMF=${p.afmf} | LSFG=${p.lsfg}\n")
+    out.push("  Recovery:        stage=${p.recovery_stage} mode=${p.recovery_mode} crashes=${p.recovery_crashes} expired_archived=${p.recovery_expired_archived}\n")
+    out.push("  Cache / Timing:  ${p.cache_status} | policy=${p.policy_time_us}us\n\n")
+    if p.trace.len() > 0 {
+        out.push("[5] Capability & Rule Provenance\n")
+        for i in 0..p.trace.len() {
+            let t = p.trace[i]
+            out.push("  [${t.phase}] ${t.key}=${t.value} <- ${t.source} (${t.note})\n")
+        }
+        out.push("\n")
+    }
+    out.push("[6] Active Guards\n")
+    for i in 0..p.guards.len() {
+        out.push("  - ${p.guards[i]}\n")
+    }
+    out.push("\n[7] Resolved Environment (${p.env_set.len()} vars)\n")
+    for i in 0..p.env_set.len() {
+        out.push("  ${p.env_set[i].key}=${p.env_set[i].value}\n")
+    }
+    out
+}
+
+priv fn push_json_str(mut b: std.bytes.Bytes, s: str) {
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {})
+}
+
+priv fn json_kv_str(mut b: std.bytes.Bytes, k: str, v: str, comma: bool) {
+    b.push_str("  ")
+    push_json_str(mut b, k)
+    b.push_str(": ")
+    push_json_str(mut b, v)
+    if comma { b.push_byte(',') }
+    b.push_byte('\n')
+}
+
+priv fn json_kv_u64(mut b: std.bytes.Bytes, k: str, v: u64, comma: bool) {
+    b.push_str("  ")
+    push_json_str(mut b, k)
+    b.push_str(": ")
+    b.push_u64(v)
+    if comma { b.push_byte(',') }
+    b.push_byte('\n')
+}
+
+priv fn json_kv_bool(mut b: std.bytes.Bytes, k: str, v: bool, comma: bool) {
+    b.push_str("  ")
+    push_json_str(mut b, k)
+    b.push_str(": ")
+    b.push_str(if v { "true" } else { "false" })
+    if comma { b.push_byte(',') }
+    b.push_byte('\n')
+}
+
+priv fn push_str_array(mut b: std.bytes.Bytes, xs: [str]) {
+    b.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { b.push_str(", ") }
+        push_json_str(mut b, xs[i])
+    }
+    b.push_byte(']')
+}

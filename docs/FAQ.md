@@ -17,15 +17,16 @@ Steam Auto-Profiler follows a **Low-Latency-First** default policy:
 
 ---
 
-### How does the 3-layer cache work, and how do I bypass it?
+### How does `machine.db` refresh work, and how do I bypass cached lookups?
 
-`steam-auto-detect` maintains three atomic, fingerprint-validated cache files in `$XDG_CACHE_HOME/steam-auto-profiler/`:
-- `hw.env` — GPU vendor/architecture (RDNA 3/4), Vulkan API version, and `afmf-linux` presence.
-- `audio.env` — PipeWire default sink classification, form factor, virtual status, and traced parent sink.
-- `app-<APPID>.env` — Per-game directory scan, engine detection (UE/Godot), upscaler/anti-cheat flags, and resolved Proton flavor/version.
+In **v3.0 (Blood)**, `sap` stores live workstation state in `$XDG_STATE_HOME/steam-auto-profiler/machine.db` (9-table SQLite DB via `pkg/bsqlite`):
+- Tracked fingerprints: `fp_pacman`, `fp_driver`, `fp_proton`, `fp_games`, and `fp_audio`.
+- `sap db sync` probes independent subsystems in parallel (`scope`/`fork`) and skips unchanged ones in milliseconds.
+- `sap-db-sync.path` and `sap-db-sync.timer` refresh `machine.db` automatically in the background; `sap db diff` shows what changed.
 
-Each file starts with a `#FP=<fingerprint>` header and invalidates automatically when underlying inputs change. To bypass all cache layers while debugging, prefix any command with:
+To force a full rescan or bypass cached lookups while debugging:
 ```bash
+sap db sync --force
 SAP_NO_CACHE=1 steam-auto-run --dry-run <APPID>
 ```
 

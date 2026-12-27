@@ -11,7 +11,7 @@ usage() {
 Usage: scripts/prepare-release.sh [--skip-checks] <vX.Y.Z>
 
 Dry-run release preparation checklist:
-  1. Validates semver tag format (e.g. v2.7.0).
+  1. Validates semver tag format (e.g. v3.0.0).
   2. Verifies CHANGELOG.md contains a heading for the release version.
   3. Runs ./scripts/check.sh (unless --skip-checks is passed).
   4. Checks AUR PKGBUILD pkgver parity.

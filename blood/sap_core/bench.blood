@@ -1,0 +1,333 @@
+namespace sap_core
+
+/// Summary statistics computed from a MangoHud CSV frametime log.
+@derive(Show, std.Json)
+pub struct BenchSummary {
+    pub label: str
+    pub samples: u64
+    pub avg_fps: f64
+    pub min_fps: f64
+    pub max_fps: f64
+    pub low_1_fps: f64
+    pub low_01_fps: f64
+    pub p99_ms: f64
+    pub avg_ms: f64
+    pub median_ms: f64
+    pub stutter_spikes: u64
+    pub stutter_pct: f64
+}
+
+/// Side-by-side A/B benchmark comparison.
+@derive(Show, std.Json)
+pub struct BenchComparison {
+    pub baseline: BenchSummary
+    pub candidate: BenchSummary
+    pub avg_fps_delta_pct: f64
+    pub low_1_delta_pct: f64
+    pub low_01_delta_pct: f64
+    pub p99_ms_delta_pct: f64
+    pub stutter_spikes_delta_pct: Option<f64>
+    pub stutter_pct_delta_pct: Option<f64>
+}
+
+/// SIMD-accelerated byte scanner using std.simd.u8x32.
+/// Returns the byte offset of the next `needle` starting at `from`, or `data.len()`.
+pub fn simd_find_byte(data: [u8], from: u64, needle: u8) -> u64 {
+    let n = data.len()
+    let i = from
+    let pat = std.simd.u8x32.splat(needle)
+    while i + 32 <= n {
+        let chunk = std.simd.u8x32.load_slice(data, i)
+        let mask = std.simd.boolx32.bitmask(chunk == pat)
+        if mask != 0 {
+            return i + trailing_zeros_u32(mask)
+        }
+        i += 32
+    }
+    while i < n {
+        if data[i] == needle {
+            return i
+        }
+        i += 1
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn trailing_zeros_u32(x: u32) -> u64 {
+    if x == 0 { return 32 }
+    let c: u64 = 0
+    let v = x
+    while (v & 1) == 0 {
+        c += 1
+        v = v >> 1
+    }
+    c
+}
+
+priv fn strip_utf8_bom(s: str) -> str {
+    let b: [u8] = s
+    if b.len() >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF {
+        std.text.from_utf8_slice(b[3..b.len()]) catch { _ => s.clone() }
+    } else {
+        s.clone()
+    }
+}
+
+priv fn parse_positive_finite(raw: str) -> Option<f64> {
+    let t = raw.trim()
+    if t.is_empty() || t.starts_with("\"") {
+        return .None
+    }
+    let lo = to_ascii_lower(t)
+    if lo.contains("nan") || lo.contains("inf") {
+        return .None
+    }
+    let v = std.num.parse_f64(t) catch { _ => return .None }
+    if v == v && v > 0.0 && v < 100000.0 {
+        .Some(v)
+    } else {
+        .None
+    }
+}
+
+/// Parse MangoHud CSV text and extract frametime samples (ms) using SIMD line scanning.
+/// Handles UTF-8 BOM, `#` comments, `frametime`/`frame_time`/`frametime_ms`, and `fps`-only logs.
+pub fn parse_mangohud_csv_frametimes(csv_text: str) -> Vec<f64> {
+    let clean = strip_utf8_bom(csv_text)
+    let data: [u8] = clean
+    let n = data.len()
+    let pos: u64 = 0
+    let value_col: Option<u64> = .None
+    let is_fps_col: bool = false
+    let samples: Vec<f64> = []
+
+    while pos < n {
+        let eol = simd_find_byte(data, pos, '\n')
+        let end = if eol > pos && data[eol - 1] == '\r' { eol - 1 } else { eol }
+        let line = std.text.from_utf8_slice(data[pos..end]) catch { _ => "" }
+        pos = if eol < n { eol + 1 } else { n }
+        let trimmed = strip_utf8_bom(line).trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("os,") || trimmed.starts_with("cpu,") {
+            continue
+        }
+        if value_col is .None {
+            let cols = trimmed.split(",")
+            for idx in 0..cols.len() {
+                let h = to_ascii_lower(cols[idx].trim())
+                if h == "frametime" || h == "frame_time" || h == "frametime_ms" {
+                    value_col = .Some(idx)
+                    is_fps_col = false
+                    break
+                }
+            }
+            if value_col is .None {
+                let cols2 = trimmed.split(",")
+                for idx in 0..cols2.len() {
+                    let h = to_ascii_lower(cols2[idx].trim())
+                    if h == "fps" {
+                        value_col = .Some(idx)
+                        is_fps_col = true
+                        break
+                    }
+                }
+            }
+            continue
+        }
+        let .Some(col) = value_col else { continue }
+        let cols = trimmed.split(",")
+        if col < cols.len() {
+            if parse_positive_finite(cols[col]) is .Some(v) {
+                let ft = if is_fps_col { 1000.0 / v } else { v }
+                if ft == ft && ft > 0.0 && ft < 10000.0 {
+                    samples.push(ft)
+                }
+            }
+        }
+    }
+    samples
+}
+
+/// Summarize frametime samples (ms) into FPS, 1%/0.1% lows, P99, median, and stutter stats.
+pub fn summarize_frametimes(label: str, frametimes_ms: Vec<f64>, stutter_factor: f64) -> BenchSummary {
+    let sorted = frametimes_ms.clone()
+    let n = sorted.len()
+    if n == 0 {
+        return BenchSummary {
+            label: label.clone(), samples: 0, avg_fps: 0.0, min_fps: 0.0,
+            max_fps: 0.0, low_1_fps: 0.0, low_01_fps: 0.0, p99_ms: 0.0, avg_ms: 0.0,
+            median_ms: 0.0, stutter_spikes: 0, stutter_pct: 0.0,
+        }
+    }
+    let sum_ms: f64 = 0.0
+    for i in 0..n {
+        sum_ms += sorted[i]
+    }
+    let avg_ms = sum_ms / n.to_f64()
+    let avg_fps = if avg_ms > 0.0 { 1000.0 / avg_ms } else { 0.0 }
+
+    sorted.sort_by { a, b =>
+        if a < b { .Less }
+        else if a > b { .Greater }
+        else { .Equal }
+    }
+    let min_ms = sorted[0]
+    let max_ms = sorted[n - 1]
+    let median_ms = if (n % 2) == 1 {
+        sorted[n / 2]
+    } else {
+        (sorted[(n / 2) - 1] + sorted[n / 2]) / 2.0
+    }
+    let p99_idx = ((n - 1) * 99) / 100
+    let p99_ms = sorted[p99_idx]
+
+    let count_1 = std.num.max((n / 100), 1u64)
+    let sum_1: f64 = 0.0
+    for i in (n - count_1)..n {
+        sum_1 += sorted[i]
+    }
+    let low_1_fps = if sum_1 > 0.0 { 1000.0 / (sum_1 / count_1.to_f64()) } else { 0.0 }
+
+    let count_01 = std.num.max((n / 1000), 1u64)
+    let sum_01: f64 = 0.0
+    for i in (n - count_01)..n {
+        sum_01 += sorted[i]
+    }
+    let low_01_fps = if sum_01 > 0.0 { 1000.0 / (sum_01 / count_01.to_f64()) } else { 0.0 }
+
+    let threshold = median_ms * stutter_factor
+    let stutter_spikes: u64 = 0
+    for i in 0..n {
+        if sorted[i] > threshold {
+            stutter_spikes += 1
+        }
+    }
+    let stutter_pct = (stutter_spikes.to_f64() / n.to_f64()) * 100.0
+
+    BenchSummary {
+        label: label.clone()
+        samples: n
+        avg_fps
+        min_fps: if max_ms > 0.0 { 1000.0 / max_ms } else { 0.0 }
+        max_fps: if min_ms > 0.0 { 1000.0 / min_ms } else { 0.0 }
+        low_1_fps
+        low_01_fps
+        p99_ms
+        avg_ms
+        median_ms
+        stutter_spikes
+        stutter_pct
+    }
+}
+
+priv fn delta_pct_opt(base: f64, cand: f64) -> Option<f64> {
+    if base == 0.0 { .None } else { .Some(((cand - base) / base) * 100.0) }
+}
+
+priv fn delta_pct(base: f64, cand: f64) -> f64 {
+    if base == 0.0 { 0.0 } else { ((cand - base) / base) * 100.0 }
+}
+
+pub fn compare_benchmarks(baseline: BenchSummary, candidate: BenchSummary) -> BenchComparison {
+    let avg_fps_delta_pct = delta_pct(baseline.avg_fps, candidate.avg_fps)
+    let low_1_delta_pct = delta_pct(baseline.low_1_fps, candidate.low_1_fps)
+    let low_01_delta_pct = delta_pct(baseline.low_01_fps, candidate.low_01_fps)
+    let p99_ms_delta_pct = delta_pct(baseline.p99_ms, candidate.p99_ms)
+    let stutter_spikes_delta_pct = delta_pct_opt(baseline.stutter_spikes.to_f64(), candidate.stutter_spikes.to_f64())
+    let stutter_pct_delta_pct = delta_pct_opt(baseline.stutter_pct, candidate.stutter_pct)
+    BenchComparison {
+        baseline: baseline.clone()
+        candidate: candidate.clone()
+        avg_fps_delta_pct
+        low_1_delta_pct
+        low_01_delta_pct
+        p99_ms_delta_pct
+        stutter_spikes_delta_pct
+        stutter_pct_delta_pct
+    }
+}
+
+priv fn json_num_2dp(x: f64) -> str {
+    fmt_2dp(x)
+}
+
+priv fn json_opt_pct(x: Option<f64>) -> str {
+    match x {
+        .Some(v) => fmt_2dp(v)
+        .None => "null"
+    }
+}
+
+priv fn format_metrics_json(s: BenchSummary) -> str {
+    "{\"label\": ${std.json.encode(s.label)}, \"metrics\": {\"samples\": ${s.samples}, \"avg_fps\": ${json_num_2dp(s.avg_fps)}, \"min_fps\": ${json_num_2dp(s.min_fps)}, \"max_fps\": ${json_num_2dp(s.max_fps)}, \"low_1pct_fps\": ${json_num_2dp(s.low_1_fps)}, \"low_01pct_fps\": ${json_num_2dp(s.low_01_fps)}, \"p99_ms\": ${json_num_2dp(s.p99_ms)}, \"avg_ms\": ${json_num_2dp(s.avg_ms)}, \"median_ms\": ${json_num_2dp(s.median_ms)}, \"stutter_spikes\": ${s.stutter_spikes}, \"stutter_pct\": ${json_num_2dp(s.stutter_pct)}}}"
+}
+
+/// Format a single BenchSummary as v2.x-compatible JSON (`schema_version: 1`).
+pub fn format_bench_single_json(s: BenchSummary) -> str {
+    "{\"schema_version\": 1, \"baseline\": ${format_metrics_json(s)}}\n"
+}
+
+/// Format a BenchComparison as v2.x-compatible JSON (`schema_version: 1`).
+pub fn format_bench_json(cmp: BenchComparison) -> str {
+    let deltas = "{\"avg_fps\": ${fmt_2dp(cmp.avg_fps_delta_pct)}, \"low_1pct_fps\": ${fmt_2dp(cmp.low_1_delta_pct)}, \"low_01pct_fps\": ${fmt_2dp(cmp.low_01_delta_pct)}, \"p99_ms\": ${fmt_2dp(cmp.p99_ms_delta_pct)}, \"stutter_spikes\": ${json_opt_pct(cmp.stutter_spikes_delta_pct)}, \"stutter_pct\": ${json_opt_pct(cmp.stutter_pct_delta_pct)}}"
+    "{\"schema_version\": 1, \"baseline\": ${format_metrics_json(cmp.baseline)}, \"candidate\": ${format_metrics_json(cmp.candidate)}, \"delta_pct\": ${deltas}}\n"
+}
+
+/// Format a BenchComparison as a compact Markdown table.
+pub fn format_bench_markdown(cmp: BenchComparison) -> str {
+    let b = cmp.baseline
+    let c = cmp.candidate
+    let out = "| Metric | ${b.label} | ${c.label} | Delta |\n"
+    out.push("| --- | ---: | ---: | ---: |\n")
+    out.push("| Avg FPS | ${fmt_2dp(b.avg_fps)} | ${fmt_2dp(c.avg_fps)} | ${fmt_signed_pct_2dp(cmp.avg_fps_delta_pct)} |\n")
+    out.push("| 1% Low FPS | ${fmt_2dp(b.low_1_fps)} | ${fmt_2dp(c.low_1_fps)} | ${fmt_signed_pct_2dp(cmp.low_1_delta_pct)} |\n")
+    out.push("| 0.1% Low FPS | ${fmt_2dp(b.low_01_fps)} | ${fmt_2dp(c.low_01_fps)} | ${fmt_signed_pct_2dp(cmp.low_01_delta_pct)} |\n")
+    out.push("| P99 Frametime (ms) | ${fmt_2dp(b.p99_ms)} | ${fmt_2dp(c.p99_ms)} | ${fmt_signed_pct_2dp(cmp.p99_ms_delta_pct)} |\n")
+    out.push("| Stutter Spikes | ${b.stutter_spikes} | ${c.stutter_spikes} | ${fmt_opt_signed_pct_2dp(cmp.stutter_spikes_delta_pct)} |\n")
+    out.push("| Stutter (%) | ${fmt_2dp(b.stutter_pct)}% | ${fmt_2dp(c.stutter_pct)}% | ${fmt_opt_signed_pct_2dp(cmp.stutter_pct_delta_pct)} |\n")
+    out.push("| Samples | ${b.samples} | ${c.samples} | - |\n")
+    out
+}
+
+/// Format a BenchSummary as Markdown.
+pub fn format_bench_single_markdown(s: BenchSummary) -> str {
+    let out = "| Metric | ${s.label} |\n| --- | ---: |\n"
+    out.push("| Avg FPS | ${fmt_2dp(s.avg_fps)} |\n")
+    out.push("| 1% Low FPS | ${fmt_2dp(s.low_1_fps)} |\n")
+    out.push("| 0.1% Low FPS | ${fmt_2dp(s.low_01_fps)} |\n")
+    out.push("| P99 Frametime (ms) | ${fmt_2dp(s.p99_ms)} |\n")
+    out.push("| Stutter (%) | ${fmt_2dp(s.stutter_pct)}% |\n")
+    out.push("| Samples | ${s.samples} |\n")
+    out
+}
+
+pub fn fmt_1dp(x: f64) -> str {
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    let scaled = (ax * 10.0 + 0.5).to_u64()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    if neg { "-${whole}.${frac}" } else { "${whole}.${frac}" }
+}
+
+pub fn fmt_2dp(x: f64) -> str {
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    let scaled = (ax * 100.0 + 0.5).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let frac_s = if frac < 10 { "0${frac}" } else { "${frac}" }
+    if neg { "-${whole}.${frac_s}" } else { "${whole}.${frac_s}" }
+}
+
+priv fn fmt_signed_pct_2dp(x: f64) -> str {
+    let s = fmt_2dp(x)
+    if x > 0.0 { "+${s}%" } else { "${s}%" }
+}
+
+priv fn fmt_opt_signed_pct_2dp(x: Option<f64>) -> str {
+    match x {
+        .Some(v) => fmt_signed_pct_2dp(v)
+        .None => "N/A"
+    }
+}

@@ -9,6 +9,8 @@ changelog:
       labels:
         - enhancement
         - feature
+        - blood
+        - machine-db
     - title: "🐛 Bug Fixes"
       labels:
         - bug
@@ -20,13 +22,16 @@ changelog:
         - amd-rdna
         - wayland
         - vr
-    - title: "📚 Documentation & i18n"
+    - title: "🖥️ UI & TUI"
+      labels:
+        - tui
+        - gui
+    - title: "📚 Documentation"
       labels:
         - documentation
         - i18n
     - title: "🧰 Maintenance"
       labels:
         - ci
-        - gui
         - dependencies
         - "*"

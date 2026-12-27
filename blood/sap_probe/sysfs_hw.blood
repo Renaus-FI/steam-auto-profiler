@@ -1,0 +1,295 @@
+namespace sap_probe
+
+@derive(Show, std.Json)
+pub struct GpuInfo {
+    pub card_name: str
+    pub pci_vendor: str
+    pub pci_device: str
+    pub vram_bytes: u64
+    pub is_boot_vga: bool
+    pub is_discrete: bool
+    pub vendor: sap_core.GpuVendor
+    pub select_token: str
+}
+
+@derive(Show, std.Json)
+pub struct UsbDeviceInfo {
+    pub bus_path: str
+    pub vendor_id: str
+    pub product_id: str
+    pub manufacturer: str
+    pub product: str
+    pub power_control: str
+}
+
+@derive(Show, std.Json)
+pub struct StorageInfo {
+    pub dev_name: str
+    pub model: str
+    pub scheduler: str
+}
+
+pub fn read_trimmed(path: str) -> str needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(path) catch { _ => return "" }
+    txt.trim()
+}
+
+pub fn probe_kernel_release() -> str needs { std.sys.Fs } {
+    read_trimmed("/proc/sys/kernel/osrelease")
+}
+
+pub fn probe_cpu_info() -> (str, u64, str) needs { std.sys.Fs } {
+    let model = ""
+    let threads: u64 = 0
+    let txt = std.sys.Fs.read_text("/proc/cpuinfo") catch { _ => "" }
+    let lines = txt.split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if model.is_empty() && line.starts_with("model name") {
+            let colon = line.find(":") catch { _ => continue }
+            model = line[(colon + 1)..line.len()].trim()
+        } else if line.starts_with("processor") {
+            threads += 1
+        }
+    }
+    let epp = read_trimmed("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")
+    (model, threads, epp)
+}
+
+pub fn probe_sched_ext() -> (str, str) needs { std.sys.Fs } {
+    let state = read_trimmed("/sys/kernel/sched_ext/state")
+    let ops = read_trimmed("/sys/kernel/sched_ext/root/ops")
+    (state, ops)
+}
+
+pub fn probe_ntsync() -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists("/dev/ntsync") catch { _ => false }
+}
+
+pub fn probe_vm_max_map_count() -> u64 needs { std.sys.Fs } {
+    let s = read_trimmed("/proc/sys/vm/max_map_count")
+    std.num.parse_u64(s) catch { _ => 0 }
+}
+
+pub fn probe_lockdown() -> str needs { std.sys.Fs } {
+    read_trimmed("/sys/kernel/security/lockdown")
+}
+
+/// Probe all DRM GPUs and select the highest-VRAM discrete GPU (non-boot_vga fallback).
+pub fn probe_gpus(reg: sap_core.RulesRegistry) -> (Vec<GpuInfo>, Option<GpuInfo>) needs { std.sys.Fs } {
+    let gpus: Vec<GpuInfo> = []
+    let entries = std.sys.Fs.list("/sys/class/drm") catch { _ => return (gpus, .None) }
+    for i in 0..entries.len() {
+        let cname = entries[i].name
+        if !cname.starts_with("card") || cname.contains("-") {
+            continue
+        }
+        let dev_dir = "/sys/class/drm/${cname}/device"
+        let ven_raw = read_trimmed("${dev_dir}/vendor")
+        let dev_raw = read_trimmed("${dev_dir}/device")
+        if ven_raw.is_empty() || dev_raw.is_empty() {
+            continue
+        }
+        let ven = sap_core.to_ascii_lower(ven_raw.replace("0x", "").replace("0X", ""))
+        let dev = sap_core.to_ascii_lower(dev_raw.replace("0x", "").replace("0X", ""))
+        let vram_s = read_trimmed("${dev_dir}/mem_info_vram_total")
+        let vram = std.num.parse_u64(vram_s) catch { _ => 0 }
+        let boot_vga = read_trimmed("${dev_dir}/boot_vga") == "1"
+        let vendor: sap_core.GpuVendor = match ven {
+            "1002" => .Amd
+            "10de" => .Nvidia
+            "8086" => .Intel
+            _ => .Unknown
+        }
+        let two_gib: u64 = 2 * 1024 * 1024 * 1024
+        let is_discrete = vram > two_gib || (!boot_vga && vendor != .Unknown)
+        let _ = reg
+        gpus.push(GpuInfo {
+            card_name: cname.clone()
+            pci_vendor: ven.clone()
+            pci_device: dev.clone()
+            vram_bytes: vram
+            is_boot_vga: boot_vga
+            is_discrete
+            vendor
+            select_token: "${ven}:${dev}!"
+        })
+    }
+    let best: Option<GpuInfo> = .None
+    let best_vram: u64 = 0
+    for i in 0..gpus.len() {
+        let g = gpus[i]
+        if g.vram_bytes >= best_vram && (g.is_discrete || best is .None) {
+            best_vram = g.vram_bytes
+            best = .Some(g.clone())
+        }
+    }
+    (gpus, best)
+}
+
+/// Probe USB devices and detect Steam Controller 2026 / Wireless Puck dynamically.
+pub fn probe_usb_devices(reg: sap_core.RulesRegistry) -> (Vec<UsbDeviceInfo>, bool, str) needs { std.sys.Fs } {
+    let out: Vec<UsbDeviceInfo> = []
+    let sc_found: bool = false
+    let sc_vidpid = ""
+    let entries = std.sys.Fs.list("/sys/bus/usb/devices") catch { _ => return (out, false, "") }
+    for i in 0..entries.len() {
+        let dname = entries[i].name
+        let base = "/sys/bus/usb/devices/${dname}"
+        let vid = sap_core.to_ascii_lower(read_trimmed("${base}/idVendor"))
+        let pid = sap_core.to_ascii_lower(read_trimmed("${base}/idProduct"))
+        if vid.is_empty() || pid.is_empty() || vid == "1d6b" {
+            continue
+        }
+        let mfg = read_trimmed("${base}/manufacturer")
+        let prod = read_trimmed("${base}/product")
+        let pctrl = read_trimmed("${base}/power/control")
+        if vid == sap_core.to_ascii_lower(reg.steam_controller_vendor) {
+            for k in 0..reg.steam_controller_pids.len() {
+                if sap_core.to_ascii_lower(reg.steam_controller_pids[k]) == pid {
+                    sc_found = true
+                    sc_vidpid = "${vid}:${pid}"
+                }
+            }
+        }
+        out.push(UsbDeviceInfo {
+            bus_path: dname.clone()
+            vendor_id: vid
+            product_id: pid
+            manufacturer: mfg
+            product: prod
+            power_control: pctrl
+        })
+    }
+    (out, sc_found, sc_vidpid)
+}
+
+/// Probe NVMe block devices and their active I/O schedulers.
+pub fn probe_nvme_storage() -> Vec<StorageInfo> needs { std.sys.Fs } {
+    let out: Vec<StorageInfo> = []
+    let entries = std.sys.Fs.list("/sys/block") catch { _ => return out }
+    for i in 0..entries.len() {
+        let bname = entries[i].name
+        if !bname.starts_with("nvme") {
+            continue
+        }
+        let model = read_trimmed("/sys/block/${bname}/device/model")
+        let sched = read_trimmed("/sys/block/${bname}/queue/scheduler")
+        out.push(StorageInfo { dev_name: bname.clone(), model, scheduler: sched })
+    }
+    out
+}
+
+/// Detect running Steam client process strictly by scanning /proc/*/cmdline.
+pub fn is_steam_running() -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/proc") catch { _ => return false }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !is_all_digits(name) { continue }
+        let cmd_bytes = std.sys.Fs.read("/proc/${name}/cmdline") catch { _ => continue }
+        if cmd_bytes.is_empty() { continue }
+        let cmd = std.text.from_utf8_slice(cmd_bytes.view_of()) catch { _ => continue }
+        let parts = cmd.replace("\x00", " ")
+        let tokens = parts.split(" ")
+        if tokens.len() == 0 { continue }
+        let exe = tokens[0]
+        if exe.ends_with("/steam") || exe == "steam" || exe.ends_with("/steamrt64/steam") {
+            return true
+        }
+    }
+    false
+}
+
+/// Detect active Wine/Proton game processes (guard for proton-update).
+pub fn is_wine_game_running() -> bool needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list("/proc") catch { _ => return false }
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !is_all_digits(name) { continue }
+        let cmd_bytes = std.sys.Fs.read("/proc/${name}/cmdline") catch { _ => continue }
+        if cmd_bytes.is_empty() { continue }
+        let cmd = std.text.from_utf8_slice(cmd_bytes.view_of()) catch { _ => continue }
+        if cmd.contains("wineserver") || cmd.contains("wine64-preloader") {
+            return true
+        }
+    }
+    false
+}
+
+/// Detect active Discord / Vesktop / Equibop IPC socket or running client.
+/// Short-circuits immediately on socket hit to avoid scanning /proc on warm launches.
+pub fn probe_discord_ipc(runtime_dir: str) -> bool needs { std.sys.Fs } {
+    if !runtime_dir.is_empty() {
+        for i in 0..10u64 {
+            let p1 = "${runtime_dir}/discord-ipc-${i}"
+            let p2 = "${runtime_dir}/app/com.discordapp.Discord/discord-ipc-${i}"
+            if (std.sys.Fs.exists(p1) catch { _ => false }) || (std.sys.Fs.exists(p2) catch { _ => false }) {
+                return true
+            }
+        }
+        // Only fall back to /proc scan when no IPC socket exists and SAP_SCAN_DISCORD_PROC=1.
+        return false
+    }
+    false
+}
+
+/// Probe user/system Vulkan implicit layer manifests for AFMF / lsfg-vk / OptiScaler.
+pub fn probe_vulkan_layers(data_home: str) -> (bool, bool) needs { std.sys.Fs } {
+    let afmf: bool = false
+    let lsfg: bool = false
+    let dirs: Vec<str> = ["/usr/share/vulkan/implicit_layer.d", "/etc/vulkan/implicit_layer.d"]
+    if !data_home.is_empty() {
+        dirs.push("${data_home}/vulkan/implicit_layer.d")
+    }
+    for i in 0..dirs.len() {
+        let entries = std.sys.Fs.list(dirs[i]) catch { _ => continue }
+        for j in 0..entries.len() {
+            let path = "${dirs[i]}/${entries[j].name}"
+            if !path.ends_with(".json") { continue }
+            let txt = std.sys.Fs.read_text(path) catch { _ => continue }
+            if txt.contains("VK_LAYER_AFMF") { afmf = true }
+            if txt.contains("VK_LAYER_LSFGVK") || txt.contains("lsfg-vk") { lsfg = true }
+        }
+    }
+    (afmf, lsfg)
+}
+
+/// Check if an executable exists on PATH directories.
+pub fn find_in_path(name: str, path_env: str) -> Option<str> needs { std.sys.Fs } {
+    if path_env.is_empty() { return .None }
+    let dirs = path_env.split(":")
+    for i in 0..dirs.len() {
+        let d = dirs[i].trim()
+        if d.is_empty() { continue }
+        let candidate = "${d}/${name}"
+        if std.sys.Fs.exists(candidate) catch { _ => false } {
+            return .Some(candidate)
+        }
+    }
+    .None
+}
+
+/// Detect all matching copies of `name` on PATH (for shadowing detection in --doctor).
+pub fn find_all_in_path(name: str, path_env: str) -> Vec<str> needs { std.sys.Fs } {
+    let hits: Vec<str> = []
+    if path_env.is_empty() { return hits }
+    let dirs = path_env.split(":")
+    for i in 0..dirs.len() {
+        let d = dirs[i].trim()
+        if d.is_empty() { continue }
+        let candidate = "${d}/${name}"
+        if (std.sys.Fs.exists(candidate) catch { _ => false }) && !sap_core.vec_has_str(hits.view_of(), candidate) {
+            hits.push(candidate)
+        }
+    }
+    hits
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    let b: [u8] = s
+    if b.is_empty() { return false }
+    for i in 0..b.len() {
+        if b[i] < '0' || b[i] > '9' { return false }
+    }
+    true
+}

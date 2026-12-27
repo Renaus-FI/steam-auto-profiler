@@ -17,4 +17,4 @@ complete -c steam-auto-run -l doctor -d 'Run read-only CachyOS system readiness 
 complete -c steam-auto-run -l check-system -d 'Alias for --doctor'
 complete -c steam-auto-run -l clean-stale -d 'Clean stale user-space files with --doctor'
 complete -c steam-auto-run -l reapply-input -x -a '0' -d 'Re-apply Steam Input layout via steam://forceinputappid'
-complete -c steam-auto-run -l ui -d 'Launch the unified Qt6 GUI / curses TUI control center'
+complete -c steam-auto-run -l ui -d 'Launch the EN/RU Qt6 GUI / native Blood TUI control center'

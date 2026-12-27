@@ -1,0 +1,588 @@
+namespace sap_probe
+
+@derive(Show, std.Json)
+pub struct HostPaths {
+    pub home: str
+    pub config_home: str
+    pub data_home: str
+    pub state_home: str
+    pub cache_home: str
+    pub runtime_dir: str
+    pub path_env: str
+    pub db_path: str
+    pub rules_path: str
+    pub local_rules_path: str
+}
+
+/// Resolve XDG paths dynamically from environment (zero hardcoded user paths).
+pub fn resolve_host_paths() -> HostPaths needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let config_home = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "${home}/.config"
+    let data_home = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "${home}/.local/share"
+    let state_home = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "${home}/.local/state"
+    let cache_home = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${home}/.cache"
+    let runtime_dir = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? ""
+    let path_env = std.sys.Env.var_non_empty("PATH") ?? "/usr/local/bin:/usr/bin"
+    let db_path = "${state_home}/steam-auto-profiler/machine.db"
+    let rules_candidates: Vec<str> = []
+    if (try std.sys.Process.self_path()) is .Ok(self_p) {
+        if (try std.path.parent(self_p)) is .Ok(bin_dir) {
+            if (try std.path.parent(bin_dir)) is .Ok(root_dir) {
+                rules_candidates.push("${root_dir}/share/rules.json")
+            }
+        }
+    }
+    rules_candidates.push("./share/rules.json")
+    rules_candidates.push("${data_home}/steam-auto-profiler/rules.json")
+    rules_candidates.push("/usr/local/share/steam-auto-profiler/rules.json")
+    rules_candidates.push("/usr/share/steam-auto-profiler/rules.json")
+    let rules_path = ""
+    for i in 0..rules_candidates.len() {
+        let c = rules_candidates[i]
+        if std.sys.Fs.exists(c) catch { _ => false } {
+            rules_path = c.clone()
+            break
+        }
+    }
+    HostPaths {
+        home
+        config_home
+        data_home
+        state_home
+        cache_home
+        runtime_dir
+        path_env
+        db_path
+        rules_path
+        local_rules_path: "${config_home}/steam-auto-profiler/rules.local.json"
+    }
+}
+
+/// Load rules registry (built-in defaults + share/rules.json + optional rules.local.json).
+pub fn load_rules_merged(paths: HostPaths, repo_rules_fallback: str) -> sap_core.RulesRegistry needs { std.sys.Fs } {
+    let reg = sap_core.default_rules()
+    if !repo_rules_fallback.is_empty() && (std.sys.Fs.exists(repo_rules_fallback) catch { _ => false }) {
+        let txt = std.sys.Fs.read_text(repo_rules_fallback) catch { _ => "" }
+        if !txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, txt) }
+    } else if !paths.rules_path.is_empty() {
+        let txt = std.sys.Fs.read_text(paths.rules_path) catch { _ => "" }
+        if !txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, txt) }
+    }
+    if std.sys.Fs.exists(paths.local_rules_path) catch { _ => false } {
+        let local_txt = std.sys.Fs.read_text(paths.local_rules_path) catch { _ => "" }
+        if !local_txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, local_txt) }
+    }
+    reg
+}
+
+/// Load overrides in strict precedence order:
+/// caller env > per-game .env > environment.d/*.conf > smart defaults.
+pub fn load_profile_overrides(
+    paths: HostPaths,
+    appid: str,
+) -> sap_core.ProfileOverrides needs { std.sys.Fs, std.sys.Env } {
+    let ov = sap_core.ProfileOverrides {}
+
+    // 1. Global environment.d/*.conf
+    let env_d = "${paths.config_home}/environment.d"
+    let conf_files = std.sys.Fs.list(env_d) catch { _ => [] }
+    conf_files.sort_by { a, b =>
+        if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+    }
+    for i in 0..conf_files.len() {
+        if !conf_files[i].name.ends_with(".conf") { continue }
+        let txt = std.sys.Fs.read_text("${env_d}/${conf_files[i].name}") catch { _ => continue }
+        let pairs = sap_core.parse_env_text_allowlisted(txt, true)
+        sap_core.apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "")
+    }
+
+    // 2. Per-game saved .env profile
+    if !appid.is_empty() {
+        let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${appid}.env"
+        if std.sys.Fs.exists(pfile) catch { _ => false } {
+            let txt = std.sys.Fs.read_text(pfile) catch { _ => "" }
+            let pairs = sap_core.parse_env_text_allowlisted(txt, false)
+            sap_core.apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "profile")
+        }
+    }
+
+    // 3. Caller environment overrides
+    let caller_keys = [
+        "XWAYLAND", "USE_XWAYLAND", "SAFEDX12", "USE_SAFEDX12",
+        "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "CONSERVATIVE", "USE_CONSERVATIVE",
+        "FSR4", "USE_FSR4", "PROTON_FSR4_MODEL", "FSR4_MODEL", "FSR_HUD",
+        "PROTON_FFX4_UPGRADE", "MLFG", "USE_MLFG", "PROTON_MLFG_UPGRADE",
+        "AFMF", "USE_AFMF", "LSFG", "USE_LSFG", "OPTISCALER", "USE_OPTISCALER",
+        "SHARPEN", "USE_SHARPEN", "SHARPEN_PRESET", "TRANSFER_QUEUE", "USE_TRANSFER_QUEUE",
+        "NATIVE_ANTILAG", "USE_NATIVE_ANTILAG", "REFLEX_LAYER", "USE_REFLEX_LAYER",
+        "VK_VIDEO_DECODE", "USE_VK_VIDEO_DECODE", "RADV_EXP_COMPUTE",
+        "SPATIAL_SOUND", "USE_SPATIAL_SOUND", "USE_OPENAL_HRTF", "OPENAL_HRTF",
+        "PROTON_USE_PIPEWIRE", "NO_NTSYNC", "NO_DECORATION", "KEEP_OVERLAY", "NO_OVERLAY",
+        "NETOPT", "USE_NET_OPT", "SDL", "USE_SDL", "CEF", "USE_CEF_FIX", "VULKAN", "PRIME",
+        "BENCH", "BENCH_DURATION", "AUTO_HDR_SWITCH", "DXVK_NO_HDR",
+        "VRR_CAP", "VRR_MINUS_MARGIN", "WAYLANDDRV_SHORTCUT_INHIBIT",
+        "STEAM_CONTROLLER", "USE_STEAM_CONTROLLER", "SAP_DISCORD_IPC",
+        "DXVK_LOW_LATENCY_OFFSET", "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP",
+        "VKD3D_LOW_LATENCY_OFFSET", "DXVK_CONFIG", "MESA_SHADER_CACHE_MAX_SIZE",
+        "RADV_EXPERIMENTAL", "RADV_PERFTEST", "WINE_AUDIO_DRIVER", "WINEALSA_CHANNELS",
+    ]
+    let caller_pairs: Vec<sap_core.EnvPair> = []
+    for k in caller_keys {
+        if std.sys.Env.var(k) is .Some(v) {
+            if !v.is_empty() || k == "VRR_CAP" {
+                sap_core.env_set_kv(mut caller_pairs, k, v)
+            }
+        }
+    }
+    if caller_pairs.len() > 0 {
+        sap_core.apply_env_pairs_to_overrides(mut ov, caller_pairs.view_of(), "")
+    }
+    ov.caller_alsoft_conf = std.sys.Env.var("ALSOFT_CONF") ?? ""
+    ov.caller_dxil_spirv_config = std.sys.Env.var("DXIL_SPIRV_CONFIG") ?? ""
+    ov.caller_proton_add_config = std.sys.Env.var("PROTON_ADD_CONFIG") ?? ""
+    ov.caller_steam_compat_config = std.sys.Env.var("STEAM_COMPAT_CONFIG") ?? ""
+    ov.caller_enable_mediaconv = std.sys.Env.var("PROTON_ENABLE_MEDIACONV") ?? ""
+    ov.caller_ld_preload = std.sys.Env.var("LD_PRELOAD") ?? ""
+    ov
+}
+
+@derive(Show, std.Json)
+pub struct SyncReport {
+    pub elapsed_ms: u64 = 0
+    pub packages_refreshed: bool = false
+    pub packages_count: u64 = 0
+    pub driver_refreshed: bool = false
+    pub proton_refreshed: bool = false
+    pub proton_count: u64 = 0
+    pub hardware_refreshed: bool = false
+    pub games_refreshed: bool = false
+    pub games_count: u64 = 0
+    pub db_path: str = ""
+}
+
+priv fn file_mtime_fp(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return "missing" }
+    "${st.modified.ns}:${st.len}"
+}
+
+/// Incremental fingerprint-gated machine.db sync using structured concurrency (`scope` / `fork`).
+/// Only probes subsystems whose fingerprint changed (or all when `force == true`).
+pub fn sync_machine_db(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+    force: bool,
+) -> SyncReport needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { sql.Error } {
+    let t0 = std.perf.now_ns()
+    sap_db.init_schema()?
+    let now_s = sap_db.now_unix_s()
+    let report = SyncReport { db_path: paths.db_path.clone() }
+
+    let fp_pacman = pacman_db_fingerprint("/var/lib/pacman/local")
+    let fp_radv64 = file_mtime_fp("/usr/lib/libvulkan_radeon.so")
+    let fp_radv32 = file_mtime_fp("/usr/lib32/libvulkan_radeon.so")
+    let fp_driver = "${fp_radv64}|${fp_radv32}"
+    let steam_roots = find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if steam_roots.len() > 0 { steam_roots[0].clone() } else { "" }
+    let fp_proton = "${file_mtime_fp("/usr/share/steam/compatibilitytools.d")}|${file_mtime_fp("${steam_root}/compatibilitytools.d")}"
+    let fp_games = "${file_mtime_fp("${steam_root}/steamapps")}|${file_mtime_fp("${steam_root}/config/config.vdf")}|${file_mtime_fp(paths.rules_path)}"
+    let fp_audio = "${file_mtime_fp("${paths.state_home}/wireplumber/default-nodes")}|${file_mtime_fp("${paths.config_home}/pipewire")}"
+
+    let prev_pacman = sap_db.get_meta("fp_pacman")? ?? ""
+    let prev_driver = sap_db.get_meta("fp_driver")? ?? ""
+    let prev_proton = sap_db.get_meta("fp_proton")? ?? ""
+    let prev_games = sap_db.get_meta("fp_games")? ?? ""
+
+    let need_pacman = force || fp_pacman != prev_pacman
+    let need_driver = force || fp_driver != prev_driver
+    let need_proton = force || fp_proton != prev_proton
+    let need_games = force || fp_games != prev_games
+
+    // Fan out independent expensive probes in parallel with structured concurrency.
+    let pkgs_res: Vec<PacmanPkgInfo> = []
+    let elf_res = RadvElfCaps {}
+    let vk_res = VulkanInfoCaps {}
+    let disp_res = DisplayInfo {}
+    let audio_res = AudioInfo {}
+    let proton_res: Vec<ProtonBuildInfo> = []
+    let games_res: Vec<sap_core.GameFacts> = []
+    let vr_res = VrInfo {}
+
+    scope {
+        let t_pkgs = fork {
+            if need_pacman { probe_pacman_packages("/var/lib/pacman/local") } else { [] }
+        }
+        let t_elf = fork {
+            if need_driver { probe_radv_elf("/usr/lib/libvulkan_radeon.so", "/usr/lib32/libvulkan_radeon.so") } else { RadvElfCaps {} }
+        }
+        let t_vk = fork {
+            if need_driver { probe_vulkan_extensions() } else { VulkanInfoCaps {} }
+        }
+        let t_disp = fork { probe_display() }
+        let t_audio = fork { probe_pipewire() }
+        let t_proton = fork {
+            if need_proton { probe_proton_builds(steam_root) } else { [] }
+        }
+        let t_games = fork {
+            if need_games { probe_all_games(reg, steam_root) } else { [] }
+        }
+        let t_vr = fork { probe_vr_stack(paths.home, paths.config_home, paths.data_home, paths.runtime_dir) }
+
+        pkgs_res = std.tasks.Task.join_ok(move t_pkgs)
+        elf_res = std.tasks.Task.join_ok(move t_elf)
+        vk_res = std.tasks.Task.join_ok(move t_vk)
+        disp_res = std.tasks.Task.join_ok(move t_disp)
+        audio_res = std.tasks.Task.join_ok(move t_audio)
+        proton_res = std.tasks.Task.join_ok(move t_proton)
+        games_res = std.tasks.Task.join_ok(move t_games)
+        vr_res = std.tasks.Task.join_ok(move t_vr)
+    }
+
+    // Persist packages.
+    let mesa_version = ""
+    if need_pacman {
+        for i in 0..pkgs_res.len() {
+            let pk = pkgs_res[i]
+            if pk.name == "mesa-git" || pk.name == "mesa" {
+                mesa_version = pk.version.clone()
+            }
+            let _ = sap_db.upsert_package(pk.name, pk.version, pk.build_date, now_s)?
+        }
+        sap_db.set_meta("fp_pacman", fp_pacman, now_s)?
+        report.packages_refreshed = true
+        report.packages_count = pkgs_res.len()
+    } else {
+        let existing_pkgs = sap_db.list_packages()?
+        report.packages_count = existing_pkgs.len()
+        for i in 0..existing_pkgs.len() {
+            if existing_pkgs[i].name == "mesa-git" || existing_pkgs[i].name == "mesa" {
+                mesa_version = existing_pkgs[i].version.clone()
+            }
+        }
+    }
+
+    // Persist ELF + Vulkan capabilities.
+    if need_driver {
+        sap_db.clear_driver_caps_by_kind("radv_experimental")?
+        sap_db.clear_driver_caps_by_kind("radv_perftest")?
+        sap_db.clear_driver_caps_by_kind("radv_debug")?
+        sap_db.clear_driver_caps_by_kind("vulkan_ext")?
+        for i in 0..elf_res.experimental_64.len() {
+            let tok = elf_res.experimental_64[i]
+            let in32 = sap_core.vec_has_str(elf_res.experimental_32.view_of(), tok)
+            sap_db.upsert_driver_cap("radv_experimental", tok, true, in32, "elf", now_s)?
+        }
+        for i in 0..elf_res.perftest_64.len() {
+            let tok = elf_res.perftest_64[i]
+            let in32 = sap_core.vec_has_str(elf_res.perftest_32.view_of(), tok)
+            sap_db.upsert_driver_cap("radv_perftest", tok, true, in32, "elf", now_s)?
+        }
+        for i in 0..elf_res.debug_common.len() {
+            sap_db.upsert_driver_cap("radv_debug", elf_res.debug_common[i], true, true, "elf", now_s)?
+        }
+        if elf_res.has_transfer_queue_driconf {
+            sap_db.upsert_driver_cap("driconf", "radv_enable_transfer_queue", true, true, "elf", now_s)?
+        }
+        if vk_res.has_anti_lag { sap_db.upsert_driver_cap("vulkan_ext", "VK_AMD_anti_lag", true, true, "vulkaninfo", now_s)? }
+        if vk_res.has_descriptor_heap { sap_db.upsert_driver_cap("vulkan_ext", "VK_EXT_descriptor_heap", true, true, "vulkaninfo", now_s)? }
+        if vk_res.has_descriptor_buffer { sap_db.upsert_driver_cap("vulkan_ext", "VK_EXT_descriptor_buffer", true, true, "vulkaninfo", now_s)? }
+        if vk_res.has_present_timing { sap_db.upsert_driver_cap("vulkan_ext", "VK_EXT_present_timing", true, true, "vulkaninfo", now_s)? }
+        if vk_res.has_present_wait2 { sap_db.upsert_driver_cap("vulkan_ext", "VK_KHR_present_wait2", true, true, "vulkaninfo", now_s)? }
+        if vk_res.has_video_decode { sap_db.upsert_driver_cap("vulkan_ext", "VK_KHR_video_decode_queue", true, true, "vulkaninfo", now_s)? }
+        if vk_res.has_video_encode { sap_db.upsert_driver_cap("vulkan_ext", "VK_KHR_video_encode_queue", true, true, "vulkaninfo", now_s)? }
+        sap_db.set_meta("fp_driver", fp_driver, now_s)?
+        sap_db.set_meta("vk_api_major", "${vk_res.api_major}", now_s)?
+        sap_db.set_meta("vk_api_minor", "${vk_res.api_minor}", now_s)?
+        report.driver_refreshed = true
+    }
+
+    // Persist Proton builds.
+    if need_proton {
+        for i in 0..proton_res.len() {
+            let pb = proton_res[i]
+            let sw = std.text.join(pb.env_switches, ",")
+            sap_db.upsert_proton_build(pb.slot_name, pb.install_path, pb.display_name, pb.version, pb.toolchain, pb.is_slr, sw, now_s)?
+        }
+        sap_db.set_meta("fp_proton", fp_proton, now_s)?
+        report.proton_refreshed = true
+        report.proton_count = proton_res.len()
+    } else {
+        let existing_pb = sap_db.list_proton_builds()?
+        report.proton_count = existing_pb.len()
+    }
+
+    // Persist games.
+    if need_games {
+        for i in 0..games_res.len() {
+            sap_db.upsert_game(games_res[i], now_s)?
+        }
+        sap_db.set_meta("fp_games", fp_games, now_s)?
+        report.games_refreshed = true
+        report.games_count = games_res.len()
+    } else {
+        let existing_g = sap_db.list_games()?
+        report.games_count = existing_g.len()
+    }
+
+    // Always assemble live cheap sysfs/display/audio/VR snapshot into MachineFacts.
+    let (cpu_model, cpu_threads, cpu_epp) = probe_cpu_info()
+    let (scx_state, scx_ops) = probe_sched_ext()
+    let (gpus, best_gpu_opt) = probe_gpus(reg)
+    let (usb_devs, sc_present, sc_vidpid) = probe_usb_devices(reg)
+    let storage = probe_nvme_storage()
+    let (afmf_ok, lsfg_ok) = probe_vulkan_layers(paths.data_home)
+    let (alsoft_path, alsoft_basic) = probe_user_alsoft(paths.home, paths.config_home)
+    let gp_ok = find_in_path("game-performance", paths.path_env) is .Some(_)
+    let discord_ok = probe_discord_ipc(paths.runtime_dir)
+
+    // Reconstruct driver caps from DB if driver wasn't freshly probed.
+    let db_caps = sap_db.list_driver_caps()?
+    let radv_exp_common: Vec<str> = []
+    let radv_pt_common: Vec<str> = []
+    let radv_dbg_common: Vec<str> = []
+    let has_tq_dri: bool = false
+    let vk_al: bool = false
+    let vk_dh: bool = false
+    let vk_db: bool = false
+    let vk_pt: bool = false
+    let vk_pw2: bool = false
+    let vk_vd: bool = false
+    let vk_ve: bool = false
+    for i in 0..db_caps.len() {
+        let c = db_caps[i]
+        if c.kind == "radv_experimental" && c.bit64 != 0 && c.bit32 != 0 {
+            radv_exp_common.push(c.token.clone())
+        } else if c.kind == "radv_perftest" && c.bit64 != 0 && c.bit32 != 0 {
+            radv_pt_common.push(c.token.clone())
+        } else if c.kind == "radv_debug" && c.bit64 != 0 {
+            radv_dbg_common.push(c.token.clone())
+        } else if c.kind == "driconf" && c.token == "radv_enable_transfer_queue" {
+            has_tq_dri = true
+        } else if c.kind == "vulkan_ext" {
+            match c.token {
+                "VK_AMD_anti_lag" => vk_al = true
+                "VK_EXT_descriptor_heap" => vk_dh = true
+                "VK_EXT_descriptor_buffer" => vk_db = true
+                "VK_EXT_present_timing" => vk_pt = true
+                "VK_KHR_present_wait2" => vk_pw2 = true
+                "VK_KHR_video_decode_queue" => vk_vd = true
+                "VK_KHR_video_encode_queue" => vk_ve = true
+                _ => ()
+            }
+        }
+    }
+
+    // Choose default Proton-CachyOS SLR build from DB.
+    let db_protons = sap_db.list_proton_builds()?
+    let chosen_flavor = ""
+    let chosen_ver = ""
+    let chosen_tc = "gcc"
+    let chosen_sw = ""
+    for i in 0..db_protons.len() {
+        let pb = db_protons[i]
+        if pb.slot_name == "proton-cachyos-auto-slr" || (chosen_flavor.is_empty() && pb.slot_name == "proton-cachyos-slr") {
+            chosen_flavor = if pb.slot_name == "proton-cachyos-auto-slr" { "proton-cachyos-slr" } else { pb.slot_name.clone() }
+            chosen_ver = pb.version.clone()
+            chosen_tc = pb.toolchain.clone()
+            chosen_sw = pb.env_switches.clone()
+        }
+    }
+    if chosen_flavor.is_empty() && db_protons.len() > 0 {
+        let pb = db_protons[0]
+        chosen_flavor = pb.slot_name.clone()
+        chosen_ver = pb.version.clone()
+        chosen_tc = pb.toolchain.clone()
+        chosen_sw = pb.env_switches.clone()
+    }
+
+    let xdg_sess = sap_core.to_ascii_lower(std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland")
+    let gs_sess = (std.sys.Env.var("GAMESCOPE_WAYLAND_DISPLAY") ?? "") != ""
+
+    let mf = sap_core.MachineFacts {
+        kernel: probe_kernel_release()
+        cpu_model
+        cpu_threads
+        cpu_epp
+        ntsync_available: probe_ntsync()
+        sched_ext_state: scx_state
+        sched_ext_ops: scx_ops
+        game_performance_available: gp_ok
+        mesa_version: mesa_version.clone()
+        vulkan_api_major: std.num.parse_u64(sap_db.get_meta("vk_api_major")? ?? "1") catch { _ => 1 }
+        vulkan_api_minor: std.num.parse_u64(sap_db.get_meta("vk_api_minor")? ?? "4") catch { _ => 4 }
+        radv_perftest_common: radv_pt_common
+        radv_experimental_common: radv_exp_common
+        radv_debug_common: radv_dbg_common
+        radv_has_transfer_queue_driconf: has_tq_dri
+        vk_has_anti_lag: vk_al
+        vk_has_descriptor_heap: vk_dh
+        vk_has_descriptor_buffer: vk_db
+        vk_has_present_timing: vk_pt
+        vk_has_present_wait2: vk_pw2
+        vk_has_video_decode: vk_vd
+        vk_has_video_encode: vk_ve
+        session: xdg_sess
+        gamescope_session: gs_sess
+        display_output: disp_res.output
+        display_width: disp_res.width
+        display_height: disp_res.height
+        display_hz: disp_res.hz
+        hdr_state: disp_res.hdr_state
+        vrr_state: disp_res.vrr_state
+        kscreen_doctor_available: find_in_path("kscreen-doctor", paths.path_env) is .Some(_)
+        pipewire_active: audio_res.pipewire_active
+        pipewire_rate: audio_res.clock_rate
+        pipewire_quantum: audio_res.clock_quantum
+        audio_sink_name: audio_res.default_sink
+        audio_parent_sink: audio_res.parent_sink
+        audio_form_factor: audio_res.form_factor
+        audio_reason: audio_res.reason
+        user_alsoft_path: alsoft_path
+        user_alsoft_forces_basic: alsoft_basic
+        steam_controller_present: sc_present
+        steam_controller_vidpid: sc_vidpid
+        discord_ipc_active: discord_ok
+        afmf_installed: afmf_ok
+        lsfg_installed: lsfg_ok
+        vr_backend: vr_res.backend
+        vr_openxr_runtime: vr_res.openxr_runtime
+        vr_openvr_compat: vr_res.openvr_compat
+        vr_encoder_summary: vr_res.encoder_summary
+        vr_service_active: vr_res.service_active
+        vr_socket_path: vr_res.socket_path
+        vr_mode_path: vr_res.vr_mode_path
+        proton_flavor: chosen_flavor
+        proton_version: chosen_ver
+        proton_toolchain: chosen_tc
+        proton_supports_spatial_sound: chosen_sw.contains("PROTON_SPATIAL_SOUND")
+        proton_supports_wayland: chosen_sw.contains("PROTON_ENABLE_WAYLAND")
+        proton_supports_fsr4: chosen_sw.contains("PROTON_FSR4_UPGRADE")
+        proton_supports_ffx4: chosen_sw.contains("PROTON_FFX4_UPGRADE")
+        proton_supports_mlfg: chosen_sw.contains("PROTON_MLFG_UPGRADE")
+        proton_supports_wow64: chosen_sw.contains("PROTON_USE_WOW64")
+        proton_supports_dxvk_lowlatency: chosen_sw.contains("PROTON_DXVK_LOWLATENCY")
+        proton_supports_vkd3d_lowlatency: chosen_sw.contains("PROTON_VKD3D_LOWLATENCY")
+        proton_supports_local_shader_cache: chosen_sw.contains("PROTON_LOCAL_SHADER_CACHE")
+        proton_supports_native_ags: chosen_sw.contains("PROTON_NATIVE_AGS")
+        proton_supports_optiscaler: chosen_sw.contains("PROTON_USE_OPTISCALER")
+        proton_supports_xess_upgrade: chosen_sw.contains("PROTON_XESS_UPGRADE")
+        proton_supports_discord_bridge: chosen_sw.contains("PROTON_DISCORD_BRIDGE")
+        default_shader_cache_size: "16G"
+        cache_home: paths.cache_home.clone()
+        config_home: paths.config_home.clone()
+        state_home: paths.state_home.clone()
+        data_home: paths.data_home.clone()
+        runtime_dir: paths.runtime_dir.clone()
+    }
+    if best_gpu_opt is .Some(g) {
+        mf.gpu_vendor = g.vendor
+        mf.gpu_pci_vendor = g.pci_vendor.clone()
+        mf.gpu_pci_device = g.pci_device.clone()
+        mf.gpu_name = "PCI ${g.pci_vendor}:${g.pci_device} (${g.card_name})"
+        mf.gpu_vram_bytes = g.vram_bytes
+        mf.gpu_is_rdna3 = sap_core.is_rdna3_pci(reg, g.pci_device)
+        mf.gpu_is_rdna4 = sap_core.is_rdna4_pci(reg, g.pci_device)
+        mf.gpu_select_token = g.select_token.clone()
+    }
+
+    sap_db.set_meta("fp_audio", fp_audio, now_s)?
+    sap_db.save_machine_facts(mf, now_s)?
+    sap_db.upsert_hardware("cpu", "primary", "{}", "${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})", now_s)?
+    for i in 0..gpus.len() {
+        let g = gpus[i]
+        sap_db.upsert_hardware("gpu", g.card_name, std.json.encode(g), "${g.pci_vendor}:${g.pci_device} (${g.vram_bytes / (1024 * 1024)} MiB)", now_s)?
+    }
+    for i in 0..usb_devs.len() {
+        let u = usb_devs[i]
+        sap_db.upsert_hardware("usb", u.bus_path, std.json.encode(u), "${u.vendor_id}:${u.product_id} ${u.product}", now_s)?
+    }
+    for i in 0..storage.len() {
+        let st = storage[i]
+        sap_db.upsert_hardware("storage", st.dev_name, std.json.encode(st), "${st.model} [${st.scheduler}]", now_s)?
+    }
+    report.hardware_refreshed = true
+    let t1 = std.perf.now_ns()
+    report.elapsed_ms = (t1 - t0) / 1000000
+    report
+}
+
+/// Fast fail-open MachineFacts load for launch path (zero-subprocess on warm fingerprint hit).
+pub fn load_or_probe_machine_facts_fast(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+) -> (sap_core.MachineFacts, str) needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+    let no_cache = (std.sys.Env.var("SAP_NO_CACHE") ?? "0") == "1"
+    if !no_cache {
+        let cached = (try sap_db.load_machine_facts()).ok() ?? .None
+        if cached is .Some(mf_in) {
+            let mf = mf_in.clone()
+            let status = "db=hit"
+            mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
+            // Zero-subprocess audio freshness check via WirePlumber state & PipeWire config mtimes.
+            let fp_audio_now = "${file_mtime_fp("${paths.state_home}/wireplumber/default-nodes")}|${file_mtime_fp("${paths.config_home}/pipewire")}"
+            let fp_audio_prev = ((try sap_db.get_meta("fp_audio")).ok() ?? .None) ?? ""
+            if fp_audio_now != fp_audio_prev {
+                let fresh_audio = probe_pipewire()
+                if !fresh_audio.default_sink.is_empty() {
+                    mf.audio_sink_name = fresh_audio.default_sink
+                    mf.audio_parent_sink = fresh_audio.parent_sink
+                    mf.audio_form_factor = fresh_audio.form_factor
+                    mf.audio_reason = fresh_audio.reason
+                    status = "db=hit,audio=refresh"
+                }
+            }
+            apply_audio_sim_overrides(mut mf)
+            return (mf, status)
+        }
+    }
+    // Cold path: run sync (best effort) or direct minimal probe.
+    let _ = try sync_machine_db(paths, reg, no_cache)
+    let after = (try sap_db.load_machine_facts()).ok() ?? .None
+    match after {
+        .Some(mf_in) => {
+            let mf = mf_in.clone()
+            apply_audio_sim_overrides(mut mf)
+            (mf, if no_cache { "db=cold" } else { "db=synced" })
+        }
+        .None => {
+            let mf = minimal_fallback_facts(paths, reg)
+            apply_audio_sim_overrides(mut mf)
+            (mf, "db=fallback")
+        }
+    }
+}
+
+/// Optional simulation env hooks (never mutate live PipeWire; used for speaker-sink tests).
+priv fn apply_audio_sim_overrides(mut mf: sap_core.MachineFacts) needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("SAP_AUDIO_SINK") is .Some(sk) {
+        mf.audio_sink_name = sk
+        mf.audio_reason = "sim-env"
+    }
+    if std.sys.Env.var_non_empty("SAP_AUDIO_FORM_FACTOR") is .Some(ff) {
+        mf.audio_form_factor = sap_core.parse_audio_form_factor(ff)
+        mf.audio_reason = "sim-env"
+    }
+}
+
+pub fn minimal_fallback_facts(paths: HostPaths, reg: sap_core.RulesRegistry) -> sap_core.MachineFacts needs { std.sys.Fs, std.sys.Env } {
+    let (_, best_gpu) = probe_gpus(reg)
+    let mf = sap_core.MachineFacts {
+        kernel: probe_kernel_release()
+        ntsync_available: probe_ntsync()
+        session: sap_core.to_ascii_lower(std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland")
+        cache_home: paths.cache_home.clone()
+        config_home: paths.config_home.clone()
+        state_home: paths.state_home.clone()
+        data_home: paths.data_home.clone()
+        runtime_dir: paths.runtime_dir.clone()
+        default_shader_cache_size: "16G"
+    }
+    if best_gpu is .Some(g) {
+        mf.gpu_vendor = g.vendor
+        mf.gpu_pci_vendor = g.pci_vendor.clone()
+        mf.gpu_pci_device = g.pci_device.clone()
+        mf.gpu_is_rdna3 = sap_core.is_rdna3_pci(reg, g.pci_device)
+        mf.gpu_is_rdna4 = sap_core.is_rdna4_pci(reg, g.pci_device)
+        mf.gpu_select_token = g.select_token.clone()
+    }
+    mf
+}

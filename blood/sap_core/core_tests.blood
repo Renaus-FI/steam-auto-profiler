@@ -1,0 +1,105 @@
+namespace sap_core
+
+test "refinement types bound domain values" {
+    assert check_refresh_hz(23) is .None
+    assert check_refresh_hz(240) is .Some(_)
+    assert check_refresh_hz(1001) is .None
+    assert check_vrr_cap(0) is .Some(_)
+    assert check_vrr_cap(225) is .Some(_)
+    assert check_vrr_cap(1001) is .None
+    assert compute_vrr_cap(240, false) == 240
+    assert compute_vrr_cap(240, true) == 225
+    assert parse_appid("umu-1091500") is .Some(_)
+    assert parse_appid("0") is .None
+    assert parse_appid("abc") is .None
+}
+
+test "simd newline scanner and MangoHud CSV comparator" {
+    let csv = "os,cpu,gpu,ram,kernel,driver\nLinux,CPU,GPU,32,7.4,radv\nfps,frametime,cpu_load\n200,5.0,20\n200,5.0,20\n100,10.0,30\n50,20.0,40\n"
+    let fts = parse_mangohud_csv_frametimes(csv)
+    assert fts.len() == 4
+    let s1 = summarize_frametimes("base", fts, 2.0)
+    let s2 = summarize_frametimes("cand", [4.0, 4.0, 5.0, 8.0], 2.0)
+    let cmp = compare_benchmarks(s1, s2)
+    assert cmp.avg_fps_delta_pct > 0.0
+    let md = format_bench_markdown(cmp)
+    assert md.contains("Avg FPS")
+    assert md.contains("0.1% Low FPS")
+    assert md.contains("Stutter (%)")
+    let fps_only = parse_mangohud_csv_frametimes("\u{feff}FPS\n100\n200\n")
+    assert fps_only.len() == 2
+    let sf = summarize_frametimes("fps", fps_only, 2.0)
+    assert fmt_2dp(sf.avg_fps) == "133.33"
+}
+
+test "classifier enforces 5-tier priority" {
+    let reg = default_rules()
+    let g_ac = classify_game_from_files(reg, "9991", "Shooter", ["EasyAntiCheat/start_protected_game.exe", "amd_fidelityfx_upscaler_dx12.dll"], "", false)
+    assert g_ac.game_class == .CompetitiveAnticheat
+    let g_vr = classify_game_from_files(reg, "9992", "VrGame", ["openvr_api.dll", "nvngx_dlss.dll"], "", false)
+    assert g_vr.game_class == .Vr
+    let g_fsr = classify_game_from_files(reg, "9993", "Modern", ["amd_fidelityfx_upscaler_dx12.dll", "nvngx_dlss.dll"], "", false)
+    assert g_fsr.game_class == .NativeFsr4
+    let g_leg = classify_game_from_files(reg, "9994", "Legacy", ["nvngx_dlss.dll", "sl.reflex.dll"], "", false)
+    assert g_leg.game_class == .LegacyUpscaler
+    assert g_leg.has_reflex
+    let g_std = classify_game_from_files(reg, "9995", "Plain", ["game.exe"], "", false)
+    assert g_std.game_class == .Standard
+}
+
+test "recovery skips stage 1 when no stage-1 experimental flags active" {
+    let r0 = RecoveryState { appid: "42", stage: 0, consecutive_crashes: 0 }
+    let r1 = advance_recovery_state(r0, true, 5, 1, "fast-nonzero-exit", false, "11.0", "27.0", 100)
+    assert r1.stage == 2
+    assert r1.mode == .ConservativeXWayland
+    let r2 = advance_recovery_state(r1, true, 5, 1, "sig", false, "11.0", "27.0", 120)
+    assert r2.stage == 3
+    assert r2.mode == .SafeBaseline
+    let exp = apply_recovery_expiry(r2, "11.1", "27.0", 150)
+    assert exp.stage == 0
+    assert exp.expired_archived
+}
+
+test "policy disables wmma_rdna3_workaround when explicit FSR4 model set (#364)" {
+    let reg = default_rules()
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna3: true, gpu_is_rdna4: false
+        proton_flavor: "proton-cachyos-slr", proton_version: "11.0-20261204-slr"
+        proton_supports_ffx4: true, session: "wayland", display_hz: 120
+    }
+    let gf = GameFacts { appid: "1234", name: "RDNA3Title", runtime_target: .Proton, game_class: .NativeFsr4 }
+    let ov = ProfileOverrides { fsr4_model: "int8", caller_dxil_spirv_config: "wmma_rdna3_workaround,other" }
+    let p = resolve_launch_plan(reg, mf, gf, ov, RecoveryState { appid: "1234" }, 100, "db")
+    assert env_get(p.env_set.view_of(), "PROTON_FSR4_MODEL") == .Some("int8")
+    assert env_get(p.env_set.view_of(), "DXIL_SPIRV_CONFIG") == .Some("other")
+}
+
+test "vr plan scrubs flatscreen overrides and sets DISABLE_AFMF/MAKO" {
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_select_token: "1002:0000!"
+        data_home: "/home/user/.local/share", config_home: "/home/user/.config"
+        runtime_dir: "/run/user/1000", vr_openxr_runtime: "/usr/share/openxr/1/openxr_wivrn.json"
+        vr_openvr_compat: "/opt/xrizer"
+    }
+    let p = resolve_vr_plan(mf, false)
+    assert env_get(p.env_set.view_of(), "DISABLE_AFMF") == .Some("1")
+    assert env_get(p.env_set.view_of(), "DISABLE_MAKO") == .Some("1")
+    assert vec_has_str(p.env_unset.view_of(), "DXVK_HDR")
+    assert vec_has_str(p.env_unset.view_of(), "PROTON_ENABLE_WAYLAND")
+    assert vec_has_str(p.env_unset.view_of(), "RADV_EXPERIMENTAL")
+}
+
+test "2073850 rule triggers XWayland guard after merge_rules_json" {
+    let raw = r#"{"schema_version": 1, "per_appid_rules": {"2073850": {"name": "THE FINALS", "issue": "CachyOS/proton-cachyos#369", "proton_flavor_prefix": "proton-cachyos", "affected_version_regex": "11\\.0-2026120[34]", "default_xwayland_when_affected": true}}}"#
+    let reg = merge_rules_json(mut default_rules(), raw)
+    let r = find_app_rule(reg, "2073850")
+    assert r is .Some(rule) && rule.default_xwayland_when_affected && rule.affected_version_contains.len() == 2
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, proton_flavor: "proton-cachyos-slr"
+        proton_version: "1797455141 cachyos-11.0-20261204-slr", session: "wayland", display_hz: 240
+    }
+    let gf = GameFacts { appid: "2073850", name: "THE FINALS", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+    let p = resolve_launch_plan(reg, mf, gf, ProfileOverrides {}, RecoveryState { appid: "2073850" }, 100, "db")
+    assert p.use_xwayland
+    assert env_get(p.env_set.view_of(), "PROTON_ENABLE_WAYLAND") == .Some("0")
+}

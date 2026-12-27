@@ -1,0 +1,424 @@
+namespace sap_core
+
+/// Check if a key is strictly allowlisted for .env profile files.
+pub fn is_allowed_profile_key(key: str) -> bool {
+    match key {
+        "USE_XWAYLAND" | "XWAYLAND" | "USE_SAFEDX12" | "SAFEDX12"
+        | "USE_BLEEDING_EDGE" | "BLEEDING_EDGE" | "USE_CONSERVATIVE" | "CONSERVATIVE"
+        | "USE_SAFE_BASELINE" | "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE"
+        | "PROTON_FSR4_MODEL" | "FSR4_MODEL" | "USE_FSR_HUD" | "FSR_HUD"
+        | "PROTON_FFX4_UPGRADE" | "USE_MLFG" | "MLFG" | "PROTON_MLFG_UPGRADE" | "MLFG_UPGRADE"
+        | "USE_AFMF" | "AFMF" | "USE_LSFG" | "LSFG"
+        | "USE_OPTISCALER" | "OPTISCALER" | "PROTON_USE_OPTISCALER"
+        | "USE_SHARPEN" | "SHARPEN" | "RCAS" | "SHARPEN_PRESET"
+        | "USE_TRANSFER_QUEUE" | "TRANSFER_QUEUE" | "USE_NATIVE_ANTILAG" | "NATIVE_ANTILAG"
+        | "USE_REFLEX_LAYER" | "REFLEX_LAYER" | "USE_VK_VIDEO_DECODE" | "VK_VIDEO_DECODE"
+        | "RADV_EXP_COMPUTE" | "USE_SPATIAL_SOUND" | "SPATIAL_SOUND" | "PROTON_SPATIAL_SOUND"
+        | "WINE_SPATIAL_SOUND" | "USE_OPENAL_HRTF" | "OPENAL_HRTF"
+        | "PROTON_USE_PIPEWIRE" | "USE_PIPEWIRE" | "USE_NO_NTSYNC" | "NO_NTSYNC"
+        | "PROTON_NO_NTSYNC" | "USE_NO_DECORATION" | "NO_DECORATION"
+        | "USE_KEEP_OVERLAY" | "KEEP_OVERLAY" | "USE_NO_OVERLAY" | "NO_OVERLAY"
+        | "USE_NET_OPT" | "NETOPT" | "USE_SDL" | "SDL" | "USE_CEF_FIX" | "CEF"
+        | "VULKAN" | "PRIME" | "BENCH" | "BENCH_DURATION" | "AUTO_HDR_SWITCH"
+        | "VRR_CAP" | "VRR_MINUS_MARGIN" | "WAYLANDDRV_SHORTCUT_INHIBIT"
+        | "USE_STEAM_CONTROLLER" | "STEAM_CONTROLLER" | "SAP_DISCORD_IPC"
+        | "DXVK_LOW_LATENCY_OFFSET" | "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP"
+        | "VKD3D_LOW_LATENCY_OFFSET" | "DXVK_CONFIG" | "PROTON_OPTISCALER_CONFIG"
+        | "PROTON_ENABLE_WAYLAND" | "PROTON_USE_WOW64" | "DXVK_NO_HDR"
+        | "RADV_PERFTEST" | "RADV_EXPERIMENTAL" | "USE_GAME_PERFORMANCE"
+        | "USE_HDR" | "SAP_MODE" | "WINE_AUDIO_DRIVER" | "WINEALSA_CHANNELS" => true
+        _ => false
+    }
+}
+
+/// Check if a key is safe to inherit from ~/.config/environment.d/*.conf.
+pub fn is_allowed_environment_d_key(key: str) -> bool {
+    match key {
+        "KEEP_OVERLAY" | "NO_OVERLAY" | "PROTON_ENABLE_WAYLAND" | "PROTON_USE_PIPEWIRE"
+        | "PROTON_USE_NTSYNC" | "PROTON_DISCORD_BRIDGE" | "SDL_AUDIO_DRIVER"
+        | "ALSOFT_DRIVERS" | "VRR_MINUS_MARGIN" | "VRR_CAP"
+        | "WAYLANDDRV_SHORTCUT_INHIBIT" | "MESA_SHADER_CACHE_MAX_SIZE"
+        | "AUTO_HDR_SWITCH" | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC" => true
+        _ => false
+    }
+}
+
+/// Reject shell command injection patterns in .env values.
+pub fn is_safe_env_value(key: str, value: str) -> bool {
+    if value.contains("$(") || value.contains("`") || value.contains("\n") || value.contains("\r") {
+        return false
+    }
+    if value.contains(";") {
+        if key != "DXVK_CONFIG" && key != "PROTON_OPTISCALER_CONFIG" {
+            return false
+        }
+    }
+    // Reject zero/NUL bytes.
+    let bytes: [u8] = value
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            return false
+        }
+    }
+    true
+}
+
+/// Strip matching surrounding single or double quotes from a value.
+pub fn unquote_env_value(raw: str) -> str {
+    let s = raw.trim()
+    let bytes: [u8] = s
+    let n = bytes.len()
+    if n >= 2 {
+        let first = bytes[0]
+        let last = bytes[n - 1]
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return s[1..(n - 1)].clone()
+        }
+    }
+    s
+}
+
+/// Check if an identifier is a valid POSIX env var name.
+pub fn is_valid_env_key(key: str) -> bool {
+    let bytes: [u8] = key
+    if bytes.is_empty() { return false }
+    let first = bytes[0]
+    if !((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z') || first == '_') {
+        return false
+    }
+    for i in 1..bytes.len() {
+        let b = bytes[i]
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Parse an allowlisted .env text into safe key/value pairs.
+/// Handles CRLF, optional `export `, comments, and quoted values.
+/// Strictly rejects shell substitutions, backticks, NUL bytes, unknown keys, and unapproved `;`.
+pub fn parse_env_text_allowlisted(text: str, env_d_only: bool) -> Vec<EnvPair> {
+    let out: Vec<EnvPair> = []
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for raw_line in move lines {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        let body = if line.starts_with("export ") {
+            line[7..line.len()].trim()
+        } else {
+            line
+        }
+        let eq_pos = body.find("=") catch { _ => continue }
+        let key = body[0..eq_pos].trim()
+        if !is_valid_env_key(key) {
+            continue
+        }
+        let allowed = if env_d_only {
+            is_allowed_environment_d_key(key)
+        } else {
+            is_allowed_profile_key(key)
+        }
+        if !allowed {
+            continue
+        }
+        let raw_val = body[(eq_pos + 1)..body.len()].trim()
+        // Reject unquoted inline command substitutions before unquoting.
+        if raw_val.contains("$(") || raw_val.contains("`") {
+            continue
+        }
+        let val = unquote_env_value(raw_val)
+        if !is_safe_env_value(key, val) {
+            continue
+        }
+        env_set_kv(mut out, key, val)
+    }
+    out
+}
+
+pub fn parse_tri_bool(v: str) -> TriBool {
+    match to_ascii_lower(v.trim()) {
+        "1" | "true" | "yes" | "on" => .On
+        "0" | "false" | "no" | "off" => .Off
+        _ => .Auto
+    }
+}
+
+/// Apply parsed allowlisted env pairs onto ProfileOverrides.
+pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], mark_source: str) {
+    if pairs.len() > 0 && !mark_source.is_empty() {
+        ov.profile_source = mark_source.clone()
+    }
+    for i in 0..pairs.len() {
+        let k = pairs[i].key
+        let v = pairs[i].value
+        match k {
+            "USE_XWAYLAND" | "XWAYLAND" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.xwayland = tb }
+            }
+            "PROTON_ENABLE_WAYLAND" => {
+                if v == "0" { ov.xwayland = .On }
+                else if v == "1" { ov.xwayland = .Off }
+            }
+            "USE_SAFEDX12" | "SAFEDX12" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.safedx12 = tb }
+            }
+            "USE_BLEEDING_EDGE" | "BLEEDING_EDGE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.bleeding_edge = tb }
+            }
+            "USE_CONSERVATIVE" | "CONSERVATIVE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.conservative = tb }
+            }
+            "USE_SAFE_BASELINE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.safe_baseline = tb }
+            }
+            "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.fsr4 = tb }
+            }
+            "PROTON_FSR4_MODEL" | "FSR4_MODEL" => ov.fsr4_model = v.clone()
+            "USE_FSR_HUD" | "FSR_HUD" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.fsr_hud = tb }
+            }
+            "PROTON_FFX4_UPGRADE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.ffx4 = tb }
+            }
+            "USE_MLFG" | "MLFG" | "PROTON_MLFG_UPGRADE" | "MLFG_UPGRADE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.mlfg = tb }
+            }
+            "USE_AFMF" | "AFMF" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.afmf = tb }
+            }
+            "USE_LSFG" | "LSFG" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.lsfg = tb }
+            }
+            "USE_OPTISCALER" | "OPTISCALER" | "PROTON_USE_OPTISCALER" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.optiscaler = tb }
+            }
+            "USE_SHARPEN" | "SHARPEN" | "RCAS" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.sharpen = tb }
+            }
+            "SHARPEN_PRESET" => ov.sharpen_preset = v.clone()
+            "USE_TRANSFER_QUEUE" | "TRANSFER_QUEUE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.transfer_queue = tb }
+            }
+            "USE_NATIVE_ANTILAG" | "NATIVE_ANTILAG" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.native_antilag = tb }
+            }
+            "USE_REFLEX_LAYER" | "REFLEX_LAYER" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.reflex_layer = tb }
+            }
+            "USE_VK_VIDEO_DECODE" | "VK_VIDEO_DECODE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.vk_video_decode = tb }
+            }
+            "RADV_EXP_COMPUTE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.radv_exp_compute = tb }
+            }
+            "USE_SPATIAL_SOUND" | "SPATIAL_SOUND" | "PROTON_SPATIAL_SOUND" | "WINE_SPATIAL_SOUND" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.spatial_sound = tb }
+            }
+            "USE_OPENAL_HRTF" | "OPENAL_HRTF" => {
+                let low = to_ascii_lower(v.trim())
+                if low == "0" || low == "1" || low == "auto" {
+                    ov.openal_hrt_mode = low
+                }
+            }
+            "PROTON_USE_PIPEWIRE" | "USE_PIPEWIRE" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.pipewire = tb }
+            }
+            "USE_NO_NTSYNC" | "NO_NTSYNC" | "PROTON_NO_NTSYNC" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.no_ntsync = tb }
+            }
+            "USE_NO_DECORATION" | "NO_DECORATION" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.no_decoration = tb }
+            }
+            "USE_KEEP_OVERLAY" | "KEEP_OVERLAY" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.keep_overlay = tb }
+            }
+            "USE_NO_OVERLAY" | "NO_OVERLAY" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.no_overlay = tb }
+            }
+            "USE_NET_OPT" | "NETOPT" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.net_opt = tb }
+            }
+            "USE_SDL" | "SDL" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.sdl = tb }
+            }
+            "USE_CEF_FIX" | "CEF" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.cef_fix = tb }
+            }
+            "VULKAN" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.vulkan_flag = tb }
+            }
+            "PRIME" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.prime = tb }
+            }
+            "BENCH" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.bench = tb }
+            }
+            "BENCH_DURATION" => {
+                let n = std.num.parse_u64(v.trim()) catch { _ => 0 }
+                if n > 0 && n <= 3600 { ov.bench_duration = n }
+            }
+            "AUTO_HDR_SWITCH" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.auto_hdr_switch = tb }
+            }
+            "DXVK_NO_HDR" => {
+                if v == "1" { ov.auto_hdr_switch = .Off }
+            }
+            "VRR_CAP" => {
+                let t = v.trim()
+                if !t.is_empty() {
+                    let n = std.num.parse_u64(t) catch { _ => 9999 }
+                    if check_vrr_cap(n) is .Some(c) {
+                        ov.vrr_cap_explicit = .Some(c)
+                    }
+                }
+            }
+            "VRR_MINUS_MARGIN" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.vrr_minus_margin = tb }
+            }
+            "WAYLANDDRV_SHORTCUT_INHIBIT" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.wayland_shortcut_inhibit = tb }
+            }
+            "USE_STEAM_CONTROLLER" | "STEAM_CONTROLLER" => {
+                ov.steam_controller = parse_steam_controller_mode(v)
+            }
+            "SAP_DISCORD_IPC" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.discord_ipc_override = tb }
+            }
+            "DXVK_LOW_LATENCY_OFFSET" => ov.dxvk_low_latency_offset = v.clone()
+            "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP" => ov.dxvk_low_latency_allow_cpu_overlap = v.clone()
+            "VKD3D_LOW_LATENCY_OFFSET" => ov.vkd3d_low_latency_offset_explicit = v.clone()
+            "DXVK_CONFIG" => ov.caller_dxvk_config = v.clone()
+            "MESA_SHADER_CACHE_MAX_SIZE" => ov.caller_mesa_cache_max = v.clone()
+            "RADV_EXPERIMENTAL" => ov.caller_radv_experimental = v.clone()
+            "RADV_PERFTEST" => ov.caller_radv_perftest = v.clone()
+            "WINE_AUDIO_DRIVER" => ov.wine_audio_driver = v.clone()
+            "WINEALSA_CHANNELS" => {
+                let n = std.num.parse_u64(v.trim()) catch { _ => 0 }
+                ov.winealsa_channels = n
+            }
+            _ => ()
+        }
+    }
+}
+
+/// Deduplicate comma-separated tokens preserving first-seen order.
+pub fn dedupe_csv_tokens(raw: str) -> str {
+    let seen: Vec<str> = []
+    let parts = raw.split(",")
+    for p in move parts {
+        let tok = p.trim()
+        if !tok.is_empty() && !vec_has_str(seen.view_of(), tok) {
+            seen.push(tok)
+        }
+    }
+    std.text.join(seen, ",")
+}
+
+/// Merge extra comma-separated tokens onto an existing list without duplicates.
+pub fn merge_csv_tokens(existing: str, extra: str) -> str {
+    if existing.is_empty() {
+        return dedupe_csv_tokens(extra)
+    }
+    if extra.is_empty() {
+        return dedupe_csv_tokens(existing)
+    }
+    dedupe_csv_tokens("${existing},${extra}")
+}
+
+/// Remove a single token from a comma-separated list.
+pub fn strip_csv_token(raw: str, remove: str) -> str {
+    let kept: Vec<str> = []
+    let parts = raw.split(",")
+    for p in move parts {
+        let tok = p.trim()
+        if !tok.is_empty() && tok != remove && !vec_has_str(kept.view_of(), tok) {
+            kept.push(tok)
+        }
+    }
+    std.text.join(kept, ",")
+}
+
+/// Non-clobbering DXVK_CONFIG key=value merger (preserves all existing semicolon entries).
+pub fn merge_dxvk_config_kv(existing: str, key: str, value: str) -> str {
+    if key.trim().is_empty() {
+        return existing.clone()
+    }
+    let k_norm = key.trim()
+    let entries: Vec<str> = []
+    let found: bool = false
+    let parts = existing.split(";")
+    for p in move parts {
+        let item = p.trim()
+        if item.is_empty() {
+            continue
+        }
+        let eq = item.find("=") catch { _ => {
+            entries.push(item)
+            continue
+        } }
+        let ek = item[0..eq].trim()
+        if ek == k_norm {
+            if !found {
+                entries.push("${k_norm} = ${value.trim()}")
+                found = true
+            }
+        } else {
+            entries.push(item)
+        }
+    }
+    if !found {
+        entries.push("${k_norm} = ${value.trim()}")
+    }
+    std.text.join(entries, "; ")
+}
+
+/// Extract a single key value from a DXVK_CONFIG string.
+pub fn get_dxvk_config_kv(cfg: str, key: str) -> Option<str> {
+    let k_norm = key.trim()
+    let parts = cfg.split(";")
+    for p in move parts {
+        let item = p.trim()
+        let eq = item.find("=") catch { _ => continue }
+        if item[0..eq].trim() == k_norm {
+            return .Some(item[(eq + 1)..item.len()].trim())
+        }
+    }
+    .None
+}

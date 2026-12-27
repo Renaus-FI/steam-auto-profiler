@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Unified local & CI verification entrypoint for steam-auto-profiler.
+# Unified local & CI verification entrypoint for steam-auto-profiler v3.0 (Blood).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
+export PATH="${HOME:-}/.blood/bin:$PATH"
 
 echo "=== [1/9] Tracked bytecode check ==="
 python3 - <<'PY'
@@ -16,7 +17,20 @@ if bad:
 print("OK: zero tracked bytecode")
 PY
 
-echo "=== [2/9] shellcheck -x ==="
+echo "=== [2/9] Blood workspace check, lint, formal verification & unit tests ==="
+if command -v blood >/dev/null 2>&1; then
+    (cd blood && blood check && blood lint && blood test)
+    if [[ ! -x build/sap ]] || [[ -n "$(find blood -name '*.blood' -newer build/sap -print -quit 2>/dev/null)" ]]; then
+        mkdir -p build
+        (cd blood && blood build sap.main --release -o ../build/sap)
+    fi
+    echo "OK: Blood check, lint, tests, pkg/verify proofs, and release build passed"
+else
+    echo "FAIL: blood compiler not found in PATH" >&2
+    exit 1
+fi
+
+echo "=== [3/9] shellcheck -x ==="
 mapfile -t shell_scripts < <(
     grep -lE '^#!(/(usr/)?bin/(env[[:space:]]+)?(ba|da)?sh)\b' bin/* install.sh scripts/*.sh 2>/dev/null || true
 )
@@ -27,22 +41,15 @@ fi
 shellcheck -x packaging/aur/*/PKGBUILD packaging/aur/*/*.install
 echo "OK: shellcheck passed (AUR package scripts)"
 
-echo "=== [3/9] py_compile (all Python executables + tests) ==="
-mapfile -t py_scripts < <(
-    grep -lE '^#!(/(usr/)?bin/(env[[:space:]]+)?python3?)\b' bin/* 2>/dev/null || true
-)
-python3 -B -m py_compile "${py_scripts[@]}" tests/*.py
-echo "OK: py_compile passed (${#py_scripts[@]} bin + tests)"
+echo "=== [4/9] py_compile (Python UI + tests) ==="
+python3 -B -m py_compile bin/steam-auto-ui tests/*.py
+echo "OK: py_compile passed"
 
-if command -v ruff >/dev/null 2>&1; then
-    echo "=== [optional] ruff check ==="
-    ruff check "${py_scripts[@]}" tests/*.py
-fi
-
-echo "=== [4/9] share/rules.json schema validation ==="
+echo "=== [5/9] share/rules.json schema validation ==="
 python3 - <<'PY'
 import json, pathlib, sys
 rules_path = pathlib.Path("share/rules.json")
+schema_path = pathlib.Path("schemas/rules.schema.json")
 dupes = []
 def no_duplicate_keys(pairs):
     obj = {}
@@ -52,11 +59,8 @@ def no_duplicate_keys(pairs):
         obj[key] = value
     return obj
 data = json.loads(rules_path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicate_keys)
-required = {
-    "schema_version", "gpu_pci", "ignored_appids", "tool_or_2d_extra_appids",
-    "anticheat_appids", "retired_proton_vars", "managed_proton_vars",
-    "vkbasalt_presets", "per_appid_rules",
-}
+schema = json.loads(schema_path.read_text(encoding="utf-8"))
+required = set(schema["required"])
 missing = required - set(data.keys())
 retired = set(data.get("retired_proton_vars", []))
 bad_appids = sorted(str(key) for key in data.get("per_appid_rules", {}) if not str(key).isdigit())
@@ -64,10 +68,10 @@ managed = set(data.get("managed_proton_vars", []))
 if data.get("schema_version") != 1 or missing or dupes or bad_appids or managed & retired:
     print(f"Invalid share/rules.json: missing={sorted(missing)} duplicates={dupes} bad_appids={bad_appids} retired_in_managed={sorted(managed & retired)}", file=sys.stderr)
     sys.exit(1)
-print(f"OK: share/rules.json schema_version=1 ({len(data['per_appid_rules'])} per-AppID rules)")
+print(f"OK: share/rules.json valid against schemas/rules.schema.json ({len(data['per_appid_rules'])} rules)")
 PY
 
-echo "=== [5/9] Privacy & hardcoded path audit (all tracked files) ==="
+echo "=== [6/9] Privacy & hardcoded path/machine-constant audit ==="
 python3 - <<'PY'
 import pathlib, re, subprocess, sys
 home_re = re.compile(r"/home/(?!user\b)[a-z_][a-z0-9_-]{2,}\b")
@@ -75,60 +79,64 @@ steam64_re = re.compile(r"\b7656119\d{10}\b")
 email_re = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 mac_re = re.compile(r"\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\b")
 private_ip_re = re.compile(r"\b(?:10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2})\b")
-files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
-bad_home, bad_steam, bad_email, bad_mac, bad_ip = [], [], [], [], []
+static_hw_re = re.compile(r"\b(?:dt990_prox_eq_sink|adam_d3v_eq_sink|9800X3D|9070 XT)\b")
+tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+untracked = subprocess.check_output(["git", "ls-files", "--others", "--exclude-standard"], text=True).splitlines()
+files = sorted(set(tracked) | set(untracked))
+bad_home, bad_steam, bad_email, bad_mac, bad_ip, bad_hw = [], [], [], [], [], []
 for f in files:
     p = pathlib.Path(f)
     if not p.is_file() or p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".ico", ".gif"):
         continue
+    if f in ("scripts/check.sh",):
+        continue
     txt = p.read_text(encoding="utf-8", errors="ignore")
-    if home_re.search(txt):
-        bad_home.append(f)
-    if steam64_re.search(txt):
-        bad_steam.append(f)
-    if email_re.search(txt):
-        bad_email.append(f)
+    if home_re.search(txt): bad_home.append(f)
+    if steam64_re.search(txt): bad_steam.append(f)
+    if email_re.search(txt): bad_email.append(f)
     macs = mac_re.findall(txt)
     if any(mac not in {"AA:BB:CC:DD:EE:FF", "00:11:22:33:44:55"} for mac in macs):
         bad_mac.append(f)
-    if private_ip_re.search(txt):
-        bad_ip.append(f)
-if bad_home or bad_steam or bad_email or bad_mac or bad_ip:
+    if private_ip_re.search(txt): bad_ip.append(f)
+    if f.startswith(("blood/", "bin/", "install.sh")) and static_hw_re.search(txt):
+        bad_hw.append(f)
+if bad_home or bad_steam or bad_email or bad_mac or bad_ip or bad_hw:
     print("Hardcoded /home/<user>:", bad_home, file=sys.stderr)
     print("Hardcoded Steam64 ID:", bad_steam, file=sys.stderr)
     print("Personal email:", bad_email, file=sys.stderr)
     print("Personal MAC:", bad_mac, file=sys.stderr)
     print("Private IP:", bad_ip, file=sys.stderr)
+    print("Static hardware/sink constants:", bad_hw, file=sys.stderr)
     sys.exit(1)
-print(f"OK: privacy audit clean ({len(files)} tracked files)")
+print(f"OK: privacy & machine-constant audit clean ({len(files)} files)")
 PY
 
-echo "=== [6/9] Isolated install.sh + idempotency + desktop-file-validate + uninstall ==="
+echo "=== [7/9] Isolated install.sh + symlink + idempotency + uninstall ==="
 TMP_HOME="$(mktemp -d)"
 trap 'rm -rf "$TMP_HOME"' EXIT
 env HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" \
-    SAP_SKIP_GUI_VENV=1 ./install.sh >/dev/null
+    XDG_STATE_HOME="$TMP_HOME/.local/state" STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR="$TMP_HOME/sysbin" \
+    ./install.sh >/dev/null
 env HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" \
-    SAP_SKIP_GUI_VENV=1 ./install.sh >/dev/null
+    XDG_STATE_HOME="$TMP_HOME/.local/state" STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR="$TMP_HOME/sysbin" \
+    ./install.sh >/dev/null
+test -x "$TMP_HOME/.local/bin/sap"
+test -L "$TMP_HOME/.local/bin/steam-auto-run"
+test -L "$TMP_HOME/.local/bin/vr-run"
 test -f "$TMP_HOME/.local/share/steam-auto-profiler/rules.json"
+test -f "$TMP_HOME/.config/systemd/user/sap-db-sync.path"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     desktop-file-validate "$TMP_HOME/.local/share/applications/steam-auto-profiler.desktop"
-    echo "OK: desktop-file-validate passed"
-else
-    echo "SKIP: desktop-file-validate not installed"
 fi
 env HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOME/.local/share" \
-    STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR="$TMP_HOME/sysbin" \
-    STEAM_AUTO_PROFILER_SYSTEM_SHARE_DIR="$TMP_HOME/sysshare" \
-    STEAM_AUTO_PROFILER_SYSTEM_USR_SHARE_DIR="$TMP_HOME/usrshare" \
-    STEAM_AUTO_PROFILER_SUDOERS_DIR="$TMP_HOME/sudoers" \
-    STEAM_AUTO_PROFILER_UDEV_DIR="$TMP_HOME/udev" \
-    STEAM_AUTO_PROFILER_PACMAN_HOOKS_DIR="$TMP_HOME/hooks" \
+    XDG_STATE_HOME="$TMP_HOME/.local/state" STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR="$TMP_HOME/sysbin" \
     ./install.sh --uninstall >/dev/null
+test ! -e "$TMP_HOME/.local/bin/sap"
+test ! -e "$TMP_HOME/.local/bin/steam-auto-run"
 test ! -f "$TMP_HOME/.local/share/steam-auto-profiler/rules.json"
-echo "OK: install.sh idempotency & uninstall passed"
+echo "OK: isolated install.sh idempotency & uninstall passed"
 
-echo "=== [7/9] CLI/completion/man/AUR parity ==="
+echo "=== [8/9] CLI/completion/man parity & EN/RU docs ==="
 python3 - <<'PY'
 import pathlib, sys
 root = pathlib.Path(".")
@@ -139,54 +147,21 @@ commands = [
 ]
 missing = []
 for cmd in commands:
-    if not (root / "bin" / cmd).is_file():
-        missing.append(f"bin/{cmd}")
-    if not (root / "completions" / "bash" / cmd).is_file():
-        missing.append(f"completions/bash/{cmd}")
-    fish_name = f"{cmd}.fish"
-    if not (root / "completions" / "fish" / fish_name).is_file():
-        missing.append(f"completions/fish/{fish_name}")
-    if not (root / "completions" / "zsh" / f"_{cmd}").is_file():
-        missing.append(f"completions/zsh/_{cmd}")
-    if not (root / "docs" / "man" / f"{cmd}.1").is_file():
-        missing.append(f"docs/man/{cmd}.1")
-if missing:
-    print("Missing CLI parity assets:", *missing, sep="\n", file=sys.stderr)
+    if not (root / "bin" / cmd).is_file(): missing.append(f"bin/{cmd}")
+    if not (root / "completions" / "bash" / cmd).is_file(): missing.append(f"completions/bash/{cmd}")
+    if not (root / "completions" / "fish" / f"{cmd}.fish").is_file(): missing.append(f"completions/fish/{cmd}.fish")
+    if not (root / "completions" / "zsh" / f"_{cmd}").is_file(): missing.append(f"completions/zsh/_{cmd}")
+    if not (root / "docs" / "man" / f"{cmd}.1").is_file(): missing.append(f"docs/man/{cmd}.1")
+guides = sorted(str(p) for p in (root / "docs" / "i18n").glob("**/USER_GUIDE.*.md"))
+if missing or guides != ["docs/i18n/cis/USER_GUIDE.ru.md"]:
+    print(f"Parity error: missing={missing} guides={guides}", file=sys.stderr)
     sys.exit(1)
-print("OK: all 9 binaries have Bash/Zsh/Fish completions and man pages")
+print("OK: all 9 commands have completions/man pages; docs/i18n contains EN + RU only")
 PY
 
-for aur_file in packaging/aur/*/PKGBUILD packaging/aur/*/*.install; do
-    bash -n "$aur_file"
-done
-echo "OK: AUR PKGBUILD and .install syntax passed"
-
-if command -v groff >/dev/null 2>&1; then
-    for man_page in docs/man/*.1; do
-        groff -man -Tutf8 -ww -z "$man_page"
-    done
-    echo "OK: groff validated all man pages"
-else
-    echo "SKIP: groff not installed"
-fi
-
-echo "=== [8/9] Unit test suite ==="
+echo "=== [9/9] Python unit/integration tests & runtime smoke checks ==="
 python3 -B -m unittest discover -s tests -v
-
-echo "=== [9/9] Runtime smoke checks & i18n drift summary ==="
 ./bin/steam-auto-ui --check >/dev/null
-./bin/steam-auto-run --doctor >/dev/null
-python3 - <<'PY'
-import glob, pathlib
-retired = ("PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST", "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV", "PROTON_FSR3_UPGRADE", "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING")
-drifted = 0
-for f in sorted(glob.glob("docs/i18n/**/USER_GUIDE.*.md", recursive=True)):
-    txt = pathlib.Path(f).read_text(encoding="utf-8", errors="ignore")
-    if any(flag in txt for flag in retired):
-        drifted += 1
-if drifted:
-    print(f"INFO: {drifted} translated docs/i18n/ guide(s) still reference retired flags (non-fatal drift notice)")
-else:
-    print("OK: zero retired flags in docs/i18n/")
-PY
+./build/sap run --doctor >/dev/null
+./build/sap db inspect >/dev/null
 echo "ALL CHECKS PASSED"

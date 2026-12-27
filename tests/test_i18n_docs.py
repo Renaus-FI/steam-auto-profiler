@@ -1,4 +1,4 @@
-"""Tests for v2.7.0 i18n guides, troubleshooting/FAQ docs, completions, man pages, and AUR packaging."""
+"""Tests for v3.0 EN/RU guides, troubleshooting/FAQ docs, completions, man pages, and AUR packaging."""
 
 import re
 import shutil
@@ -39,22 +39,21 @@ OBSOLETE_MARKERS = (
     "AUTO_AFMF=1",
 )
 
-REQUIRED_V27_MARKERS = (
+REQUIRED_V30_MARKERS = (
+    "machine.db",
+    "sap db",
+    "sap tui",
     "share/rules.json",
     "SAP_NO_CACHE=1",
     "PROTON_SPATIAL_SOUND",
-    "WINE_SPATIAL_SOUND",
-    "device.form-factor",
-    "USE_OPENAL_HRTF",
     "LOW_LATENCY_LAYER=0",
     "RADV_EXP_COMPUTE",
     "sharp-taa.conf",
     "VKBASALT_TOGGLE_KEY=Pause",
     "--dry-run --json",
+    "--explain",
     "--export-diag",
-    "--doctor --clean-stale",
-    "--toolchain",
-    "llvm",
+    "--doctor",
     "steam-auto-proton-update",
     "steam-auto-clean-shaders",
 )
@@ -64,14 +63,18 @@ LINK_RE = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
 
 
 class I18nDocsAndPackagingTests(unittest.TestCase):
-    def test_all_26_i18n_guides_synced_and_clean(self):
-        guides = sorted((ROOT / "docs" / "i18n").glob("**/USER_GUIDE.*.md"))
-        self.assertEqual(len(guides), 26, f"Expected 26 translated guides, found {len(guides)}")
+    def test_en_and_ru_guides_synced_and_clean(self):
+        translated = sorted((ROOT / "docs" / "i18n").glob("**/USER_GUIDE.*.md"))
+        self.assertEqual(
+            [p.relative_to(ROOT).as_posix() for p in translated],
+            ["docs/i18n/cis/USER_GUIDE.ru.md"],
+            f"Expected only RU translated guide, found {translated}",
+        )
 
+        guides = [ROOT / "docs" / "USER_GUIDE.md", *translated]
         for guide in guides:
             text = guide.read_text(encoding="utf-8")
-            lines = text.splitlines()
-            self.assertGreaterEqual(len(lines), 100, f"Guide looks truncated: {guide}")
+            self.assertGreaterEqual(len(text.splitlines()), 100, f"Guide looks truncated: {guide}")
 
             for flag in RETIRED_FLAGS:
                 self.assertNotIn(flag, text, f"Retired flag {flag} still present in {guide}")
@@ -79,8 +82,8 @@ class I18nDocsAndPackagingTests(unittest.TestCase):
             for marker in OBSOLETE_MARKERS:
                 self.assertNotIn(marker, text, f"Obsolete marker {marker!r} still present in {guide}")
 
-            for marker in REQUIRED_V27_MARKERS:
-                self.assertIn(marker, text, f"Missing v2.7.0 marker {marker!r} in {guide}")
+            for marker in REQUIRED_V30_MARKERS:
+                self.assertIn(marker, text, f"Missing v3.0 marker {marker!r} in {guide}")
 
             self.assertIsNone(PLACEHOLDER_RE.search(text), f"Placeholder text found in {guide}")
 
@@ -144,7 +147,7 @@ class I18nDocsAndPackagingTests(unittest.TestCase):
             "steam-auto-proton-update": ("--toolchain", "--set-toolchain", "--audit-contract"),
             "steam-auto-ui": ("--gui", "--tui", "--check", "--lang"),
             "steam-auto-clean-shaders": ("--dry-run", "--report", "--json", "--user", "--hook"),
-            "steam-auto-bench": ("--json", "--markdown", "--baseline-label", "--candidate-label"),
+            "steam-auto-bench": ("--json", "--markdown", "--baseline-label", "--candidate-label", "--stutter-factor"),
             "vr-run": ("--dry-run",),
             "steam-net-boost": ("status", "--iface", "--pid", "-h", "--help"),
         }

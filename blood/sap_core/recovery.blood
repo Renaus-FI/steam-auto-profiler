@@ -1,0 +1,142 @@
+namespace sap_core
+
+pub const RECOVERY_EXPIRY_SECS: u64 = 30 * 24 * 3600
+pub const CLEAN_SESSION_MIN_SECS: u64 = 120
+pub const CRASH_FAST_EXIT_SECS: u64 = 60
+
+/// Check whether an existing recovery state should auto-expire due to
+/// Mesa upgrade, Proton upgrade, or >30 days age.
+pub fn recovery_should_expire(
+    st: RecoveryState,
+    current_proton_version: str,
+    current_mesa_version: str,
+    now_epoch: u64,
+) -> bool {
+    if st.stage == 0 && st.consecutive_crashes == 0 {
+        return false
+    }
+    if !st.recorded_proton_version.is_empty()
+        && !current_proton_version.is_empty()
+        && st.recorded_proton_version != current_proton_version
+    {
+        return true
+    }
+    if !st.recorded_mesa_version.is_empty()
+        && !current_mesa_version.is_empty()
+        && st.recorded_mesa_version != current_mesa_version
+    {
+        return true
+    }
+    if st.recorded_epoch > 0 && now_epoch > st.recorded_epoch {
+        if now_epoch - st.recorded_epoch > RECOVERY_EXPIRY_SECS {
+            return true
+        }
+    }
+    false
+}
+
+/// Apply automatic expiry to a recovery state before policy resolution.
+pub fn apply_recovery_expiry(
+    st: RecoveryState,
+    current_proton_version: str,
+    current_mesa_version: str,
+    now_epoch: u64,
+) -> RecoveryState {
+    if recovery_should_expire(st, current_proton_version, current_mesa_version, now_epoch) {
+        return RecoveryState {
+            appid: st.appid.clone()
+            stage: 0
+            mode: .None
+            consecutive_crashes: 0
+            last_crash_reason: ""
+            recorded_proton_version: current_proton_version.clone()
+            recorded_mesa_version: current_mesa_version.clone()
+            recorded_epoch: now_epoch
+            expired_archived: true
+        }
+    }
+    st.clone()
+}
+
+/// Advance the deterministic 3-stage self-healing crash recovery state machine.
+/// Guarantees monotonic convergence to Stage 3 (SafeBaseline) with no infinite loops.
+pub fn advance_recovery_state(
+    st: RecoveryState,
+    crashed: bool,
+    elapsed_secs: u64,
+    exit_code: i32,
+    crash_reason: str,
+    stage1_experimental_active: bool,
+    proton_version: str,
+    mesa_version: str,
+    now_epoch: u64,
+) -> RecoveryState {
+    if !crashed {
+        // Reset consecutive crash counter after a clean session (>= 120s, exit_code == 0),
+        // while preserving the working recovery stage override that made the game succeed.
+        if exit_code == 0 && elapsed_secs >= CLEAN_SESSION_MIN_SECS {
+            return RecoveryState {
+                appid: st.appid.clone()
+                stage: st.stage
+                mode: st.mode
+                consecutive_crashes: 0
+                last_crash_reason: ""
+                recorded_proton_version: proton_version.clone()
+                recorded_mesa_version: mesa_version.clone()
+                recorded_epoch: now_epoch
+                expired_archived: st.expired_archived
+            }
+        }
+        return st.clone()
+    }
+
+    let next_crashes = st.consecutive_crashes + 1
+    let next_stage: u8 = match st.stage {
+        0 => if stage1_experimental_active { 1u8 } else { 2u8 }
+        1 => 2u8
+        2 => 3u8
+        _ => 3u8
+    }
+    let next_mode: RecoveryMode = match next_stage {
+        1 => .SafeLayers
+        2 => .ConservativeXWayland
+        _ => .SafeBaseline
+    }
+    RecoveryState {
+        appid: st.appid.clone()
+        stage: next_stage
+        mode: next_mode
+        consecutive_crashes: next_crashes
+        last_crash_reason: crash_reason.clone()
+        recorded_proton_version: proton_version.clone()
+        recorded_mesa_version: mesa_version.clone()
+        recorded_epoch: now_epoch
+        expired_archived: false
+    }
+}
+
+/// Detect known crash signatures inside bounded launch logs / journal / coredump text.
+pub fn detect_crash_signature(log_text: str, elapsed_secs: u64, exit_code: i32) -> Option<str> {
+    if log_text.contains("ring gfx_0.0.0 timeout") || log_text.contains("GPU reset") {
+        return .Some("amdgpu-ring-reset")
+    }
+    if log_text.contains("CrashReportClient") {
+        return .Some("ue-crash-report-client")
+    }
+    if log_text.contains("EXCEPTION_ACCESS_VIOLATION") {
+        return .Some("wine-access-violation")
+    }
+    if log_text.contains("VK_ERROR_DEVICE_LOST") {
+        return .Some("vulkan-device-lost")
+    }
+    if log_text.contains("VkResult") && (log_text.contains("error") || log_text.contains("ERROR") || log_text.contains("failed")) {
+        return .Some("vulkan-error")
+    }
+    if log_text.contains("SIGSEGV") || log_text.contains("Segmentation fault") {
+        return .Some("segfault")
+    }
+    if exit_code != 0 && elapsed_secs < CRASH_FAST_EXIT_SECS {
+        return .Some("fast-nonzero-exit")
+    }
+    .None
+}

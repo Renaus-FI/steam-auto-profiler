@@ -1,0 +1,11 @@
+Package {
+    name: "sap_tui"
+    version: "3.0.0"
+    caps: [.Env, .Fs, .Clock, .Stdio, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "sap_core" },
+        Dep { name: "sap_db", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true },
+    ]
+}

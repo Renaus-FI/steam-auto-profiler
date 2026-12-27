@@ -14,10 +14,35 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    env:
+      BLOOD_VERSION: "0.0.24"
     steps:
       - uses: actions/checkout@v7
-      - name: Install shellcheck and desktop-file-utils
-        run: sudo apt-get update && sudo apt-get install -y shellcheck desktop-file-utils
+
+      - name: Install system build and lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld shellcheck desktop-file-utils groff
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ env.BLOOD_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh" -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version "${BLOOD_VERSION}"
+          rm -f /tmp/blood-install.sh
+
+      - name: Add Blood to PATH and verify toolchain
+        run: |
+          echo "${HOME}/.blood/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.blood/bin/blood" --version
+
       - name: Run unified checks
         run: ./scripts/check.sh

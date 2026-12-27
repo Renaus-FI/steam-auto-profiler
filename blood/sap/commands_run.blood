@@ -1,0 +1,525 @@
+namespace sap
+
+// Core `run` (steam-auto-run) and `vr-run` subcommands with strict fail-open guarantees.
+
+pub fn load_facts_for_appid(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    appid: str,
+) -> (sap_core.MachineFacts, sap_core.GameFacts, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    ensure_parent_dir(paths.db_path)
+    let mf_out = sap_core.MachineFacts {}
+    let gf_out = sap_core.GameFacts { appid: appid.clone() }
+    let cache_status = "db=fallback"
+    let db_ok = try {
+        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+            let _ = try sap_db.init_schema()
+            let (mf, cs) = sap_probe.load_or_probe_machine_facts_fast(paths, reg)
+            mf_out = mf
+            cache_status = cs
+            if !appid.is_empty() {
+                let g_opt = (try sap_db.load_game_facts(appid)).ok() ?? .None
+                if g_opt is .Some(g) {
+                    gf_out = g
+                }
+            }
+            true
+        }
+    } catch {
+        _ => false
+    }
+    if !db_ok {
+        mf_out = sap_probe.minimal_fallback_facts(paths, reg)
+    }
+    // If game wasn't in DB yet, classify cleanly from rule registry or fallback.
+    if gf_out.name.is_empty() && !appid.is_empty() {
+        gf_out = sap_core.classify_game_from_files(reg, appid, "", [], "", false)
+    }
+    (mf_out, gf_out, cache_status)
+}
+
+pub fn load_recovery_safe(paths: sap_probe.HostPaths, appid: str) -> sap_core.RecoveryState needs { std.sys.Fs, std.sys.Clock } {
+    if appid.is_empty() {
+        return sap_core.RecoveryState {}
+    }
+    let res = try {
+        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+            sap_db.load_recovery_state(appid)?
+        }
+    } catch {
+        _ => sap_core.RecoveryState { appid: appid.clone() }
+    }
+    res
+}
+
+pub fn now_epoch_u64() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0 { 0 } else { (ts.ns / 1000000000).to_u64() }
+}
+
+pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let dry_run: bool = false
+    let want_json: bool = false
+    let want_explain: bool = false
+    let want_inspect: bool = false
+    let want_doctor: bool = false
+    let clean_stale: bool = false
+    let want_export_diag: bool = false
+    let want_list_profiles: bool = false
+    let want_last_log: bool = false
+    let want_ui: bool = false
+    let reset_appid = ""
+    let diag_output = ""
+    let diag_vr: bool = false
+    let explicit_appid = ""
+    let cmd_args: Vec<str> = []
+    let past_sep: bool = false
+
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if past_sep {
+            cmd_args.push(a.clone())
+            i += 1
+            continue
+        }
+        if a == "--" {
+            past_sep = true
+            i += 1
+            continue
+        }
+        if cmd_args.is_empty() {
+            match a {
+                "--help" | "-h" => {
+                    print_run_help()
+                    return 0
+                }
+                "--dry-run" => { dry_run = true; i += 1; continue }
+                "--json" => { want_json = true; i += 1; continue }
+                "--explain" => { want_explain = true; i += 1; continue }
+                "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
+                "--doctor" | "--check-system" => { want_doctor = true; i += 1; continue }
+                "--clean-stale" => { clean_stale = true; i += 1; continue }
+                "--export-diag" => { want_export_diag = true; i += 1; continue }
+                "--vr" => { diag_vr = true; i += 1; continue }
+                "--list-profiles" => { want_list_profiles = true; i += 1; continue }
+                "--last-log" => { want_last_log = true; i += 1; continue }
+                "--ui" => { want_ui = true; i += 1; continue }
+                "--output" if i + 1 < args.len() => {
+                    i += 1
+                    diag_output = args[i].clone()
+                    i += 1
+                    continue
+                }
+                "--reset" if i + 1 < args.len() => {
+                    i += 1
+                    reset_appid = sap_core.normalize_appid(args[i])
+                    i += 1
+                    continue
+                }
+                "--reapply-input" if i + 1 < args.len() => {
+                    i += 1
+                    let aid = args[i].clone()
+                    let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${aid}"], 3)
+                    return 0
+                }
+                _ => {
+                    let norm = sap_core.normalize_appid(a)
+                    if !norm.is_empty() && explicit_appid.is_empty() && (dry_run || want_explain || want_inspect || want_export_diag || want_last_log) {
+                        explicit_appid = norm
+                        i += 1
+                        continue
+                    }
+                    cmd_args.push(a.clone())
+                }
+            }
+        } else {
+            cmd_args.push(a.clone())
+        }
+        i += 1
+    }
+
+    if want_ui {
+        let ui_bin = sap_probe.find_in_path("steam-auto-ui", paths.path_env) ?? "steam-auto-ui"
+        let cmd = std.sys.command(ui_bin)
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let out = std.sys.Process.run_status(cmd) catch {
+            e => {
+                write_stderr("steam-auto-run: failed to launch steam-auto-ui: $e")
+                return 1
+            }
+        }
+        return exit_code_u8(out.status)
+    }
+
+    if want_doctor {
+        return run_doctor(paths, reg, clean_stale)
+    }
+
+    if !reset_appid.is_empty() {
+        let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${reset_appid}.env"
+        let _ = try std.sys.Fs.remove(pfile)
+        let _ = try {
+            provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+                sap_db.delete_recovery_state(reset_appid)?
+            }
+        }
+        write_stdout("Reset profile and recovery state for AppID ${reset_appid}\n")
+        return 0
+    }
+
+    if want_list_profiles {
+        let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
+        let entries = std.sys.Fs.list(pdir) catch { _ => [] }
+        for ei in 0..entries.len() {
+            if entries[ei].name.ends_with(".env") {
+                write_stdout("${entries[ei].name}\n")
+            }
+        }
+        return 0
+    }
+
+    if want_last_log {
+        let log_path = if !explicit_appid.is_empty() {
+            "${paths.state_home}/steam-auto-profiler/last-${explicit_appid}.log"
+        } else {
+            "${paths.state_home}/steam-auto-profiler/last-launch.log"
+        }
+        let txt = std.sys.Fs.read_text(log_path) catch {
+            _ => {
+                write_stderr("No log found at ${log_path}")
+                return 1
+            }
+        }
+        write_stdout(txt)
+        return 0
+    }
+
+    let appid = if !explicit_appid.is_empty() {
+        explicit_appid
+    } else {
+        sap_core.normalize_appid(
+            std.sys.Env.var("SteamAppId")
+                ?? (std.sys.Env.var("STEAM_COMPAT_APP_ID")
+                ?? (std.sys.Env.var("GAMEID") ?? ""))
+        )
+    }
+
+    // Fail-open load of facts, overrides, and recovery state.
+    let (mf, gf, cache_status) = load_facts_for_appid(paths, reg, appid)
+    let ov = sap_probe.load_profile_overrides(paths, appid)
+    let rec = load_recovery_safe(paths, appid)
+    let plan = sap_core.resolve_launch_plan(reg, mf, gf, ov, rec, now_epoch_u64(), cache_status)
+
+    if want_export_diag {
+        let _ = diag_vr
+        let raw = sap_core.format_plan_explain(plan, mf)
+        let user = std.sys.Env.var("USER") ?? ""
+        let host = std.sys.Env.var("HOSTNAME") ?? sap_probe.read_trimmed("/etc/hostname")
+        let redacted = sap_core.redact_pii(raw, user, host, [mf.audio_sink_name.clone(), mf.audio_parent_sink.clone()])
+        if !diag_output.is_empty() {
+            write_text_atomic(diag_output, redacted) catch {
+                e => {
+                    write_stderr("Failed to write diagnostics: $e")
+                    return 1
+                }
+            }
+            write_stdout("Exported sanitized diagnostics to ${diag_output}\n")
+        } else {
+            write_stdout(redacted)
+        }
+        return 0
+    }
+
+    if want_explain || want_inspect {
+        if want_json {
+            write_stdout(sap_core.format_plan_json(plan))
+        } else {
+            write_stdout(sap_core.format_plan_explain(plan, mf))
+        }
+        return 0
+    }
+
+    if dry_run {
+        if want_json {
+            write_stdout(sap_core.format_plan_json(plan))
+        } else {
+            write_stdout("Steam Auto-Profiler v3.0 (Blood) dry run\n")
+            write_stdout("AppID: ${plan.appid} (${plan.game_name}) | Class: ${plan.game_class} | Runtime: ${plan.runtime_target}\n")
+            write_stdout("Exported variables:\n")
+            for ei in 0..plan.env_set.len() {
+                write_stdout("${plan.env_set[ei].key}=${plan.env_set[ei].value}\n")
+            }
+        }
+        return 0
+    }
+
+    if cmd_args.is_empty() {
+        write_stderr("steam-auto-run: missing game command (try --help or --dry-run <APPID>)")
+        return 2
+    }
+
+    // Bypass SteamVR (250820) immediately with DISABLE_AFMF=1 (fail-open).
+    if appid == "250820" {
+        let bypass_env = build_child_envp([sap_core.EnvPair { key: "DISABLE_AFMF", value: "1" }], ["AFMF_ENABLE"])
+        return exec_inherited(cmd_args.view_of(), move bypass_env)
+    }
+
+    // Ensure cached OpenAL Soft config exists (fail-open; never fails game launch).
+    write_openal_cache_if_needed(paths, plan.openal_mode)
+
+    // Build merged child environment strictly preserving caller env except planned overrides/unsets.
+    let child_envp = build_child_envp(plan.env_set.view_of(), plan.env_unset.view_of())
+
+    // Optional scheduler wrapper without double-wrapping.
+    let final_cmd: Vec<str> = []
+    if plan.game_performance == 1 && !cmd_args[0].ends_with("game-performance") {
+        final_cmd.push("game-performance")
+    }
+    if plan.use_prime && !cmd_args[0].ends_with("prime-run") {
+        final_cmd.push("prime-run")
+    }
+    for ci in 0..cmd_args.len() {
+        final_cmd.push(cmd_args[ci].clone())
+    }
+
+    // Run game command with inherited stdio — strictly fail-open!
+    let start_epoch = now_epoch_u64()
+    let t_start = std.perf.now_ns()
+    let exit_code = exec_inherited(final_cmd.view_of(), move child_envp)
+    let elapsed_secs = (std.perf.now_ns() - t_start) / 1000000000
+
+    // Best-effort post-launch telemetry + kernel GPU ring-reset check + self-healing recovery.
+    let klog = if exit_code != 0 || elapsed_secs < 60 {
+        sap_probe.run_cmd_capture("journalctl", ["-k", "--since", "@${start_epoch}", "--no-pager", "-n", "40"], 2)
+    } else {
+        ""
+    }
+    let sig = sap_core.detect_crash_signature(klog, elapsed_secs, exit_code.to_i32())
+    let crashed = sig is .Some(_)
+    let reason = sig ?? ""
+    let next_rec = sap_core.advance_recovery_state(
+        rec,
+        crashed,
+        elapsed_secs,
+        exit_code.to_i32(),
+        reason,
+        plan.stage1_experimental_active,
+        plan.proton_version,
+        mf.mesa_version,
+        now_epoch_u64(),
+    )
+    let log_dir = "${paths.state_home}/steam-auto-profiler"
+    let _ = try std.sys.Fs.make_dir_all(log_dir)
+    let summary = "appid=${plan.appid} class=${plan.game_class} elapsed=${elapsed_secs}s exit=${exit_code} crashed=${crashed} reason=${reason} recovery_stage=${next_rec.stage}\n"
+    let _ = try write_text_atomic("${log_dir}/last-launch.log", summary)
+    if !plan.appid.is_empty() {
+        let _ = try write_text_atomic("${log_dir}/last-${plan.appid}.log", summary)
+    }
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+            let _ = try sap_db.init_schema()
+            let now_s = sap_db.now_unix_s()
+            let _ = try sap_db.record_launch_telemetry(
+                plan.appid, plan.game_name, plan.game_class,
+                plan.policy_time_us.to_i64(), elapsed_secs.to_i64(),
+                exit_code.to_i64(), crashed, reason, next_rec.stage.to_i64(), now_s,
+            )
+            if crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes {
+                let _ = try sap_db.save_recovery_state(next_rec, now_s)
+            }
+            true
+        }
+    }
+    if crashed && !plan.appid.is_empty() {
+        let _ = sap_probe.run_cmd_capture("notify-send", ["Steam Auto-Profiler", "Crash detected for AppID ${plan.appid} (${reason}). Next launch stepped to recovery stage ${next_rec.stage}."], 2)
+    }
+    exit_code
+}
+
+pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let dry_run: bool = false
+    let cmd_args: Vec<str> = []
+    let past_sep: bool = false
+    for i in 0..args.len() {
+        let a = args[i]
+        if past_sep {
+            cmd_args.push(a.clone())
+            continue
+        }
+        match a {
+            "--help" | "-h" => {
+                write_stdout("Usage:\n  vr-run %command% [args...]\n  vr-run [--dry-run] [--] <command> [args...]\n")
+                return 0
+            }
+            "--dry-run" => dry_run = true
+            "--" => past_sep = true
+            _ => cmd_args.push(a.clone())
+        }
+    }
+    let (mf, _, _) = load_facts_for_appid(paths, reg, "")
+    let keep_video = (std.sys.Env.var("VR_KEEP_RADV_VIDEO_FLAGS") ?? "0") == "1"
+    let plan = sap_core.resolve_vr_plan(mf, keep_video)
+    if dry_run {
+        write_stdout("Steam Auto-Profiler v3.0 (Blood) VR dry run\n")
+        write_stdout("GPU: ${plan.gpu}\n")
+        write_stdout("VR backend: ${mf.vr_backend}\n")
+        write_stdout("VR service active: ${mf.vr_service_active}\n")
+        write_stdout("VR encoder: ${mf.vr_encoder_summary}\n")
+        write_stdout("Scheduler: ${if mf.game_performance_available { "game-performance" } else { "direct" }}\n")
+        write_stdout("Exported VR variables:\n")
+        for ei in 0..plan.env_set.len() {
+            write_stdout("${plan.env_set[ei].key}=${plan.env_set[ei].value}\n")
+        }
+        return 0
+    }
+    if cmd_args.is_empty() {
+        write_stderr("vr-run: missing command")
+        return 2
+    }
+    let envp = build_child_envp(plan.env_set.view_of(), plan.env_unset.view_of())
+    let vr_auto_mode = (std.sys.Env.var("VR_AUTO_MODE") ?? "1") != "0"
+    if vr_auto_mode && !mf.vr_mode_path.is_empty() {
+        let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["on"], 5)
+    }
+    let final_cmd: Vec<str> = []
+    if mf.game_performance_available {
+        final_cmd.push("game-performance")
+    }
+    for ci in 0..cmd_args.len() {
+        final_cmd.push(cmd_args[ci].clone())
+    }
+    let rc = exec_inherited(final_cmd.view_of(), move envp)
+    if vr_auto_mode && !mf.vr_mode_path.is_empty() {
+        let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["off"], 5)
+    }
+    rc
+}
+
+priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, clean_stale: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let _ = clean_stale
+    let (mf, _, cs) = load_facts_for_appid(paths, reg, "")
+    write_stdout("=== Steam Auto-Profiler v3.0 (Blood): System Doctor ===\n")
+    write_stdout("[INFO] DB status: ${paths.db_path} (${cs})\n")
+    write_stdout("[INFO] Kernel: ${mf.kernel}\n")
+    if mf.ntsync_available {
+        write_stdout("[OK] /dev/ntsync is accessible\n")
+    } else {
+        write_stdout("[INFO] /dev/ntsync not detected\n")
+    }
+    write_stdout("[INFO] CPU: ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})\n")
+    write_stdout("[INFO] sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})\n")
+    write_stdout("[INFO] GPU: ${mf.gpu_name} | vendor=${mf.gpu_vendor.as_str()} | rdna3=${mf.gpu_is_rdna3} | rdna4=${mf.gpu_is_rdna4} | pin=${mf.gpu_select_token}\n")
+    write_stdout("[INFO] Mesa: ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}\n")
+    write_stdout("[OK] RADV ELF common experimental: ${std.text.join(mf.radv_experimental_common, ",")}\n")
+    write_stdout("[OK] RADV ELF common perftest: ${std.text.join(mf.radv_perftest_common, ",")}\n")
+    write_stdout("[OK] Vulkan key extensions: anti_lag=${mf.vk_has_anti_lag} descriptor_heap=${mf.vk_has_descriptor_heap} present_timing=${mf.vk_has_present_timing} vcn_dec=${mf.vk_has_video_decode} vcn_enc=${mf.vk_has_video_encode}\n")
+    write_stdout("[INFO] Display: ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}\n")
+    write_stdout("[INFO] PipeWire: active=${mf.pipewire_active} ${mf.pipewire_rate}Hz/${mf.pipewire_quantum} sink=${mf.audio_sink_name} (${mf.audio_form_factor.as_str()})\n")
+    write_stdout("[INFO] Proton default: ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]\n")
+    write_stdout("[INFO] VR: backend=${mf.vr_backend} active=${mf.vr_service_active} encoder=${mf.vr_encoder_summary} openvr=${mf.vr_openvr_compat}\n")
+    write_stdout("[INFO] Optional layers: afmf=${mf.afmf_installed} lsfg=${mf.lsfg_installed} discord_ipc=${mf.discord_ipc_active}\n")
+    if mf.steam_controller_present {
+        write_stdout("[INFO] Steam Controller 2026 / Puck detected: ${mf.steam_controller_vidpid}\n")
+    }
+
+    // PATH shadowing check (e.g. /usr/local/bin vs ~/.local/bin).
+    let shadow_cmds = ["steam-auto-run", "steam-auto-ui", "vr-run"]
+    for sc in shadow_cmds {
+        let hits = sap_probe.find_all_in_path(sc, paths.path_env)
+        if hits.len() > 1 {
+            write_stdout("[WARN] PATH shadowing for ${sc}: ${std.text.join(hits, " -> ")}\n")
+        } else if hits.len() == 1 {
+            write_stdout("[OK] PATH ${sc}: ${hits[0]}\n")
+        }
+    }
+
+    // Read-only Blood toolchain update check.
+    let blood_out = sap_probe.run_cmd_capture("blood", ["update", "--check"], 6)
+    if !blood_out.is_empty() {
+        let first = blood_out.trim().replace("\n", " | ")
+        write_stdout("[INFO] Blood toolchain update check: ${first}\n")
+    } else {
+        write_stdout("[INFO] Blood toolchain: check unavailable (offline or blood not in PATH)\n")
+    }
+    0
+}
+
+priv fn write_openal_cache_if_needed(paths: sap_probe.HostPaths, mode: str) needs { std.sys.Fs } {
+    if mode != "headphones-hrtf" && mode != "speakers-basic" {
+        return
+    }
+    let dir = "${paths.cache_home}/steam-auto-profiler"
+    if mode == "headphones-hrtf" {
+        let body = "[general]\ndrivers = pipewire\nstereo-mode = headphones\nstereo-encoding = hrtf\n"
+        let _ = try write_text_atomic("${dir}/alsoft-headphones.conf", body)
+    } else {
+        let body = "[general]\ndrivers = pipewire\nstereo-mode = speakers\nstereo-encoding = basic\n"
+        let _ = try write_text_atomic("${dir}/alsoft-speakers.conf", body)
+    }
+}
+
+priv fn build_child_envp(sets: [sap_core.EnvPair], unsets: [str]) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<sap_core.EnvPair> = []
+    let ambient = std.sys.Env.vars()
+    for i in 0..ambient.len() {
+        let k = ambient[i].0
+        let v = ambient[i].1
+        if !sap_core.vec_has_str(unsets, k) {
+            sap_core.env_set_kv(mut entries, k, v)
+        }
+    }
+    for i in 0..sets.len() {
+        sap_core.env_set_kv(mut entries, sets[i].key, sets[i].value)
+    }
+    let out: Vec<str> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        out.push("${entries[i].key}=${entries[i].value}")
+    }
+    out
+}
+
+priv fn exec_inherited(argv: [str], move envp: Vec<str>) -> u8 needs { std.sys.Process } {
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() {
+        std.sys.arg(mut cmd, argv[i])
+    }
+    cmd.env = .Some(envp)
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let out = std.sys.Process.run_status(cmd) catch { _ => return 127 }
+    exit_code_u8(out.status)
+}
+
+priv fn exit_code_u8(st: std.sys.Exit) -> u8 {
+    match st {
+        .Code { code } => code
+        .Signal { number } => (128u8 + (number & 127u8))
+        .Unknown => 1
+    }
+}
+
+priv fn print_run_help() needs { std.sys.Stdio } {
+    let msg = """
+Usage:
+  steam-auto-run %command%
+  steam-auto-run [OPTIONS] [APPID]
+
+Options:
+  --help, -h                  Show this help message
+  --inspect, -i               Run the heuristic scanner / explain report
+  --dry-run [--json] [APPID]  Resolve and print the launch environment without launching
+  --explain [APPID]           Print a human-readable decision trace for an AppID
+  --export-diag [APPID] [--output PATH] [--vr]
+                              Export a sanitized PII-redacted diagnostic report
+  --reset APPID               Remove a saved profile and recovery state
+  --list-profiles             List saved profiles
+  --last-log [APPID]          Show the latest launch log
+  --doctor [--clean-stale], --check-system
+                              Run a read-only system readiness audit (includes blood update --check)
+  --reapply-input <APPID|0>   Re-apply Steam Input layout via steam://forceinputappid/<APPID>
+  --ui                        Launch the control center UI
+"""
+    write_stdout("${msg}\n")
+}

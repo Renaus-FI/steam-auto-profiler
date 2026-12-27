@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.1.0] - 2026-12-27
+
+### Highlights
+- **Blood `0.0.25` (`427981f`) Toolchain Upgrade & Modular Refactor:** Upgraded workspace and CI to pinned Blood `v0.0.25` (SHA-256 `0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84`), split `blood/sap/commands_aux.blood` into 6 cohesive `cmd_*.blood` modules and `blood/sap_core/policy.blood` into 3 `policy_*.blood` modules, and added a nanosecond `(mtime_ns, size)` fingerprinted read-through warm sidecar cache plus zero-copy `std.sys.Fs.mmap_ro_os` probes for ELF64/32 RADV and PE/ELF game scanning.
+- **Bleeding-Edge Runtime Automation & Formal Proofs:**
+  - Live VKD3D-Proton 3.2+ DLL capability probing (`descriptor_heap_robustness`, `dxr12`, `no_descriptor_heap`, `VK_EXT_present_timing`, `VK_KHR_unified_image_layouts`, `VK_KHR_opacity_micromap`) with clean `VKD3D_CONFIG` emission.
+  - First-class `lsfg-vk 2.1.0+` orchestration (`USE_LSFG`, `LSFG_MULTIPLIER=2|3|4`, `LSFG_MODEL=auto|3.1|4.0`, `LSFG_HDR_MODE`) with anti-cheat blocking, VR scrubbing (`DISABLE_LSFGVK=1`), and mutual exclusion against `PROTON_VKD3D_LOWLATENCY` / `PROTON_MLFG_UPGRADE` / Anti-Lag.
+  - Per-game `LACT_PROFILE` switching (and `"VR"` default in `sap vr`) with unconditional fail-open `defer` restore, formally verified by new `pkg/verify` Model 3 (`LactGuardModel`) and `verify.breaks` mutation gate (`planted_lact_leak_on_spawn_error`).
+  - Detached post-exit automatic save backups via `ludusavi` (`AUTO_SAVE_BACKUP=1`, `save_backups` table, `sap _backup-save`, strictly fail-open).
+  - Hot-updatable `rules.upstream.json` overlay (`sap rules update [--check] [--json]`) fetched via host `curl --proto =https` with `ETag` caching and strict schema validation before atomic write.
+  - Verified `PROTON_FSR4_MODEL`, `PROTON_NATIVE_AGS`, `PROTON_OPTISCALER_CONFIG`, and `RADV_EXP_COMPUTE` controls.
+- **Steam-Native A/B Benchmark Orchestrator & Exact Welch's t-Test:** Added `sap bench arm|status|cancel|run` (`bench_sessions` and `bench_run_stats` tables) supporting both real two-launch Steam DRM flows (`sap run %command%`) and direct CLI runs, anti-cheat refusal without `--allow-anticheat`, isolated MangoHud CSV capture, and exact two-sided Welch's t-test significance badges (`*** p<0.001`, `** p<0.01`, `* p<0.05`, `ns`).
+- **Next-Gen Native Vulkan `sap-gui` (`pkg/ui` + `pkg/image`) & `sap tui` Sync:** Added GPU-drawn grouped A/B benchmark bar charts (`ui.canvas`), local Steam header JPEG decoding (`pkg/image` isolated to `sap_gui` only — `sap` still links `libc` + `libm` only), one-click Launch Game / Launch VR actions, armed A/B session cancel card, experimental runtime toggles (`FSR4M`, `LSFG`, `LSFGM`, `LSFGx`, `LACT`, `Backup`, contextual `OptiScaler`), interactive schema-validated `rules.local.json` editor, and matching `sap tui` badges & `[u]` rules update.
+- **Automated Tag Release Workflow:** Added race-free `.github/workflows/release.yml` building, checking, stripping, packaging, checksumming, and uploading `sap-linux-x86_64`, `sap-gui-linux-x86_64`, `sap-v${VERSION}-linux-x86_64.tar.gz`, and `SHA256SUMS` on version tags.
+
+### Benchmarks (v4.0.1 / Blood `0.0.24` vs v4.1.0 / Blood `0.0.25`)
+- Cold `blood check`: **3924.0 ms → 3676.7 ms** (−6.3% pure Blood `0.0.25` speedup on identical v4.0.1 code; **4380 ms** for full v4.1.0 with `pkg/image` / 19 deps).
+- Warm launch (`make bench`, 5 runs): **1.62 ms → 1.02 ms** median (min **0.98 ms**, **1.59× faster**).
+- `SAP_NO_CACHE=1` volatile refresh (5 runs): **14.38 ms → 12.72 ms** median (min **12.42 ms**).
+- `blood profile` (`sap.main --alloc --no-checksum -- run --dry-run --json 1091500`): **1.22 ms → 0.63 ms** (**1.94× faster**), RSS **11.6 MiB → 5.4 MiB**, insns **5.04M → 2.54M**, cycles **2.93M → 1.54M**, allocs **1.4K → 293**, bytes **1006.1 KiB → 105.8 KiB** (**9.5× less**), buf-copies **38 → 12**.
+- `sap db sync`: `--force` **1096 ms** (internal `1065 ms`, includes VKD3D 3.2+ DLL probing & LACT list), warm **55 ms** (`27 ms`), `--online` ETag `304-cached` **923 ms** (`905 ms`).
+- `ldd sap`: `libc.so.6` + `libm.so.6` only (`text 7.0 MiB`, `stripped 7.9 MiB`); `sap-gui` unstripped `8.96 MB` / stripped `8.6 MiB`.
+
 ## [4.0.1] - 2026-12-27
 
 ### Fixed

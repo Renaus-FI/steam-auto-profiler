@@ -200,7 +200,15 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
 
     let appid = resolve_run_appid(parsed)
     let ctx = sap_probe.load_run_context_fast(paths, reg, appid)
-    execute_run_with_context(paths, reg, parsed, ctx)
+    let bs_opt: Option<sap_db.BenchSessionRow> = if !appid.is_empty() {
+        match sap_db.load_warm_bundle_ro(paths.db_path, appid) {
+            .Some(b) => b.bench_session
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    execute_run_with_context(paths, reg, parsed, ctx, bs_opt)
 }
 
 priv fn cmd_run_inner(
@@ -223,9 +231,9 @@ priv fn cmd_run_inner(
     }
     let appid = resolve_run_appid(parsed)
     if warm_only {
-        let warm_opt = sap_probe.load_run_context_warm(paths, reg, appid)
-        let .Some(ctx) = warm_opt else { return .None }
-        return .Some(execute_run_with_context(paths, reg, parsed, ctx))
+        let warm_opt = sap_probe.load_run_context_warm_ex(paths, reg, appid)
+        let .Some(t) = warm_opt else { return .None }
+        return .Some(execute_run_with_context(paths, reg, parsed, (t.0, t.1, t.2, t.4), t.3))
     }
     .None
 }
@@ -235,6 +243,7 @@ priv fn execute_run_with_context(
     reg: sap_core.RulesRegistry,
     parsed: RunArgs,
     ctx: (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str),
+    bench_session: Option<sap_db.BenchSessionRow>,
 ) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     if parsed.want_ui {
         let sap_self = (try std.sys.Process.self_path()).ok() ?? "sap"
@@ -259,6 +268,7 @@ priv fn execute_run_with_context(
                 sap_db.delete_recovery_state(parsed.reset_appid)?
             }
         }
+        sap_db.invalidate_warm_cache(paths.db_path)
         write_stdout("Reset profile and recovery state for AppID ${parsed.reset_appid}\n")
         return 0
     }
@@ -299,7 +309,40 @@ priv fn execute_run_with_context(
         gf.launcher_client = "umu"
     }
     let ov = sap_probe.load_profile_overrides(paths, gf.appid)
+    let armed_bs: Option<sap_db.BenchSessionRow> = .None
+    let armed_stage = ""
+    let armed_label = ""
+    let armed_env = ""
+    let armed_pairs: Vec<sap_core.EnvPair> = []
+    if !parsed.dry_run && !parsed.want_explain && !parsed.want_inspect && !parsed.want_export_diag
+        && !parsed.cmd_args.is_empty() && gf.appid != "250820" && !gf.appid.is_empty()
+    {
+        if bench_session is .Some(bs) {
+            if bs.stage == "armed_a" || bs.stage == "armed_b" {
+                armed_stage = bs.stage.clone()
+                armed_label = if bs.stage == "armed_a" { bs.label_a.clone() } else { bs.label_b.clone() }
+                armed_env = if bs.stage == "armed_a" { bs.env_a.clone() } else { bs.env_b.clone() }
+                armed_pairs = parse_env_kv_spec(armed_env)
+                if !armed_pairs.is_empty() {
+                    sap_core.apply_env_pairs_to_overrides(mut ov, armed_pairs.view_of(), "")
+                }
+                armed_bs = .Some(bs.clone())
+            }
+        }
+    }
     let plan = sap_core.resolve_launch_plan(reg, mf, gf, ov, rec, now_epoch_u64(), cache_status)
+    let armed_cap_dir = ""
+    if armed_bs is .Some(_) {
+        for ai in 0..armed_pairs.len() {
+            sap_core.env_set_kv(mut plan.env_set, armed_pairs[ai].key, armed_pairs[ai].value)
+        }
+        let leg_tag = if armed_stage == "armed_a" { "run_a" } else { "run_b" }
+        armed_cap_dir = "${paths.state_home}/steam-auto-profiler/bench-captures/${gf.appid}-${now_epoch_u64()}-${leg_tag}"
+        let _ = try std.sys.Fs.make_dir_all(armed_cap_dir)
+        sap_core.env_set_kv(mut plan.env_set, "MANGOHUD", "1")
+        sap_core.env_set_kv(mut plan.env_set, "MANGOHUD_OUTPUT", "${armed_cap_dir}/${leg_tag}")
+        sap_core.env_set_kv(mut plan.env_set, "MANGOHUD_CONFIG", "output_folder=${armed_cap_dir},log_interval=0,autostart_log=1")
+    }
 
     if parsed.want_export_diag {
         let _ = parsed.diag_vr
@@ -378,6 +421,27 @@ priv fn execute_run_with_context(
         final_cmd.push(parsed.cmd_args[ci].clone())
     }
 
+    // Per-game LACT GPU profile acquire with unconditional fail-open defer restore.
+    let lact_guard = sap_core.LactGuardState {}
+    if !plan.lact_profile.is_empty() && (sap_probe.find_in_path("lact", paths.path_env) is .Some(_)) {
+        let avail = sap_probe.probe_lact_profiles()
+        let cur = sap_probe.probe_lact_current_profile()
+        let (target_opt, next_guard) = sap_core.lact_plan_acquire(plan.lact_profile, avail.view_of(), cur)
+        if target_opt is .Some(target_prof) {
+            let set_out = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", target_prof.clone()], 3)
+            let _ = set_out
+            lact_guard = next_guard
+        } else if !avail.is_empty() && !sap_core.vec_has_str(avail.view_of(), plan.lact_profile) {
+            log_launch_error(paths, "LACT profile '${plan.lact_profile}' not found; keeping '${cur}'")
+        }
+    }
+    defer {
+        let (restore_opt, _) = sap_core.lact_plan_restore(lact_guard)
+        if restore_opt is .Some(base_prof) {
+            let _ = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", base_prof], 3)
+        }
+    }
+
     // Run game command with fully inherited stdio & fail-open wrapper/env fallback.
     let start_epoch = now_epoch_u64()
     let t_start = std.perf.now_ns()
@@ -428,12 +492,54 @@ priv fn execute_run_with_context(
             )
             if crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes {
                 let _ = try sap_db.save_recovery_state(next_rec, now_s)
+                sap_db.invalidate_warm_cache(paths.db_path)
             }
             true
         }
     }
     if crashed && !plan.appid.is_empty() {
         let _ = sap_probe.run_cmd_capture("notify-send", ["Steam Auto-Profiler", "Crash detected for AppID ${plan.appid} (${reason}). Next launch stepped to recovery stage ${next_rec.stage}."], 2)
+    }
+
+    // Finalize armed Steam-native A/B benchmark leg (fail-open; preserves game exit code).
+    if armed_bs is .Some(bs_done) {
+        finalize_armed_bench_leg(paths, plan.appid, bs_done, armed_cap_dir, armed_label, armed_env)
+    }
+
+    // Post-exit detached automatic save backup via ludusavi (strictly fail-open).
+    let backup_min_secs = std.num.parse_u64(std.sys.Env.var("SAP_BACKUP_MIN_SECS") ?? "60") catch { _ => 60u64 }
+    let can_backup = sap_core.should_trigger_auto_save_backup(
+        plan.use_auto_save_backup, elapsed_secs, exit_code, crashed, gf.save_has_manifest, backup_min_secs,
+    )
+    if can_backup && !plan.appid.is_empty() && !plan.game_name.is_empty() && (sap_probe.find_in_path("ludusavi", paths.path_env) is .Some(_)) {
+        let self_bin = (try std.sys.Process.self_path()).ok() ?? "sap"
+        let bcmd = std.sys.command(self_bin)
+        std.sys.arg(mut bcmd, "_backup-save")
+        std.sys.arg(mut bcmd, plan.appid.clone())
+        std.sys.arg(mut bcmd, plan.game_name.clone())
+        let wine_pfx = std.sys.Env.var("STEAM_COMPAT_DATA_PATH") ?? ""
+        if !wine_pfx.is_empty() {
+            std.sys.arg(mut bcmd, "${wine_pfx}/pfx")
+        }
+        let sopts = std.sys.SpawnOptions {
+            stdin: .Null
+            stdout: .Null
+            stderr: .Null
+            own_group: true
+            reset_sigpipe: true
+            detached: true
+        }
+        match (try std.sys.spawn_io(bcmd, sopts)) {
+            .Ok(child) => {
+                match std.sys.IoChild.detach(move child) {
+                    .Ok(_) => ()
+                    .Err(std.sys.IoDetachError { child: untouched, .. }) => {
+                        let _ = try std.sys.IoChild.close(move untouched)
+                    }
+                }
+            }
+            .Err(_) => ()
+        }
     }
     exit_code
 }
@@ -467,6 +573,30 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     let vr_auto_mode = (std.sys.Env.var("VR_AUTO_MODE") ?? "1") != "0"
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["on"], 5)
+    }
+    // Optional LACT GPU profile switch for VR ("VR" by default when present, overridable via LACT_PROFILE).
+    let vr_no_lact = (std.sys.Env.var("VR_NO_LACT_PROFILE") ?? "0") == "1"
+    let vr_req_lact = if vr_no_lact {
+        ""
+    } else {
+        let env_lp = sap_core.sanitize_lact_profile_name(std.sys.Env.var("LACT_PROFILE") ?? "")
+        if !env_lp.is_empty() { env_lp } else if mf.lact_has_vr_profile { "VR" } else { "" }
+    }
+    let vr_lact_guard = sap_core.LactGuardState {}
+    if !vr_req_lact.is_empty() && (sap_probe.find_in_path("lact", paths.path_env) is .Some(_)) {
+        let avail = sap_probe.probe_lact_profiles()
+        let cur = sap_probe.probe_lact_current_profile()
+        let (target_opt, next_guard) = sap_core.lact_plan_acquire(vr_req_lact, avail.view_of(), cur)
+        if target_opt is .Some(tprof) {
+            let _ = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", tprof], 3)
+            vr_lact_guard = next_guard
+        }
+    }
+    defer {
+        let (restore_opt, _) = sap_core.lact_plan_restore(vr_lact_guard)
+        if restore_opt is .Some(base_prof) {
+            let _ = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", base_prof], 3)
+        }
     }
     let final_cmd: Vec<str> = []
     if mf.game_performance_available && !vr_parsed.cmd_args[0].ends_with("game-performance") {
@@ -765,6 +895,89 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         write_stdout("${std.json.encode(report)}\n")
     }
     0
+}
+
+priv fn finalize_armed_bench_leg(
+    paths: sap_probe.HostPaths,
+    appid: str,
+    bs: sap_db.BenchSessionRow,
+    cap_dir: str,
+    active_label: str,
+    active_env: str,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let .Some(csv_path) = find_newest_capture_csv(cap_dir) else {
+        log_launch_error(paths, "SAP Bench: no MangoHud CSV captured for ${appid} (${bs.stage}) in ${cap_dir}")
+        let _ = sap_probe.run_cmd_capture("notify-send", ["SAP Bench", "No MangoHud CSV captured for AppID ${appid} (${active_label})."], 2)
+        return
+    }
+    let csv_txt = std.sys.Fs.read_text(csv_path) catch { _ => "" }
+    let ft = sap_core.parse_mangohud_csv_frametimes(csv_txt)
+    if ft.is_empty() {
+        log_launch_error(paths, "SAP Bench: empty frametimes for ${appid} (${csv_path})")
+        let _ = sap_probe.run_cmd_capture("notify-send", ["SAP Bench", "Empty frametimes captured for AppID ${appid} (${active_label})."], 2)
+        return
+    }
+    let summary = sap_core.summarize_frametimes(active_label, ft.clone(), 2.0)
+    persist_bench_summary(paths, appid, summary, active_env)
+    if bs.stage == "armed_a" {
+        let updated = sap_db.BenchSessionRow {
+            appid: bs.appid.clone()
+            stage: "armed_b"
+            label_a: bs.label_a.clone()
+            env_a: bs.env_a.clone()
+            label_b: bs.label_b.clone()
+            env_b: bs.env_b.clone()
+            run_a_csv: csv_path.clone()
+            run_a_json: std.json.encode(summary)
+            allow_anticheat: bs.allow_anticheat
+            armed_at: bs.armed_at
+        }
+        let _ = try {
+            provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+                sap_db.init_schema()?
+                sap_db.upsert_bench_session(updated)?
+                true
+            }
+        }
+        sap_db.invalidate_warm_cache(paths.db_path)
+        write_stderr("SAP Bench: Run A '${active_label}' recorded (avg=${sap_core.fmt_2dp(summary.avg_fps)} FPS) — launch again for Run B '${bs.label_b}'")
+        let _ = sap_probe.run_cmd_capture("notify-send", ["SAP Bench: Run A recorded", "AppID ${appid} '${active_label}' avg ${sap_core.fmt_2dp(summary.avg_fps)} FPS — launch again for Run B '${bs.label_b}'."], 2)
+        return
+    }
+    // Stage armed_b: compare against Run A, save report, clear session.
+    let cmp_opt: Option<sap_core.BenchComparison> = .None
+    if !bs.run_a_csv.is_empty() && (std.sys.Fs.exists(bs.run_a_csv) catch { _ => false }) {
+        let txt_a = std.sys.Fs.read_text(bs.run_a_csv) catch { _ => "" }
+        let ft_a = sap_core.parse_mangohud_csv_frametimes(txt_a)
+        if !ft_a.is_empty() {
+            let s_a = sap_core.summarize_frametimes(bs.label_a, ft_a.clone(), 2.0)
+            cmp_opt = .Some(sap_core.compare_benchmarks_with_samples(s_a, ft_a.view_of(), summary, ft.view_of()))
+        }
+    }
+    if cmp_opt is .None && !bs.run_a_json.is_empty() {
+        if (try std.json.decode<sap_core.BenchSummary>(bs.run_a_json)) is .Ok(s_a) {
+            cmp_opt = .Some(sap_core.compare_benchmarks(s_a, summary))
+        }
+    }
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let _ = sap_db.delete_bench_session(appid)?
+            true
+        }
+    }
+    sap_db.invalidate_warm_cache(paths.db_path)
+    if cmp_opt is .Some(cmp) {
+        let now_s = now_epoch_u64()
+        let rep_dir = "${paths.state_home}/steam-auto-profiler/bench-reports"
+        let rep_path = "${rep_dir}/${appid}-${now_s}.md"
+        let md = "# SAP A/B Benchmark — AppID ${appid}\n\n${sap_core.format_bench_markdown(cmp)}"
+        let _ = try write_text_atomic(rep_path, md)
+        let d_sign = if cmp.avg_fps_delta_pct > 0.0 { "+" } else { "" }
+        let note = "${bs.label_a} (${sap_core.fmt_2dp(cmp.baseline.avg_fps)} FPS) vs ${bs.label_b} (${sap_core.fmt_2dp(cmp.candidate.avg_fps)} FPS): ${d_sign}${sap_core.fmt_2dp(cmp.avg_fps_delta_pct)}% [${cmp.welch.badge}]"
+        write_stderr("SAP Bench complete: ${note} | report=${rep_path}")
+        let _ = sap_probe.run_cmd_capture("notify-send", ["SAP Bench Complete", note], 3)
+    }
 }
 
 priv fn write_openal_cache_if_needed(paths: sap_probe.HostPaths, mode: str) needs { std.sys.Fs } {

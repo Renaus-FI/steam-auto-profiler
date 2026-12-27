@@ -1,0 +1,351 @@
+namespace sap
+
+// Proton-CachyOS compatibility tool updater (strictly host curl/gh/sha512sum/tar).
+
+/// Proton-CachyOS updater strictly using host curl/gh/sha512sum/tar via std.sys.Process.
+/// NEVER uses Blood's unaudited pkg/tls or std.crypto.
+pub fn cmd_proton_update(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let cfg_path = "${paths.config_home}/steam-auto-profiler/proton-updater.conf"
+    let channel = "stable"
+    let toolchain = "gcc"
+    // Read persisted channel/toolchain if present.
+    let cfg_txt = std.sys.Fs.read_text(cfg_path) catch { _ => "" }
+    if !cfg_txt.is_empty() {
+        let lines = cfg_txt.split("\n")
+        for raw in move lines {
+            let l = raw.trim()
+            if l.starts_with("channel=") { channel = l[8..l.len()].trim() }
+            else if l.starts_with("toolchain=") { toolchain = l[10..l.len()].trim() }
+        }
+    }
+    let want_json: bool = false
+    let audit_contract: bool = false
+    let do_apply: bool = false
+    let set_channel = ""
+    let set_toolchain = ""
+    let do_rollback: bool = false
+    let do_cleanup: bool = false
+    let releases_file = ""
+    let ignore_running: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: steam-auto-proton-update [--check|--dry-run] [--apply] [--json] [--channel stable|nightly] [--set-channel stable|nightly] [--toolchain gcc|llvm] [--set-toolchain gcc|llvm] [--rollback] [--cleanup-only] [--audit-contract] [--releases-file PATH] [--ignore-running]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--audit-contract" => audit_contract = true
+            "--apply" => do_apply = true
+            "--rollback" => do_rollback = true
+            "--cleanup-only" => do_cleanup = true
+            "--ignore-running" => ignore_running = true
+            "--channel" if i + 1 < args.len() => {
+                i += 1
+                channel = args[i].clone()
+            }
+            "--set-channel" if i + 1 < args.len() => {
+                i += 1
+                set_channel = args[i].clone()
+                channel = set_channel.clone()
+            }
+            "--toolchain" if i + 1 < args.len() => {
+                i += 1
+                toolchain = args[i].clone()
+            }
+            "--set-toolchain" if i + 1 < args.len() => {
+                i += 1
+                set_toolchain = args[i].clone()
+                toolchain = set_toolchain.clone()
+            }
+            "--releases-file" if i + 1 < args.len() => {
+                i += 1
+                releases_file = args[i].clone()
+            }
+            _ => ()
+        }
+        i += 1
+    }
+
+    if !set_channel.is_empty() || !set_toolchain.is_empty() {
+        let new_cfg = "channel=${channel}\ntoolchain=${toolchain}\n"
+        write_text_atomic(cfg_path, new_cfg) catch {
+            std.sys.IoError { kind, .. } => {
+                write_stderr("steam-auto-proton-update: failed to persist config: $kind")
+                return 1
+            }
+        }
+    }
+
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if roots.len() > 0 { roots[0].clone() } else { "" }
+    let builds_dir = "${steam_root}/proton-cachyos-auto-store/builds"
+    let slot_link = "${steam_root}/compatibilitytools.d/proton-cachyos-auto-slr"
+
+    if do_rollback {
+        let entries = std.sys.Fs.list(builds_dir) catch { _ => [] }
+        entries.sort_by { a, b =>
+            if a.name > b.name { .Less } else if a.name < b.name { .Greater } else { .Equal }
+        }
+        if entries.len() < 2 {
+            write_stderr("steam-auto-proton-update: no previous fallback build available in ${builds_dir}")
+            return 1
+        }
+        let target = "../proton-cachyos-auto-store/builds/${entries[1].name}"
+        let _ = try std.sys.Fs.remove(slot_link)
+        std.sys.Fs.symlink(target, slot_link) catch {
+            std.sys.IoError { kind, .. } => {
+                write_stderr("steam-auto-proton-update: rollback symlink failed: $kind")
+                return 1
+            }
+        }
+        write_stdout("Rolled back ${slot_link} -> ${target}\n")
+        return 0
+    }
+
+    if do_cleanup {
+        let entries = std.sys.Fs.list(builds_dir) catch { _ => [] }
+        entries.sort_by { a, b =>
+            if a.name > b.name { .Less } else if a.name < b.name { .Greater } else { .Equal }
+        }
+        let removed: u64 = 0
+        for ei in 2..entries.len() {
+            let rm_path = "${builds_dir}/${entries[ei].name}"
+            if (try std.sys.Fs.remove_tree(rm_path)) is .Ok(_) {
+                removed += 1
+            }
+        }
+        write_stdout("Pruned ${removed} old fallback build(s) from ${builds_dir}\n")
+        return 0
+    }
+
+    if audit_contract {
+        let builds = sap_probe.probe_proton_builds(steam_root)
+        let ok_count: u64 = 0
+        for bi in 0..builds.len() {
+            let b = builds[bi]
+            if sap_core.contains_ci(b.slot_name, "cachyos") {
+                ok_count += 1
+                let p_path = "${b.install_path}/proton"
+                let p_txt = std.sys.Fs.read_text(p_path) catch { _ => "" }
+                let drift = sap_core.audit_proton_contract(reg, b.slot_name, p_path, p_txt)
+                write_stdout("[OK] ${b.slot_name} (${b.version}, ${b.toolchain}): ${drift.managed_present.len()} managed / ${drift.total_keys} total PROTON_* keys\n")
+                if drift.retired_in_script.len() > 0 {
+                    write_stdout("  [INFO] Retired keys still referenced upstream: ${std.text.join(drift.retired_in_script, ", ")}\n")
+                }
+                if drift.unknown_new_keys.len() > 0 {
+                    write_stdout("  [WARN] Newly introduced upstream PROTON_* keys: ${std.text.join(drift.unknown_new_keys, ", ")}\n")
+                }
+            }
+        }
+        if ok_count == 0 {
+            write_stdout("[INFO] No Proton-CachyOS builds found to audit.\n")
+        }
+        return 0
+    }
+
+    if !ignore_running && sap_probe.is_wine_game_running() {
+        write_stderr("steam-auto-proton-update: Wine/Proton game is currently running; skipping update check apply.")
+    }
+
+    // Fetch GitHub releases via host `curl` or `gh` (NEVER pkg/tls or std.crypto).
+    let raw_json = if !releases_file.is_empty() {
+        std.sys.Fs.read_text(releases_file) catch {
+            std.sys.IoError { kind, .. } => {
+                write_stderr("steam-auto-proton-update: failed to read releases file: $kind")
+                return 1
+            }
+            std.Malformed { .. } => {
+                write_stderr("steam-auto-proton-update: invalid UTF-8 in releases file")
+                return 1
+            }
+        }
+    } else {
+        let via_gh = sap_probe.run_cmd_capture("gh", ["api", "repos/CachyOS/proton-cachyos/releases?per_page=8"], 15)
+        if !via_gh.is_empty() {
+            via_gh
+        } else {
+            sap_probe.run_cmd_capture("curl", ["-fsSL", "--max-time", "15", "https://api.github.com/repos/CachyOS/proton-cachyos/releases?per_page=8"], 20)
+        }
+    }
+
+    if raw_json.is_empty() {
+        write_stderr("steam-auto-proton-update: unable to fetch releases (gh/curl failed or offline)")
+        return 1
+    }
+
+    let root = std.json.Cursor.new(raw_json)
+    let found_tag = ""
+    let found_pub = ""
+    let found_asset_name = ""
+    let found_asset_url = ""
+    let found_sha_url = ""
+    while true {
+        let elem = root.next_elem() catch { _ => break }
+        let .Some(rel) = elem else { break }
+        let tag = rel.str_or("tag_name", "") catch { _ => "" }
+        let pub_at = rel.str_or("published_at", "") catch { _ => "" }
+        let want_match = if channel == "nightly" {
+            tag.contains("nightly")
+        } else {
+            tag.contains("-slr")
+        }
+        if want_match {
+            found_tag = tag
+            found_pub = pub_at
+            let assets_opt = rel.get_field("assets") catch { _ => .None }
+            if assets_opt is .Some(assets) {
+                let ac = assets
+                while true {
+                    let a_elem = ac.next_elem() catch { _ => break }
+                    let .Some(asset) = a_elem else { break }
+                    let aname = asset.str_or("name", "") catch { _ => "" }
+                    let aurl = asset.str_or("browser_download_url", "") catch { _ => "" }
+                    let is_llvm = aname.contains("-llvm")
+                    let tc_ok = if toolchain == "llvm" { is_llvm } else { !is_llvm }
+                    if aname.ends_with(".tar.xz") && tc_ok && found_asset_url.is_empty() {
+                        found_asset_name = aname
+                        found_asset_url = aurl
+                    } else if aname.ends_with(".sha512sum") && tc_ok && found_sha_url.is_empty() {
+                        found_sha_url = aurl
+                    }
+                }
+            }
+            break
+        }
+    }
+
+    if do_apply && !found_tag.is_empty() {
+        if !ignore_running && sap_probe.is_wine_game_running() {
+            write_stderr("steam-auto-proton-update: refusing --apply while Wine/Proton game is running")
+            return 1
+        }
+        if !is_safe_release_tag(found_tag) {
+            write_stderr("steam-auto-proton-update: refusing unsafe release tag '${found_tag}'")
+            return 1
+        }
+        if !found_asset_url.starts_with("https://") || !found_sha_url.starts_with("https://") {
+            write_stderr("steam-auto-proton-update: missing HTTPS .tar.xz or .sha512sum asset for ${found_tag} (${toolchain})")
+            return 1
+        }
+        if !is_safe_release_tag(found_asset_name) {
+            write_stderr("steam-auto-proton-update: refusing unsafe asset name '${found_asset_name}'")
+            return 1
+        }
+        let stage_dir = "${builds_dir}/.staging-${found_tag}"
+        let extract_dir = "${stage_dir}/extract"
+        let archive_path = "${stage_dir}/${found_asset_name}"
+        let sha_path = "${stage_dir}/expected.sha512sum"
+        let _ = try std.sys.Fs.remove_tree(stage_dir)
+        let _ = try std.sys.Fs.make_dir_all(extract_dir)
+        if !run_host_ok("curl", ["-fsSL", "--proto", "=https", "--max-time", "300", "-o", archive_path.clone(), found_asset_url.clone()], 310) {
+            let _ = try std.sys.Fs.remove_tree(stage_dir)
+            write_stderr("steam-auto-proton-update: curl download failed for ${found_asset_url}")
+            return 1
+        }
+        if !run_host_ok("curl", ["-fsSL", "--proto", "=https", "--max-time", "30", "-o", sha_path.clone(), found_sha_url.clone()], 40) {
+            let _ = try std.sys.Fs.remove_tree(stage_dir)
+            write_stderr("steam-auto-proton-update: curl checksum download failed for ${found_sha_url}")
+            return 1
+        }
+        let sha_txt = std.sys.Fs.read_text(sha_path) catch { _ => "" }
+        let expected_hex = extract_sha512_hex(sha_txt)
+        let actual_out = sap_probe.run_cmd_capture("sha512sum", [archive_path.clone()], 60)
+        let actual_hex = extract_sha512_hex(actual_out)
+        if expected_hex.is_empty() || actual_hex.is_empty() || expected_hex != actual_hex {
+            let _ = try std.sys.Fs.remove_tree(stage_dir)
+            write_stderr("steam-auto-proton-update: SHA-512 verification failed for ${found_asset_name}")
+            return 1
+        }
+        if !run_host_ok("tar", ["-xf", archive_path.clone(), "--no-same-owner", "--no-same-permissions", "-C", extract_dir.clone()], 300) {
+            let _ = try std.sys.Fs.remove_tree(stage_dir)
+            write_stderr("steam-auto-proton-update: tar extraction failed for ${found_asset_name}")
+            return 1
+        }
+        let extracted = std.sys.Fs.list(extract_dir) catch { _ => [] }
+        let payload_dir = if extracted.len() == 1 {
+            "${extract_dir}/${extracted[0].name}"
+        } else {
+            extract_dir.clone()
+        }
+        let dest_dir = "${builds_dir}/${found_tag}"
+        let _ = try std.sys.Fs.remove_tree(dest_dir)
+        std.sys.Fs.rename(payload_dir, dest_dir) catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = try std.sys.Fs.remove_tree(stage_dir)
+                write_stderr("steam-auto-proton-update: failed to install build into ${dest_dir}: $kind")
+                return 1
+            }
+        }
+        let _ = try std.sys.Fs.remove_tree(stage_dir)
+        let link_tmp = "${slot_link}.sap.tmp"
+        let rel_target = "../proton-cachyos-auto-store/builds/${found_tag}"
+        let _ = try std.sys.Fs.remove(link_tmp)
+        ensure_parent_dir(slot_link)
+        std.sys.Fs.symlink(rel_target, link_tmp) catch {
+            std.sys.IoError { kind, .. } => {
+                write_stderr("steam-auto-proton-update: symlink stage failed: $kind")
+                return 1
+            }
+        }
+        std.sys.Fs.rename(link_tmp, slot_link) catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = try std.sys.Fs.remove(link_tmp)
+                write_stderr("steam-auto-proton-update: atomic symlink swap failed: $kind")
+                return 1
+            }
+        }
+        write_stdout("Installed ${found_tag} (${toolchain}) -> ${slot_link}\n")
+    }
+    if want_json {
+        write_stdout("{\"channel\": \"${channel}\", \"toolchain\": \"${toolchain}\", \"latest_tag\": \"${found_tag}\", \"published_at\": \"${found_pub}\", \"verifier\": \"host-sha512sum\"}\n")
+    } else {
+        write_stdout("Channel:   ${channel} (${toolchain})\n")
+        write_stdout("Latest:    ${found_tag} (${found_pub})\n")
+        write_stdout("Transport: host curl/gh + sha512sum (Blood pkg/tls and std.crypto unused)\n")
+    }
+    0
+}
+
+priv fn is_safe_release_tag(s: str) -> bool {
+    if s.is_empty() || s.starts_with("-") || s.contains("/") || s.contains("..") || s.contains(" ") || s.contains("\\") {
+        return false
+    }
+    true
+}
+
+priv fn is_hex_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn extract_sha512_hex(text: str) -> str {
+    let trimmed = text.trim()
+    let b: [u8] = trimmed
+    if b.len() < 128 {
+        return ""
+    }
+    for i in 0..128 {
+        if !is_hex_byte(b[i]) {
+            return ""
+        }
+    }
+    if b.len() > 128 && b[128] != ' ' && b[128] != '\t' && b[128] != '\r' && b[128] != '\n' {
+        return ""
+    }
+    let prefix = trimmed[0..128].clone()
+    sap_core.to_ascii_lower(prefix).clone()
+}
+
+priv fn run_host_ok(program: str, args: [str], timeout_secs: u64) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    std.sys.timeout(mut cmd, timeout_secs * 1000000000)
+    let out = std.sys.Process.run_status(cmd) catch { _ => return false }
+    match out.status {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+

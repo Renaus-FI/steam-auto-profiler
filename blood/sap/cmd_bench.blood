@@ -1,0 +1,627 @@
+namespace sap
+
+// MangoHud CSV A/B benchmark comparator, exact Welch's t-test history, and
+// Steam-native `sap bench arm|status|cancel|run` orchestrator.
+
+priv fn file_stem(p: str) -> str {
+    let base = p.clone()
+    let parts = p.split("/")
+    if parts.len() > 0 {
+        base = parts[parts.len() - 1].clone()
+    }
+    if base.ends_with(".csv") && base.len() > 4 {
+        base[0..(base.len() - 4)].clone()
+    } else {
+        base.clone()
+    }
+}
+
+priv fn print_bench_help() needs { std.sys.Stdio } {
+    write_stdout("""
+Usage:
+  sap bench [--json] [--markdown] [--baseline-label L] [--candidate-label L] [--stutter-factor F] [--save] [--appid ID] [--label L] [--env-flags FLAGS] <csv1> [csv2]
+  sap bench compare [--json] [--markdown] [--baseline-label L] [--candidate-label L] <csv1> <csv2>
+  sap bench arm <APPID> --label-a <A> --env-a "<K=V ...>" --label-b <B> --env-b "<K=V ...>" [--allow-anticheat] [--json]
+  sap bench status [APPID] [--json]
+  sap bench cancel [APPID|--all] [--json]
+  sap bench run <APPID> --label-a <A> --env-a "<K=V ...>" --label-b <B> --env-b "<K=V ...>" [--allow-anticheat] [--dry-run] [--json] [--markdown] -- <cmd...>
+  sap bench history [APPID] [--json] [--limit N]
+""")
+}
+
+/// Parse space-separated `K=V` env override string safely (supports quoted values).
+pub fn parse_env_kv_spec(spec: str) -> Vec<sap_core.EnvPair> {
+    let out: Vec<sap_core.EnvPair> = []
+    let b: [u8] = spec
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') { i += 1 }
+        if i >= n { break }
+        let tok = std.bytes.Bytes.new()
+        let quote: u8 = 0
+        while i < n {
+            let c = b[i]
+            if quote != 0 {
+                if c == quote { quote = 0 }
+                else { tok.push_byte(c) }
+            } else if c == '"' || c == '\'' {
+                quote = c
+            } else if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+                break
+            } else {
+                tok.push_byte(c)
+            }
+            i += 1
+        }
+        let s = tok.to_str() catch { _ => continue }
+        let eq = s.find("=") catch { _ => continue }
+        let k = s[0..eq].trim()
+        let v = s[(eq + 1)..s.len()].clone()
+        if sap_core.is_valid_env_key(k) {
+            sap_core.env_set_kv(mut out, k, v)
+        }
+    }
+    out
+}
+
+/// Find the newest `.csv` capture emitted inside `cap_dir`.
+pub fn find_newest_capture_csv(cap_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(cap_dir) catch { _ => return .None }
+    let best = ""
+    let best_ns: i64 = -1
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".csv") { continue }
+        let full = "${cap_dir}/${name}"
+        let st = std.sys.Fs.stat(full) catch { _ => continue }
+        if st.modified.ns >= best_ns {
+            best_ns = st.modified.ns
+            best = full
+        }
+    }
+    if best.is_empty() { .None } else { .Some(best) }
+}
+
+priv fn is_anticheat_blocked_for_bench(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    appid: str,
+) -> bool needs { std.sys.Fs } {
+    if sap_core.vec_has_str(reg.anticheat_appids.view_of(), appid) {
+        return true
+    }
+    let blocked = false
+    if sap_db.load_warm_bundle_ro(paths.db_path, appid) is .Some(b) {
+        if b.game is .Some(g) {
+            if g.has_anticheat_files || g.game_class == .CompetitiveAnticheat || !g.awacy_anticheats.is_empty() {
+                blocked = true
+            }
+        }
+    }
+    blocked
+}
+
+pub fn cmd_bench(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if args.len() > 0 {
+        match args[0] {
+            "--help" | "-h" | "help" => { print_bench_help(); return 0 }
+            "history" => return cmd_bench_history(paths, args[1..args.len()])
+            "arm" => return cmd_bench_arm(paths, reg, args[1..args.len()])
+            "status" => return cmd_bench_status(paths, args[1..args.len()])
+            "cancel" => return cmd_bench_cancel(paths, args[1..args.len()])
+            "run" => return cmd_bench_run(paths, reg, args[1..args.len()])
+            "compare" => return cmd_bench_compare(paths, args[1..args.len()])
+            _ => ()
+        }
+    }
+    cmd_bench_compare(paths, args)
+}
+
+priv fn cmd_bench_compare(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let files: Vec<str> = []
+    let base_label = ""
+    let cand_label = ""
+    let appid = ""
+    let save_flag: bool = false
+    let env_flags = ""
+    let stutter_factor: f64 = 2.0
+    let want_json: bool = false
+    let want_md: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => { print_bench_help(); return 0 }
+            "--json" => want_json = true
+            "--markdown" => want_md = true
+            "--save" => save_flag = true
+            "--appid" if i + 1 < args.len() => {
+                i += 1
+                appid = sap_core.normalize_appid(args[i])
+                save_flag = true
+            }
+            "--label" if i + 1 < args.len() => {
+                i += 1
+                base_label = args[i].clone()
+                save_flag = true
+            }
+            "--env-flags" if i + 1 < args.len() => {
+                i += 1
+                env_flags = args[i].clone()
+            }
+            "--baseline-label" if i + 1 < args.len() => {
+                i += 1
+                base_label = args[i].clone()
+            }
+            "--candidate-label" if i + 1 < args.len() => {
+                i += 1
+                cand_label = args[i].clone()
+            }
+            "--stutter-factor" if i + 1 < args.len() => {
+                i += 1
+                let parsed = std.num.parse_f64(args[i].trim()) catch {
+                    _ => {
+                        write_stderr("steam-auto-bench: invalid --stutter-factor '${args[i]}'")
+                        return 2
+                    }
+                }
+                if !(parsed == parsed) || parsed <= 1.0 || parsed > 100.0 {
+                    write_stderr("steam-auto-bench: --stutter-factor must be > 1.0")
+                    return 2
+                }
+                stutter_factor = parsed
+            }
+            other => {
+                if !other.starts_with("-") { files.push(other.clone()) }
+            }
+        }
+        i += 1
+    }
+    if files.is_empty() {
+        write_stderr("steam-auto-bench: pass one or two MangoHud CSV files (or 'sap bench arm|status|cancel|run|history')")
+        return 2
+    }
+    if base_label.is_empty() {
+        base_label = file_stem(files[0])
+    }
+    let txt1 = std.sys.Fs.read_text(files[0]) catch {
+        std.sys.IoError { kind, .. } => {
+            write_stderr("steam-auto-bench: cannot read '${files[0]}': $kind")
+            return 1
+        }
+        std.Malformed { .. } => {
+            write_stderr("steam-auto-bench: invalid UTF-8 in '${files[0]}'")
+            return 1
+        }
+    }
+    let ft1 = sap_core.parse_mangohud_csv_frametimes(txt1)
+    if ft1.is_empty() {
+        write_stderr("steam-auto-bench: no valid frametime samples in '${files[0]}'")
+        return 1
+    }
+    let s1 = sap_core.summarize_frametimes(base_label, ft1.clone(), stutter_factor)
+    if save_flag {
+        persist_bench_summary(paths, appid, s1, env_flags)
+    }
+    if files.len() == 1 {
+        if want_json { write_stdout(sap_core.format_bench_single_json(s1)) }
+        else if want_md { write_stdout(sap_core.format_bench_single_markdown(s1)) }
+        else {
+            write_stdout("${s1.label}: avg=${sap_core.fmt_2dp(s1.avg_fps)} FPS | 1%low=${sap_core.fmt_2dp(s1.low_1_fps)} | 0.1%low=${sap_core.fmt_2dp(s1.low_01_fps)} | p95=${sap_core.fmt_2dp(s1.p95_ms)}ms | p99=${sap_core.fmt_2dp(s1.p99_ms)}ms | stutter=${sap_core.fmt_2dp(s1.stutter_pct)}% | samples=${s1.samples}\n")
+        }
+        return 0
+    }
+    if cand_label.is_empty() {
+        cand_label = file_stem(files[1])
+    }
+    let txt2 = std.sys.Fs.read_text(files[1]) catch {
+        std.sys.IoError { kind, .. } => {
+            write_stderr("steam-auto-bench: cannot read '${files[1]}': $kind")
+            return 1
+        }
+        std.Malformed { .. } => {
+            write_stderr("steam-auto-bench: invalid UTF-8 in '${files[1]}'")
+            return 1
+        }
+    }
+    let ft2 = sap_core.parse_mangohud_csv_frametimes(txt2)
+    if ft2.is_empty() {
+        write_stderr("steam-auto-bench: no valid frametime samples in '${files[1]}'")
+        return 1
+    }
+    let s2 = sap_core.summarize_frametimes(cand_label, ft2.clone(), stutter_factor)
+    if save_flag {
+        persist_bench_summary(paths, appid, s2, env_flags)
+    }
+    let cmp = sap_core.compare_benchmarks_with_samples(s1, ft1.view_of(), s2, ft2.view_of())
+    if want_json { write_stdout(sap_core.format_bench_json(cmp)) }
+    else {
+        write_stdout(sap_core.format_bench_markdown(cmp))
+    }
+    0
+}
+
+pub fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core.BenchSummary, env_flags: str) needs { std.sys.Fs, std.sys.Clock } {
+    ensure_parent_dir(paths.db_path)
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let mf = (try sap_db.load_machine_facts()).ok() ?? .None
+            let kernel = if mf is .Some(m) { m.kernel.clone() } else { sap_probe.probe_kernel_release() }
+            let mesa = if mf is .Some(m) { m.mesa_version.clone() } else { "" }
+            let pver = if mf is .Some(m) { m.proton_version.clone() } else { "" }
+            let ptc = if mf is .Some(m) { m.proton_toolchain.clone() } else { "gcc" }
+            let scx = if mf is .Some(m) { m.sched_ext_ops.clone() } else { "" }
+            let _ = sap_db.record_bench_run_with_stats(appid, s, kernel, mesa, pver, ptc, scx, env_flags, sap_db.now_unix_s())?
+            true
+        }
+    }
+}
+
+priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let appid = ""
+    let label_a = "A"
+    let env_a = ""
+    let label_b = "B"
+    let env_b = ""
+    let allow_ac: bool = false
+    let want_json: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => { print_bench_help(); return 0 }
+            "--allow-anticheat" => allow_ac = true
+            "--json" => want_json = true
+            "--label-a" if i + 1 < args.len() => { i += 1; label_a = args[i].clone() }
+            "--env-a" if i + 1 < args.len() => { i += 1; env_a = args[i].clone() }
+            "--label-b" if i + 1 < args.len() => { i += 1; label_b = args[i].clone() }
+            "--env-b" if i + 1 < args.len() => { i += 1; env_b = args[i].clone() }
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+    if appid.is_empty() {
+        write_stderr("sap bench arm: numeric <APPID> is required")
+        return 2
+    }
+    if !allow_ac && is_anticheat_blocked_for_bench(paths, reg, appid) {
+        write_stderr("sap bench arm: REFUSED for anti-cheat title ${appid} (pass --allow-anticheat to override)")
+        return 2
+    }
+    let row = sap_db.BenchSessionRow {
+        appid: appid.clone()
+        stage: "armed_a"
+        label_a: label_a.clone()
+        env_a: env_a.clone()
+        label_b: label_b.clone()
+        env_b: env_b.clone()
+        run_a_csv: ""
+        run_a_json: ""
+        allow_anticheat: if allow_ac { 1 } else { 0 }
+        armed_at: sap_db.now_unix_s()
+    }
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            sap_db.upsert_bench_session(row.clone())?
+            sap_db.invalidate_warm_cache(paths.db_path)
+            if want_json {
+                write_stdout("${std.json.encode(row)}\n")
+            } else {
+                write_stdout("Armed A/B bench for AppID ${appid}: A='${label_a}' (${env_a}) vs B='${label_b}' (${env_b})\n")
+                write_stdout("Launch the game twice via Steam ('sap run %command%') to record Run A and Run B.\n")
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap bench arm error: $e")
+            rc = 1
+        }
+    }
+    rc
+}
+
+priv fn cmd_bench_status(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let appid = ""
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => { print_bench_help(); return 0 }
+            "--json" => want_json = true
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+    }
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let rows: Vec<sap_db.BenchSessionRow> = if appid.is_empty() {
+                sap_db.list_bench_sessions()?
+            } else {
+                let single: Vec<sap_db.BenchSessionRow> = []
+                if sap_db.get_bench_session(appid)? is .Some(r) {
+                    single.push(r)
+                }
+                single
+            }
+            if want_json {
+                write_stdout("${std.json.encode(rows)}\n")
+            } else if rows.is_empty() {
+                write_stdout("No armed A/B benchmark sessions.\n")
+            } else {
+                write_stdout("=== Armed A/B Benchmark Sessions (${rows.len()}) ===\n")
+                for ri in 0..rows.len() {
+                    let r = rows[ri]
+                    write_stdout("  AppID ${r.appid}: stage=${r.stage} | A='${r.label_a}' (${r.env_a}) | B='${r.label_b}' (${r.env_b})\n")
+                }
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap bench status error: $e")
+            rc = 1
+        }
+    }
+    rc
+}
+
+priv fn cmd_bench_cancel(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let cancel_all: bool = false
+    let appid = ""
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => { print_bench_help(); return 0 }
+            "--json" => want_json = true
+            "--all" => cancel_all = true
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+    }
+    if !cancel_all && appid.is_empty() {
+        write_stderr("sap bench cancel: pass numeric <APPID> or --all")
+        return 2
+    }
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let removed = if cancel_all {
+                sap_db.delete_all_bench_sessions()?
+            } else {
+                sap_db.delete_bench_session(appid)?
+            }
+            sap_db.invalidate_warm_cache(paths.db_path)
+            if want_json {
+                write_stdout("{\"cancelled\": ${removed}, \"appid\": ${std.json.encode(appid)}}\n")
+            } else {
+                write_stdout("Cancelled ${removed} armed benchmark session(s).\n")
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap bench cancel error: $e")
+            rc = 1
+        }
+    }
+    rc
+}
+
+priv fn cmd_bench_run(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let appid = ""
+    let label_a = "A"
+    let env_a = ""
+    let label_b = "B"
+    let env_b = ""
+    let allow_ac: bool = false
+    let dry_run: bool = false
+    let want_json: bool = false
+    let want_md: bool = false
+    let cmd_args: Vec<str> = []
+    let past_sep: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        if past_sep {
+            cmd_args.push(args[i].clone())
+            i += 1
+            continue
+        }
+        match args[i] {
+            "--help" | "-h" => { print_bench_help(); return 0 }
+            "--allow-anticheat" => allow_ac = true
+            "--dry-run" => dry_run = true
+            "--json" => want_json = true
+            "--markdown" => want_md = true
+            "--label-a" if i + 1 < args.len() => { i += 1; label_a = args[i].clone() }
+            "--env-a" if i + 1 < args.len() => { i += 1; env_a = args[i].clone() }
+            "--label-b" if i + 1 < args.len() => { i += 1; label_b = args[i].clone() }
+            "--env-b" if i + 1 < args.len() => { i += 1; env_b = args[i].clone() }
+            "--" => past_sep = true
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+    if appid.is_empty() {
+        write_stderr("sap bench run: numeric <APPID> is required")
+        return 2
+    }
+    if !allow_ac && is_anticheat_blocked_for_bench(paths, reg, appid) {
+        write_stderr("sap bench run: REFUSED for anti-cheat title ${appid} (pass --allow-anticheat to override)")
+        return 2
+    }
+    if dry_run {
+        if want_json {
+            write_stdout("{\"dry_run\": true, \"appid\": ${std.json.encode(appid)}, \"run_a\": {\"label\": ${std.json.encode(label_a)}, \"env\": ${std.json.encode(env_a)}}, \"run_b\": {\"label\": ${std.json.encode(label_b)}, \"env\": ${std.json.encode(env_b)}}, \"cmd\": ${std.json.encode(cmd_args)}}\n")
+        } else {
+            write_stdout("DRY-RUN A/B bench for AppID ${appid}:\n")
+            write_stdout("  Run A '${label_a}': ${env_a}\n")
+            write_stdout("  Run B '${label_b}': ${env_b}\n")
+            write_stdout("  Command: ${std.text.join(cmd_args, " ")}\n")
+        }
+        return 0
+    }
+    if cmd_args.is_empty() {
+        write_stderr("sap bench run: missing command after '--'")
+        return 2
+    }
+
+    let now_s = sap_db.now_unix_s()
+    let cap_a = "${paths.state_home}/steam-auto-profiler/bench-captures/${appid}-${now_s}-a"
+    let cap_b = "${paths.state_home}/steam-auto-profiler/bench-captures/${appid}-${now_s}-b"
+    let _ = try std.sys.Fs.make_dir_all(cap_a)
+    let _ = try std.sys.Fs.make_dir_all(cap_b)
+
+    let rc_a = exec_bench_leg(env_a, cap_a, "run_a", cmd_args.view_of())
+    let .Some(csv_a) = find_newest_capture_csv(cap_a) else {
+        write_stderr("sap bench run: no MangoHud CSV captured for Run A (exit=${rc_a}) in ${cap_a}")
+        return 1
+    }
+    let rc_b = exec_bench_leg(env_b, cap_b, "run_b", cmd_args.view_of())
+    let .Some(csv_b) = find_newest_capture_csv(cap_b) else {
+        write_stderr("sap bench run: no MangoHud CSV captured for Run B (exit=${rc_b}) in ${cap_b}")
+        return 1
+    }
+    let txt_a = std.sys.Fs.read_text(csv_a) catch { _ => "" }
+    let txt_b = std.sys.Fs.read_text(csv_b) catch { _ => "" }
+    let ft_a = sap_core.parse_mangohud_csv_frametimes(txt_a)
+    let ft_b = sap_core.parse_mangohud_csv_frametimes(txt_b)
+    if ft_a.is_empty() || ft_b.is_empty() {
+        write_stderr("sap bench run: empty frametimes (A=${ft_a.len()}, B=${ft_b.len()})")
+        return 1
+    }
+    let s_a = sap_core.summarize_frametimes(label_a, ft_a.clone(), 2.0)
+    let s_b = sap_core.summarize_frametimes(label_b, ft_b.clone(), 2.0)
+    persist_bench_summary(paths, appid, s_a, env_a)
+    persist_bench_summary(paths, appid, s_b, env_b)
+    let cmp = sap_core.compare_benchmarks_with_samples(s_a, ft_a.view_of(), s_b, ft_b.view_of())
+    if want_json {
+        write_stdout(sap_core.format_bench_json(cmp))
+    } else if want_md {
+        write_stdout(sap_core.format_bench_markdown(cmp))
+    } else {
+        write_stdout(sap_core.format_bench_markdown(cmp))
+    }
+    0
+}
+
+priv fn exec_bench_leg(
+    env_spec: str,
+    cap_dir: str,
+    leg_tag: str,
+    cmd_args: [str],
+) -> u8 needs { std.sys.Env, std.sys.Process } {
+    let pairs = parse_env_kv_spec(env_spec)
+    sap_core.env_set_kv(mut pairs, "MANGOHUD", "1")
+    sap_core.env_set_kv(mut pairs, "MANGOHUD_OUTPUT", "${cap_dir}/${leg_tag}")
+    sap_core.env_set_kv(mut pairs, "MANGOHUD_CONFIG", "output_folder=${cap_dir},log_interval=0,autostart_log=1")
+    let env_opt = build_child_env_map(pairs.view_of(), [])
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit
+        stdout: .Inherit
+        stderr: .Inherit
+        own_group: false
+        reset_sigpipe: true
+        detached: false
+    }
+    let cmd = make_raw_command(cmd_args, move env_opt)
+    match (try std.sys.run_raw_inherit(cmd, opts)) {
+        .Ok(st) => exit_code_u8(st)
+        .Err(_) => 127u8
+    }
+}
+
+priv fn cmd_bench_history(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let appid = ""
+    let limit: i64 = 25
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap bench history [APPID] [--json] [--limit N]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--limit" if i + 1 < args.len() => {
+                i += 1
+                limit = std.num.parse_i64(args[i]) catch { _ => 25 }
+            }
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let rows = sap_db.list_bench_runs(appid, limit)?
+            let stats = (try sap_db.list_bench_run_stats()).ok() ?? []
+            if want_json {
+                write_stdout("${std.json.encode(rows)}\n")
+            } else if rows.is_empty() {
+                write_stdout("No saved benchmark runs in machine.db yet.\n")
+            } else {
+                write_stdout("=== Benchmark History (${rows.len()} runs) ===\n")
+                let st_map: Map<i64, sap_db.BenchRunStatsRow> = Map.new<i64, sap_db.BenchRunStatsRow>()
+                for si in 0..stats.len() {
+                    st_map.insert(stats[si].run_id, stats[si])
+                }
+                for ri in 0..rows.len() {
+                    let r = rows[ri]
+                    let sig_note = ""
+                    if ri + 1 < rows.len() && rows[ri + 1].appid == r.appid {
+                        let prev = rows[ri + 1]
+                        if st_map.lookup(r.id) is .Some(sa) {
+                            if st_map.lookup(prev.id) is .Some(sb) {
+                                let wt = sap_core.welch_test_summary(
+                                    sb.avg_ms, sb.var_ms, std.num.max(prev.samples, 0i64).to_u64(),
+                                    sa.avg_ms, sa.var_ms, std.num.max(r.samples, 0i64).to_u64(),
+                                )
+                                sig_note = " | welch=${wt.badge}"
+                            }
+                        }
+                    }
+                    write_stdout("  #${r.id} appid=${r.appid} label=${r.label} avg=${sap_core.fmt_2dp(r.avg_fps)} FPS | 1%=${sap_core.fmt_2dp(r.low_1_fps)} | 0.1%=${sap_core.fmt_2dp(r.low_01_fps)} | p99=${sap_core.fmt_2dp(r.p99_ms)}ms | stutter=${sap_core.fmt_2dp(r.stutter_pct)}%${sig_note} | kernel=${r.kernel} mesa=${r.mesa_version} proton=${r.proton_version}[${r.proton_toolchain}] scx=${r.sched_ext_ops}\n")
+                }
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap bench history error: $e")
+            rc = 1
+        }
+    }
+    rc
+}

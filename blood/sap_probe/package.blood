@@ -1,6 +1,6 @@
 Package {
     name: "sap_probe"
-    version: "4.0.1"
+    version: "4.1.0"
     caps: [.Clock, .Fs, .Env, .Process, .Stdio, .Scheduler]
     deps: [
         Dep { name: "sap_core" },

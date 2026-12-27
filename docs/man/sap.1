@@ -1,4 +1,4 @@
-.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.0.0" "User Commands"
+.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.0" "User Commands"
 .SH NAME
 sap \- SAP \(em Steam Auto-Profiler (100% Pure Blood, Zero Python)
 .SH SYNOPSIS
@@ -56,8 +56,13 @@ Inspect and reset per-game crash-recovery tiers.
 Readiness audit including HDR headroom, LACT VR profile, OpenAL drift,
 Proton contract drift, online catalog freshness, and PATH shadowing.
 .TP
-.B bench \fR[\fBhistory\fR] [\fB\-\-save\fR] \fR...
-SIMD MangoHud CSV A/B comparator with persistent \fIbench_runs\fR history.
+.B bench \fR[\fBarm\fR|\fBstatus\fR|\fBcancel\fR|\fBrun\fR|\fBcompare\fR|\fBhistory\fR] ...
+SIMD MangoHud CSV A/B comparator, Steam-native 2-launch orchestrator, and exact
+Welch's t-test significance history (\fIbench_runs\fR + \fIbench_run_stats\fR).
+.TP
+.B rules update \fR[\fB\-\-check\fR] [\fB\-\-json\fR]
+Fetch upstream \fIrules.json\fR via host \fBcurl\fR (\fBETag\fR cached) and
+validate strictly against the schema before atomic overlay installation.
 .TP
 .B clean-shaders \fR[\fB\-\-dry\-run\fR] [\fB\-\-report\fR]
 Safe Mesa/RADV shader cache cleaner.

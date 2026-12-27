@@ -139,9 +139,66 @@ priv fn run_gui_worker(
                     output: if out.is_empty() { "No changelog entries." } else { out.trim() }
                 })
             }
-            .SaveProfile { appid, toggles } => {
+            .UpdateRules => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["rules", "update"], 30)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: if out.is_empty() { "sap rules update failed" } else { "Rules updated" }
+                    output: if out.is_empty() { "sap rules update failed (offline or invalid schema)" } else { out.trim() }
+                    reload_needed: true
+                })
+            }
+            .LaunchGame { appid, vr } => {
+                let uri = if vr { "steam://launch/${appid}/vr" } else { "steam://rungameid/${appid}" }
+                let lcmd = std.sys.command("steam")
+                std.sys.arg(mut lcmd, uri.clone())
+                let sopts = std.sys.SpawnOptions {
+                    stdin: .Null, stdout: .Null, stderr: .Null
+                    own_group: true, reset_sigpipe: true, detached: true
+                }
+                let ok_msg = "Dispatched ${uri}"
+                let err_msg = "Failed to launch Steam URI ${uri}"
+                let msg_s = match (try std.sys.spawn_io(lcmd, sopts)) {
+                    .Ok(child) => {
+                        match std.sys.IoChild.detach(move child) {
+                            .Ok(_) => ok_msg
+                            .Err(std.sys.IoDetachError { child: untouched, .. }) => {
+                                let _ = try std.sys.IoChild.close(move untouched)
+                                err_msg
+                            }
+                        }
+                    }
+                    .Err(_) => err_msg
+                }
+                let _ = res_tx.try_send(GuiWorkerResult { status: msg_s.clone(), output: msg_s })
+            }
+            .CancelBench { appid } => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["bench", "cancel", appid.clone()], 10)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: "Cancelled bench session ${appid}"
+                    output: if out.is_empty() { "Cancelled ${appid}" } else { out.trim() }
+                    reload_needed: true
+                })
+            }
+            .SaveLocalRules { path, content } => {
+                let errs = sap_core.validate_local_rules_json(content)
+                let msg_s = if !errs.is_empty() {
+                    "Rejected invalid rules.local.json: ${errs[0]}"
+                } else {
+                    try {
+                        if (try std.path.parent(path)) is .Ok(dir) {
+                            std.sys.Fs.make_dir_all(dir)?
+                        }
+                        let tmp = "${path}.sap.tmp"
+                        std.sys.write_text(tmp, content)?
+                        std.sys.Fs.rename(tmp, path)?
+                        "Saved validated ${path}"
+                    } catch { _ => "Failed saving ${path}" }
+                }
+                let _ = res_tx.try_send(GuiWorkerResult { status: msg_s.clone(), output: msg_s, reload_needed: true })
+            }
+            .SaveProfile { appid, toggles, lact_profile } => {
                 let txt = try {
-                    let p = persist_gui_profile(paths.config_home, appid, toggles)?
+                    let p = persist_gui_profile_with_lact(paths.config_home, appid, toggles, lact_profile)?
                     "Saved ${p}"
                 } catch { _ => "Failed saving profile for ${appid}" }
                 let _ = res_tx.try_send(GuiWorkerResult { status: txt.clone(), output: txt })
@@ -175,6 +232,28 @@ priv fn run_gui_worker(
         }
     }
     std.sync.Sink.release(move res_tx)
+}
+
+priv fn load_game_banners(mut sh: ui.Window, mut s: GuiState) -> Vec<ui.ImageId> needs { std.sys.Fs, ui.WindowHost } {
+    let ids: Vec<ui.ImageId> = []
+    let loaded: u64 = 0
+    let max_bytes: u64 = 2 * 1024 * 1024
+    for i in 0..s.games.len() {
+        if loaded >= 24 { break }
+        let p = s.games[i].banner_path
+        if p.is_empty() { continue }
+        let st = std.sys.Fs.stat(p) catch { _ => continue }
+        if st.len == 0 || st.len > max_bytes { continue }
+        let raw = std.sys.Fs.read(p) catch { _ => continue }
+        if raw.is_empty() || raw.len() > max_bytes { continue }
+        let img = image.decode(raw.view_of(), image.Caps.default()) catch { _ => continue }
+        if img.w == 0 || img.h == 0 { continue }
+        let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        s.games[i].banner_image = .Some(id)
+        ids.push(id)
+        loaded += 1
+    }
+    ids
 }
 
 pub fn main() -> u8 {
@@ -259,6 +338,11 @@ pub fn main() -> u8 {
                 return 2u8
             }
             defer sh.close()
+            let uploaded_imgs: Vec<ui.ImageId> = if !state.demo_mode {
+                load_game_banners(mut sh, mut state)
+            } else {
+                []
+            }
             let scene = ui.Scene.new<GuiMsg>(1280.0, 820.0)
             ui.Window.run_with(
                 mut sh,
@@ -283,15 +367,31 @@ pub fn main() -> u8 {
                             s.action_output = wr.output
                         }
                         if wr.reload_needed && !s.demo_mode {
-                            let reloaded = load_live_state(paths, reg, s.lang)
+                            let old_imgs: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+                            for oi in 0..s.games.len() {
+                                if s.games[oi].banner_image is .Some(id) {
+                                    old_imgs.insert(s.games[oi].row.appid.clone(), id)
+                                }
+                            }
+                            let reloaded = load_live_state(paths, sap_probe.load_rules_merged(paths, ""), s.lang)
+                            for ni in 0..reloaded.games.len() {
+                                if old_imgs.lookup(reloaded.games[ni].row.appid) is .Some(id) {
+                                    reloaded.games[ni].banner_image = .Some(id)
+                                }
+                            }
+                            s.reg = reloaded.reg
                             s.machine = reloaded.machine
                             s.catalog_freshness = reloaded.catalog_freshness
                             s.games = reloaded.games
                             s.stats_summary = reloaded.stats_summary
                             s.bench_rows = reloaded.bench_rows
+                            s.bench_stats = reloaded.bench_stats
+                            s.armed_sessions = reloaded.armed_sessions
                             s.changelog_rows = reloaded.changelog_rows
                             s.storage_rows = reloaded.storage_rows
                             s.rules_audit_lines = reloaded.rules_audit_lines
+                            s.local_rules_preview = reloaded.local_rules_preview
+                            s.local_rules_validation_msg = reloaded.local_rules_validation_msg
                             rebuild_filter(mut s)
                         }
                     }
@@ -301,6 +401,9 @@ pub fn main() -> u8 {
                     move next_cmds
                 },
             )
+            for ui_i in 0..uploaded_imgs.len() {
+                sh.release_image(uploaded_imgs[ui_i])
+            }
             cmd_tx.close()
             std.sync.Sink.release(move cmd_tx)
             let _ = std.tasks.Task.join_ok(move worker)

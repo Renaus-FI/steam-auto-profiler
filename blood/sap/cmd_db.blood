@@ -1,0 +1,288 @@
+namespace sap
+
+// Database, telemetry statistics, and crash-recovery subcommands.
+
+pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let action = if args.len() > 0 { args[0].clone() } else { "inspect" }
+    if action == "--help" || action == "-h" || action == "help" {
+        write_stdout("Usage: sap db <sync|inspect|diff> [--online] [--force] [--section NAME] [--limit N] [--json]\n")
+        return 0
+    }
+    let force: bool = false
+    let online: bool = false
+    let want_json: bool = false
+    let section = "all"
+    let limit: i64 = 30
+    let i: u64 = 1
+    while i < args.len() {
+        match args[i] {
+            "--force" => force = true
+            "--online" => online = true
+            "--json" => want_json = true
+            "--section" if i + 1 < args.len() => {
+                i += 1
+                section = args[i].clone()
+            }
+            "--limit" if i + 1 < args.len() => {
+                i += 1
+                limit = std.num.parse_i64(args[i]) catch { _ => 30 }
+            }
+            "--help" | "-h" => {
+                write_stdout("Usage: sap db <sync|inspect|diff> [--online] [--force] [--section NAME] [--limit N] [--json]\n")
+                return 0
+            }
+            _ => ()
+        }
+        i += 1
+    }
+
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            match action {
+                "sync" => {
+                    let rep = sap_probe.sync_machine_db(paths, reg, force)?
+                    if online {
+                        let orep = sap_probe.sync_online_catalogs(paths, force)?
+                        if want_json {
+                            write_stdout("{\"local\": ${std.json.encode(rep)}, \"online\": ${std.json.encode(orep)}, \"elapsed_ms\": ${rep.elapsed_ms + orep.elapsed_ms}}\n")
+                        } else {
+                            write_stdout("machine.db synced in ${rep.elapsed_ms}ms (${rep.db_path})\n")
+                            write_stdout("  packages: ${rep.packages_count} (refreshed=${rep.packages_refreshed})\n")
+                            write_stdout("  driver:   refreshed=${rep.driver_refreshed}\n")
+                            write_stdout("  proton:   ${rep.proton_count} (refreshed=${rep.proton_refreshed})\n")
+                            write_stdout("  games:    ${rep.games_count} (refreshed=${rep.games_refreshed})\n")
+                            write_stdout("  hardware: refreshed=${rep.hardware_refreshed}\n")
+                            write_stdout("Online catalogs synced in ${orep.elapsed_ms}ms:\n")
+                            write_stdout("  AWACY:    ${orep.awacy_status} (${orep.awacy_count} entries)\n")
+                            write_stdout("  UMU:      ${orep.umu_status} (${orep.umu_count} entries)\n")
+                            write_stdout("  ProtonDB: fetched=${orep.protondb_fetched} cached=${orep.protondb_cached}\n")
+                            write_stdout("  Ludusavi: ${orep.ludusavi_status} (manifest=${orep.ludusavi_total}, backed_up=${orep.save_backed_up_count}/${orep.save_coverage_count})\n")
+                        }
+                    } else if want_json {
+                        write_stdout("${std.json.encode(rep)}\n")
+                    } else {
+                        write_stdout("machine.db synced in ${rep.elapsed_ms}ms (${rep.db_path})\n")
+                        write_stdout("  packages: ${rep.packages_count} (refreshed=${rep.packages_refreshed})\n")
+                        write_stdout("  driver:   refreshed=${rep.driver_refreshed}\n")
+                        write_stdout("  proton:   ${rep.proton_count} (refreshed=${rep.proton_refreshed})\n")
+                        write_stdout("  games:    ${rep.games_count} (refreshed=${rep.games_refreshed})\n")
+                        write_stdout("  hardware: refreshed=${rep.hardware_refreshed}\n")
+                    }
+                }
+                "inspect" => {
+                    if want_json {
+                        let json = sap_db.format_db_inspect_json(section)?
+                        write_stdout(json)
+                    } else {
+                        let mf_opt = sap_db.load_machine_facts()?
+                        let pkgs = sap_db.list_packages()?
+                        let caps = sap_db.list_driver_caps()?
+                        let builds = sap_db.list_proton_builds()?
+                        let games = sap_db.list_games()?
+                        let recs = sap_db.list_recovery_states()?
+                        write_stdout("=== machine.db (${paths.db_path}) ===\n")
+                        if mf_opt is .Some(m) {
+                            write_stdout("Kernel:     ${m.kernel}\n")
+                            write_stdout("CPU:        ${m.cpu_model} (${m.cpu_threads}T, epp=${m.cpu_epp})\n")
+                            write_stdout("sched_ext:  ${m.sched_ext_state} (${m.sched_ext_ops})\n")
+                            write_stdout("GPU:        ${m.gpu_name} pin=${m.gpu_select_token} rdna3=${m.gpu_is_rdna3} rdna4=${m.gpu_is_rdna4}\n")
+                            write_stdout("Mesa:       ${m.mesa_version} | Vulkan ${m.vulkan_api_major}.${m.vulkan_api_minor}\n")
+                            write_stdout("Display:    ${m.display_output} ${m.display_width}x${m.display_height}@${m.display_hz}Hz HDR=${m.hdr_state} VRR=${m.vrr_state}\n")
+                            write_stdout("PipeWire:   ${m.audio_sink_name} (${m.audio_form_factor.as_str()}, ${m.pipewire_rate}Hz/${m.pipewire_quantum})\n")
+                            write_stdout("RADV exp:   ${std.text.join(m.radv_experimental_common, ",")}\n")
+                            write_stdout("RADV perf:  ${std.text.join(m.radv_perftest_common, ",")}\n")
+                            write_stdout("VR:         ${m.vr_backend} | ${m.vr_encoder_summary} | active=${m.vr_service_active}\n")
+                        }
+                        write_stdout("Counts:     packages=${pkgs.len()} driver_caps=${caps.len()} proton_builds=${builds.len()} games=${games.len()} recovery=${recs.len()}\n")
+                    }
+                }
+                "diff" => {
+                    let rows = sap_db.list_changelog(limit)?
+                    if want_json {
+                        write_stdout("${std.json.encode(rows)}\n")
+                    } else {
+                        write_stdout(sap_db.format_changelog_text(rows.view_of()))
+                    }
+                }
+                _ => {
+                    write_stderr("sap db: unknown subcommand '${action}' (expected sync, inspect, or diff)")
+                    rc = 2
+                }
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap db error: $e")
+            rc = 1
+        }
+    }
+    rc
+}
+
+
+/// Show launch telemetry summary, median overhead, active recovery tiers, and recent changelog diffs.
+pub fn cmd_stats(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let limit: i64 = 10
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap stats [--json] [--limit N]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--limit" if i + 1 < args.len() => {
+                i += 1
+                limit = std.num.parse_i64(args[i]) catch { _ => 10 }
+            }
+            _ => ()
+        }
+        i += 1
+    }
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let rep = sap_db.compute_stats(limit)?
+            if want_json {
+                write_stdout("${std.json.encode(rep)}\n")
+            } else {
+                write_stdout("=== SAP v${sap_core.VERSION} — Stats & Telemetry ===\n")
+                write_stdout("Indexed:         ${rep.indexed_games} games | ${rep.indexed_packages} packages\n")
+                write_stdout("Launches:        ${rep.total_launches} total | ${rep.total_crashes} crashes\n")
+                write_stdout("Policy overhead: median=${rep.median_resolve_us}us | avg=${rep.avg_resolve_us}us\n")
+                write_stdout("Active recovery: ${rep.active_recoveries.len()}\n")
+                if rep.top_games.len() > 0 {
+                    write_stdout("\n--- Top Launched Titles ---\n")
+                    for gi in 0..rep.top_games.len() {
+                        let g = rep.top_games[gi]
+                        write_stdout("  ${g.appid}  ${g.game_name} [${g.game_class}]  launches=${g.launches} crashes=${g.crashes} avg=${g.avg_resolve_us}us\n")
+                    }
+                }
+                if rep.active_recoveries.len() > 0 {
+                    write_stdout("\n--- Active Recovery Tiers ---\n")
+                    for ri in 0..rep.active_recoveries.len() {
+                        let r = rep.active_recoveries[ri]
+                        write_stdout("  AppID ${r.appid}: stage=${r.stage} mode=${r.mode} crashes=${r.consecutive_crashes} (${r.last_crash_reason})\n")
+                    }
+                }
+                if rep.recent_changes.len() > 0 {
+                    write_stdout("\n--- Recent machine.db Changes ---\n")
+                    for ci in 0..rep.recent_changes.len() {
+                        let c = rep.recent_changes[ci]
+                        write_stdout("  [${c.change_kind}] ${c.category}/${c.item_key}: ${c.old_value} -> ${c.new_value}\n")
+                    }
+                }
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap stats error: $e")
+            rc = 1
+        }
+    }
+    rc
+}
+
+/// Inspect and reset per-game crash-recovery tiers stored in machine.db.
+pub fn cmd_recovery(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let action = if args.len() > 0 { args[0].clone() } else { "list" }
+    if action == "--help" || action == "-h" || action == "help" {
+        write_stdout("Usage:\n  sap recovery list [--json]\n  sap recovery clear <APPID|--all> [--json]\n")
+        return 0
+    }
+    let want_json: bool = false
+    let clear_all: bool = false
+    let target_appid = ""
+    let i: u64 = if action == "list" || action == "clear" { 1 } else { 0 }
+    if action == "--json" {
+        action = "list"
+        want_json = true
+        i = 1
+    }
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage:\n  sap recovery list [--json]\n  sap recovery clear <APPID|--all> [--json]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--all" => clear_all = true
+            other => {
+                if action == "clear" && target_appid.is_empty() {
+                    target_appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            match action {
+                "list" => {
+                    let rows = sap_db.list_recovery_states()?
+                    if want_json {
+                        write_stdout("${std.json.encode(rows)}\n")
+                    } else if rows.is_empty() {
+                        write_stdout("No active recovery states in machine.db.\n")
+                    } else {
+                        write_stdout("=== Recovery States (${rows.len()}) ===\n")
+                        for ri in 0..rows.len() {
+                            let r = rows[ri]
+                            write_stdout("  AppID ${r.appid}: stage=${r.stage} mode=${r.mode} crashes=${r.consecutive_crashes} proton=${r.recorded_proton_version} mesa=${r.recorded_mesa_version} (${r.last_crash_reason})\n")
+                        }
+                    }
+                }
+                "clear" => {
+                    if clear_all {
+                        let cleared = sap_db.delete_all_recovery_states()?
+                        sap_db.invalidate_warm_cache(paths.db_path)
+                        let now_s = sap_db.now_unix_s()
+                        if cleared > 0 {
+                            sap_db.record_changelog("recovery", "all", "cleared", "${cleared}", "0", now_s)?
+                        }
+                        if want_json {
+                            write_stdout("{\"cleared\": ${cleared}, \"scope\": \"all\"}\n")
+                        } else {
+                            write_stdout("Cleared ${cleared} recovery state(s).\n")
+                        }
+                    } else if !target_appid.is_empty() {
+                        let cleared = sap_db.delete_recovery_state_count(target_appid)?
+                        sap_db.invalidate_warm_cache(paths.db_path)
+                        let now_s = sap_db.now_unix_s()
+                        if cleared > 0 {
+                            sap_db.record_changelog("recovery", target_appid, "cleared", "active", "none", now_s)?
+                        }
+                        if want_json {
+                            write_stdout("{\"cleared\": ${cleared}, \"appid\": \"${target_appid}\"}\n")
+                        } else {
+                            write_stdout("Cleared ${cleared} recovery state(s) for AppID ${target_appid}.\n")
+                        }
+                    } else {
+                        write_stderr("sap recovery clear: pass a numeric <APPID> or --all")
+                        rc = 2
+                    }
+                }
+                other => {
+                    write_stderr("sap recovery: unknown action '${other}' (expected list or clear)")
+                    rc = 2
+                }
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap recovery error: $e")
+            rc = 1
+        }
+    }
+    rc
+}

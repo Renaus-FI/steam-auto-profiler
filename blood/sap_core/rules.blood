@@ -1,5 +1,28 @@
 namespace sap_core
 
+/// Embedded rules JSON schema so `sap rules update` validates strictly from any working directory.
+pub const DEFAULT_RULES_SCHEMA_JSON: str = """
+{
+  "required": [
+    "schema_version",
+    "gpu_pci",
+    "ignored_appids",
+    "tool_or_2d_extra_appids",
+    "anticheat_appids",
+    "retired_proton_vars",
+    "managed_proton_vars",
+    "vkbasalt_presets",
+    "per_appid_rules"
+  ]
+}
+"""
+
+pub const LOCAL_RULES_SCHEMA_JSON: str = r#"{"required": ["schema_version", "per_appid_rules"]}"#
+
+pub fn validate_local_rules_json(rules_json: str) -> Vec<str> {
+    validate_rules_json_strict(rules_json, LOCAL_RULES_SCHEMA_JSON)
+}
+
 /// Default built-in rules registry mirroring share/rules.json (fail-open fallback).
 pub fn default_rules() -> RulesRegistry {
     RulesRegistry {
@@ -40,7 +63,7 @@ pub fn default_rules() -> RulesRegistry {
             "PROTON_USE_NTSYNC", "PROTON_NO_NTSYNC", "PROTON_SPATIAL_SOUND",
             "PROTON_FSR4_UPGRADE", "PROTON_FSR4_RDNA3_UPGRADE", "PROTON_FSR4_INDICATOR",
             "PROTON_FSR4_MODEL", "PROTON_FFX4_UPGRADE", "PROTON_XESS_UPGRADE",
-            "PROTON_MLFG_UPGRADE", "PROTON_USE_OPTISCALER", "PROTON_NATIVE_AGS",
+            "PROTON_MLFG_UPGRADE", "PROTON_USE_OPTISCALER", "PROTON_OPTISCALER_CONFIG", "PROTON_NATIVE_AGS",
             "PROTON_USE_WOW64", "PROTON_LOCAL_SHADER_CACHE", "PROTON_DXVK_LOWLATENCY",
             "PROTON_VKD3D_LOWLATENCY", "PROTON_DXVK_SAREK", "PROTON_PREFER_SDL",
             "PROTON_USE_SDL", "PROTON_NO_STEAMINPUT", "PROTON_NO_WM_DECORATION",

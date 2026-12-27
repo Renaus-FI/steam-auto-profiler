@@ -1,4 +1,4 @@
-# Fish completion for sap (SAP — Steam Auto-Profiler v4.0.0)
+# Fish completion for sap (SAP — Steam Auto-Profiler v4.1.0)
 
 complete -c sap -f
 complete -c sap -s h -l help -d 'Show help message'
@@ -15,6 +15,7 @@ complete -c sap -n '__fish_use_subcommand' -a 'doctor' -d 'HDR/LACT/OpenAL/catal
 complete -c sap -n '__fish_use_subcommand' -a 'bench' -d 'MangoHud CSV comparator and history'
 complete -c sap -n '__fish_use_subcommand' -a 'clean-shaders' -d 'Safe Mesa/RADV shader cache cleaner'
 complete -c sap -n '__fish_use_subcommand' -a 'clean-prefixes' -d 'Read-only compatdata/shadercache orphan audit'
+complete -c sap -n '__fish_use_subcommand' -a 'rules' -d 'Schema-validated upstream rules overlay'
 complete -c sap -n '__fish_use_subcommand' -a 'sync' -d 'Span-accurate VDF LaunchOptions sync and migration'
 complete -c sap -n '__fish_use_subcommand' -a 'proton-update' -d 'Proton-CachyOS tracker'
 complete -c sap -n '__fish_use_subcommand' -a 'ui' -d 'Native Vulkan GUI (sap-gui) with TUI fallback'
@@ -40,12 +41,23 @@ complete -c sap -n '__fish_seen_subcommand_from sync' -l dry-run -d 'Preview cha
 complete -c sap -n '__fish_seen_subcommand_from sync' -l report -d 'Report sync status'
 complete -c sap -n '__fish_seen_subcommand_from sync' -l sanitize -d 'Sanitize launch options'
 
-complete -c sap -n '__fish_seen_subcommand_from bench' -a 'history' -d 'Show saved benchmark history'
+complete -c sap -n '__fish_seen_subcommand_from bench' -a 'arm status cancel run compare history' -d 'A/B benchmark orchestrator and history'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l save -d 'Persist benchmark run to machine.db'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l appid -x -d 'Stamp AppID and persist run'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l label -x -d 'Label run and persist'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l label-a -x -d 'Run A label'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l env-a -x -d 'Run A env overrides'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l label-b -x -d 'Run B label'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l env-b -x -d 'Run B env overrides'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l allow-anticheat -d 'Allow arm/run on anti-cheat titles'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l dry-run -d 'Preview A/B run without executing'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l all -d 'Cancel all armed sessions'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l json -d 'Output JSON'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l markdown -d 'Output Markdown table'
+
+complete -c sap -n '__fish_seen_subcommand_from rules' -a 'update' -d 'Fetch and validate upstream rules overlay'
+complete -c sap -n '__fish_seen_subcommand_from rules' -l check -d 'Check upstream rules without writing'
+complete -c sap -n '__fish_seen_subcommand_from rules' -l json -d 'Output JSON'
 
 complete -c sap -n '__fish_seen_subcommand_from clean-prefixes' -l report -d 'Read-only prefix disk and orphan audit'
 complete -c sap -n '__fish_seen_subcommand_from clean-prefixes' -l json -d 'Output JSON'

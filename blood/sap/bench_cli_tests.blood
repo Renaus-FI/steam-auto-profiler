@@ -207,3 +207,110 @@ test "bench: v4 --save persists into machine.db and history lists it" {
         assert r_hist.stdout.contains("test-run")
     }
 }
+
+test "bench: arm refuses anti-cheat without flag and full 2-launch Steam flow records Welch report" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-bench-arm")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [("SteamAppId", "1091500")])
+
+        // Seed machine.db once with warm snapshot.
+        let _ = t_run_proc(sap_bin, ["run", "--dry-run", "1091500"], .Some(env.clone()))
+
+        // 1. Anti-cheat title 594650 MUST be refused without --allow-anticheat.
+        let r_refused = t_run_proc(sap_bin, [
+            "bench", "arm", "594650",
+            "--label-a", "base", "--env-a", "USE_FSR4=0",
+            "--label-b", "cand", "--env-b", "USE_FSR4=1",
+        ], .Some(env.clone()))
+        assert t_exit_code(r_refused) == 2
+        assert r_refused.stderr.contains("REFUSED")
+
+        // Explicit --allow-anticheat succeeds, then cancel clears it.
+        let r_allow = t_run_proc(sap_bin, [
+            "bench", "arm", "594650",
+            "--label-a", "base", "--env-a", "USE_FSR4=0",
+            "--label-b", "cand", "--env-b", "USE_FSR4=1",
+            "--allow-anticheat",
+        ], .Some(env.clone()))
+        assert t_exit_code(r_allow) == 0
+        let r_cancel = t_run_proc(sap_bin, ["bench", "cancel", "594650", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_cancel) == 0
+        assert r_cancel.stdout.contains("\"cancelled\": 1")
+
+        // 2. Fake game script that honors MANGOHUD_OUTPUT and SAP_BENCH_TAG to write distinct CSVs.
+        let fake_game = "${dir}/fake_game.sh"
+        let fake_body = r#"#!/bin/sh
+set -eu
+out_base="${MANGOHUD_OUTPUT:?}"
+if [ "${SAP_BENCH_TAG:-}" = "fast" ]; then
+  printf 'fps,frametime\n125,8.0\n123,8.1\n127,7.9\n125,8.0\n126,7.9\n124,8.1\n' > "${out_base}_1.csv"
+else
+  printf 'fps,frametime\n100,10.0\n98,10.2\n102,9.8\n100,10.0\n99,10.1\n101,9.9\n' > "${out_base}_1.csv"
+fi
+"#
+        std.sys.write_text(fake_game, fake_body)?
+        t_chmod_exec(fake_game)
+
+        // 3. Arm 1091500 and verify status == armed_a.
+        let r_arm = t_run_proc(sap_bin, [
+            "bench", "arm", "1091500",
+            "--label-a", "base", "--env-a", "SAP_BENCH_TAG=slow",
+            "--label-b", "cand", "--env-b", "SAP_BENCH_TAG=fast",
+        ], .Some(env.clone()))
+        assert t_exit_code(r_arm) == 0
+        let r_st1 = t_run_proc(sap_bin, ["bench", "status", "1091500", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_st1) == 0
+        assert r_st1.stdout.contains("\"stage\":\"armed_a\"") || r_st1.stdout.contains("\"stage\": \"armed_a\"")
+
+        // 4. First Steam launch -> records Run A and advances to armed_b.
+        let r_run1 = t_run_proc(sap_bin, ["run", "--", fake_game.clone()], .Some(env.clone()))
+        assert t_exit_code(r_run1) == 0
+        let r_st2 = t_run_proc(sap_bin, ["bench", "status", "1091500", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_st2) == 0
+        assert r_st2.stdout.contains("\"stage\":\"armed_b\"") || r_st2.stdout.contains("\"stage\": \"armed_b\"")
+
+        // 5. Second Steam launch -> records Run B, writes Welch report, clears session.
+        let r_run2 = t_run_proc(sap_bin, ["run", "--", fake_game.clone()], .Some(env.clone()))
+        assert t_exit_code(r_run2) == 0
+        let r_st3 = t_run_proc(sap_bin, ["bench", "status", "1091500", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_st3) == 0
+        assert r_st3.stdout.trim() == "[]"
+        let r_hist = t_run_proc(sap_bin, ["bench", "history", "1091500"], .Some(env.clone()))
+        assert t_exit_code(r_hist) == 0
+        assert r_hist.stdout.contains("label=base")
+        assert r_hist.stdout.contains("label=cand")
+        assert r_hist.stdout.contains("welch=*** p<0.001")
+
+        let rep_dir = "${dir}/home/.local/state/steam-auto-profiler/bench-reports"
+        let reps = std.sys.Fs.list(rep_dir)?
+        assert reps.len() == 1
+        let rep_txt = std.sys.Fs.read_text("${rep_dir}/${reps[0].name}")?
+        assert rep_txt.contains("Welch's t-test")
+        assert rep_txt.contains("*** p<0.001")
+
+        // 6. Direct `bench run --dry-run` and live 2-leg `bench run`.
+        let r_dry = t_run_proc(sap_bin, [
+            "bench", "run", "1091500", "--dry-run", "--json",
+            "--label-a", "a0", "--env-a", "SAP_BENCH_TAG=slow",
+            "--label-b", "b0", "--env-b", "SAP_BENCH_TAG=fast",
+            "--", fake_game.clone(),
+        ], .Some(env.clone()))
+        assert t_exit_code(r_dry) == 0
+        assert r_dry.stdout.contains("\"dry_run\": true")
+
+        let r_live = t_run_proc(sap_bin, [
+            "bench", "run", "1091500", "--json",
+            "--label-a", "slow", "--env-a", "SAP_BENCH_TAG=slow",
+            "--label-b", "fast", "--env-b", "SAP_BENCH_TAG=fast",
+            "--", fake_game,
+        ], .Some(env))
+        assert t_exit_code(r_live) == 0
+        assert r_live.stdout.contains("\"welch\"")
+        assert r_live.stdout.contains("\"significant\": true")
+        assert r_live.stdout.contains("*** p<0.001")
+    }
+}

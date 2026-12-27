@@ -51,8 +51,26 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
         [sap_db.ExternalAnticheatRow { steam_appid: "594650", name: "Hunt", anticheats: "Easy Anti-Cheat", status: "Supported", updated_at: 1000 }],
         [sap_db.ProtonDbRatingRow { appid: "1091500", tier: "gold", trending_tier: "platinum", confidence: "strong", total_reports: 2000, fetched_at: 1000 }],
         [sap_db.SaveCoverageRow { appid: "1091500", game_name: "Cyberpunk 2077", has_manifest: 1, has_local_backup: 1, updated_at: 1000 }],
-        recs, [], [], [],
-        ["[OK] Ready"], ["[OK] Proton contract clean"], [], "blood 0.0.24", "Launches: 0 total",
+        recs, [], [
+            sap_db.BenchRunRow { id: 2, appid: "1091500", label: "llvm", kernel: "7.4", mesa_version: "27.0", proton_version: "11.0", proton_toolchain: "llvm", sched_ext_ops: "cake", env_flags: "", samples: 3600, avg_fps: 142.8, low_1_fps: 108.0, low_01_fps: 90.0, p99_ms: 9.4, stutter_pct: 0.4, recorded_at: 1000 },
+            sap_db.BenchRunRow { id: 1, appid: "1091500", label: "gcc", kernel: "7.4", mesa_version: "27.0", proton_version: "11.0", proton_toolchain: "gcc", sched_ext_ops: "cake", env_flags: "", samples: 3600, avg_fps: 138.2, low_1_fps: 104.0, low_01_fps: 88.0, p99_ms: 9.8, stutter_pct: 0.6, recorded_at: 900 },
+        ], [],
+        ["[OK] Ready"], ["[OK] Proton contract clean"], [
+            ("1091500", sap_core.ProfileToggleState { lsfg: .On, lsfg_model: .V40, auto_save_backup: .On }),
+        ], "blood 0.0.25", "Launches: 0 total",
+    )
+    apply_tui_v41_extras(
+        mut state,
+        [sap_db.BenchSessionRow { appid: "1091500", stage: "armed_a", label_a: "base", env_a: "USE_FSR4=0", label_b: "cand", env_b: "USE_FSR4=1", run_a_csv: "", run_a_json: "", allow_anticheat: 0, armed_at: 1000 }],
+        [
+            sap_db.BenchRunStatsRow { run_id: 2, avg_ms: 7.003, var_ms: 0.18, median_ms: 6.95, p95_ms: 8.1 },
+            sap_db.BenchRunStatsRow { run_id: 1, avg_ms: 7.236, var_ms: 0.21, median_ms: 7.18, p95_ms: 8.5 },
+        ],
+        [
+            sap_db.BenchRunRow { id: 2, appid: "1091500", label: "llvm", kernel: "7.4", mesa_version: "27.0", proton_version: "11.0", proton_toolchain: "llvm", sched_ext_ops: "cake", env_flags: "", samples: 3600, avg_fps: 142.8, low_1_fps: 108.0, low_01_fps: 90.0, p99_ms: 9.4, stutter_pct: 0.4, recorded_at: 1000 },
+            sap_db.BenchRunRow { id: 1, appid: "1091500", label: "gcc", kernel: "7.4", mesa_version: "27.0", proton_version: "11.0", proton_toolchain: "gcc", sched_ext_ops: "cake", env_flags: "", samples: 3600, avg_fps: 138.2, low_1_fps: 104.0, low_01_fps: 88.0, p99_ms: 9.8, stutter_pct: 0.6, recorded_at: 900 },
+        ],
+        [("1091500", "Gaming")],
     )
     let app = tui.TestApp.new<Msg>(120, 34)
     app.draw { mut v => draw(state, mut v) }
@@ -66,14 +84,23 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
     assert app.contains("[REDengine DX12]")
     assert app.contains("[PDB:gold]")
     assert app.contains("[SAVE:OK]")
+    assert app.contains("[LSFG:4.0]")
+    assert app.contains("[LACT:Gaming]")
+    assert app.contains("[AUTO-BKP]")
 
     let _ = update(mut state, .RequestOnlineSync)
     let cmd = take_pending_command(mut state)
     assert cmd is .SyncOnline
 
+    let _ = update(mut state, .RequestRulesUpdate)
+    let rcmd = take_pending_command(mut state)
+    assert rcmd is .UpdateRules
+
     let _ = update(mut state, .SelectTab(.Telemetry))
     app.draw { mut v => draw(state, mut v) }
     assert app.contains("Launches: 0 total")
+    assert app.contains("ARMED 1091500")
+    assert app.contains("*** p<0.001")
 
     let _ = update(mut state, .SelectTab(.Rules))
     app.draw { mut v => draw(state, mut v) }

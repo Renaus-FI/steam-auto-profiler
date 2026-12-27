@@ -12,8 +12,15 @@ _steam_auto_bench() {
         '--appid[Stamp AppID and persist run into machine.db]:appid:' \
         '--label[Label run and persist into machine.db]:label:' \
         '--env-flags[Record active env flags in bench_runs]:flags:' \
+        '--label-a[Label for A/B Run A]:label:' \
+        '--env-a[Env overrides for Run A]:env:' \
+        '--label-b[Label for A/B Run B]:label:' \
+        '--env-b[Env overrides for Run B]:env:' \
+        '--allow-anticheat[Allow arm/run on anti-cheat titles]' \
+        '--dry-run[Preview A/B run without executing]' \
+        '--all[Cancel all armed sessions]' \
         '--limit[Limit history rows]:limit:(10 25 50)' \
-        '*:history or CSV:_files -g "*.csv"'
+        '*:arm, status, cancel, run, compare, history, or CSV:_files -g "*.csv"'
 }
 
 _steam_auto_bench "$@"

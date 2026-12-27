@@ -1,4 +1,4 @@
-.TH STEAM\-AUTO\-BENCH 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.0.0" "User Commands"
+.TH STEAM\-AUTO\-BENCH 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.0" "User Commands"
 .SH NAME
 steam-auto-bench \- compare MangoHud CSV benchmarks and query machine.db history (alias for sap bench)
 .SH SYNOPSIS
@@ -60,6 +60,27 @@ Stamp display label and save run metrics into \fImachine.db\fR.
 .TP
 .BI \-\-env\-flags " FLAGS"
 Record active environment flags alongside the saved run.
+.TP
+.BI \-\-label\-a " LABEL"
+Label for Run A in \fBarm\fR or \fBrun\fR mode.
+.TP
+.BI \-\-env\-a " K=V..."
+Environment overrides for Run A in \fBarm\fR or \fBrun\fR mode.
+.TP
+.BI \-\-label\-b " LABEL"
+Label for Run B in \fBarm\fR or \fBrun\fR mode.
+.TP
+.BI \-\-env\-b " K=V..."
+Environment overrides for Run B in \fBarm\fR or \fBrun\fR mode.
+.TP
+.B \-\-allow\-anticheat
+Explicitly permit \fBarm\fR or \fBrun\fR on anti-cheat titles.
+.TP
+.B \-\-dry\-run
+Preview an A/B \fBrun\fR session without launching the command.
+.TP
+.B \-\-all
+Cancel all armed A/B benchmark sessions.
 .TP
 .BI \-\-limit " N"
 Maximum number of rows shown by \fBhistory\fR.

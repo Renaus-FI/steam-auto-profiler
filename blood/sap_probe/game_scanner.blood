@@ -209,6 +209,34 @@ priv fn merge_pe_result(mut dst: sap_core.PeScanResult, src: sap_core.PeScanResu
     }
 }
 
+/// Zero-copy bounded PE/ELF scan via `std.sys.Fs.mmap_ro_os`, falling back to `read_bounded_binary`.
+pub fn scan_pe_elf_file_mmap(path: str) -> Option<sap_core.PeScanResult> needs { std.sys.Fs } {
+    if (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))) is .Ok(rm) {
+        let len = rm.len()
+        if len == 0 {
+            let _ = try std.ReadMap.close(move rm)
+            return .None
+        }
+        let view = rm.view_of()
+        let out = if len <= PE_MAX_FULL_BYTES {
+            scan_pe_elf_bytes(view)
+        } else {
+            let head_res = scan_pe_elf_bytes(view[0..PE_EDGE_BYTES])
+            let tail_res = scan_pe_elf_bytes(view[(len - PE_EDGE_BYTES)..len])
+            merge_pe_result(mut head_res, tail_res)
+            head_res
+        }
+        let _ = try std.ReadMap.close(move rm)
+        return .Some(out)
+    }
+    let bytes = read_bounded_binary(path)
+    if bytes.is_empty() {
+        .None
+    } else {
+        .Some(scan_pe_elf_bytes(bytes.view_of()))
+    }
+}
+
 /// Scan DLL/file signals plus up to 2 primary PE/ELF executables in a game directory.
 pub fn scan_game_directory_pe_elf(install_dir: str, rel_files: [str]) -> sap_core.PeScanResult needs { std.sys.Fs } {
     let out = sap_core.PeScanResult {}
@@ -272,11 +300,9 @@ pub fn scan_game_directory_pe_elf(install_dir: str, rel_files: [str]) -> sap_cor
     for ci in 0..limit {
         let rel_exe = candidates[ci].1
         let full = std.path.join(install_dir, rel_exe)
-        let bytes = read_bounded_binary(full)
-        if bytes.is_empty() {
+        let .Some(pe) = scan_pe_elf_file_mmap(full) else {
             continue
         }
-        let pe = scan_pe_elf_bytes(bytes.view_of())
         if out.pe_exe.is_empty() {
             out.pe_exe = rel_exe.clone()
         }

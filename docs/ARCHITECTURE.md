@@ -1,4 +1,4 @@
-# SAP v4.0.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
+# SAP v4.1.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
 
 ## Design Goal
 
@@ -12,7 +12,7 @@ Core `sap` and native Vulkan `sap-gui` are built as **two strictly separate bina
 
 ## Workspace & Module Map (`blood/workspace.blood`)
 
-The Blood workspace is pinned to toolchain `0.0.24` (`blood/workspace.blood`) and split across six packages with strict capability isolation:
+The Blood workspace is pinned to toolchain `0.0.25` (`blood/workspace.blood`) and split across six packages with strict capability isolation:
 
 ```text
 blood/
@@ -25,13 +25,15 @@ blood/
 │   ├── redact.blood           deterministic PII redactor (paths, Steam64, emails, MACs, private IPv4, sinks)
 │   ├── classifier.blood       5-tier classifier + AWACY promotion + Chromium/CEF non-UE guard + PE/ELF merge
 │   ├── recovery.blood         3-stage crash recovery state machine & amdgpu ring-timeout signatures
-│   ├── bench.blood            std.simd.u8x32 newline scanner + MangoHud CSV A/B comparator
-│   ├── policy.blood           Bleeding-Edge Auto solver, ELF/Vulkan gating, mutual exclusions, JSON & --explain
-│   ├── verify_tests.blood     pkg/verify proofs (PolicySafetyModel, RecoveryModel, triple verify.breaks)
-│   └── core_tests.blood       std.Tape property tests, catalog/migration/rules tests & @budget checks
-├── sap_db/       (pure-Blood SQLite via pkg/bsqlite + pkg/sql / sql.sqlite, SCHEMA_VERSION = 2)
-│   ├── schema.blood           16-table DDL + @derive(sql.Row, std.Json, Show) row structs + CatalogFreshness
-│   ├── store.blood            WAL-mode bound queries, tx_write batch upserts, warm RO bundle enrichment, maintain_db
+│   ├── bench.blood            std.simd.u8x32 newline scanner + MangoHud CSV A/B comparator + exact Welch's t-test
+│   ├── policy_conflicts.blood conflict rules, LSFG 4.0+HDR, LACT guard helpers, backup eligibility, trace helper
+│   ├── policy_resolve.blood   Bleeding-Edge Auto solver, VKD3D 3.2+, ELF/Vulkan gating, mutual exclusions
+│   ├── policy_explain.blood   JSON & --explain provenance formatting
+│   ├── verify_tests.blood     pkg/verify proofs (PolicySafetyModel, RecoveryModel, LactGuardModel, verify.breaks)
+│   └── core_tests.blood       std.Tape property tests, Welch, LSFG/VKD3D, catalog/migration/rules tests & @budget
+├── sap_db/       (pure-Blood SQLite via pkg/bsqlite + pkg/sql / sql.sqlite, SCHEMA_VERSION = 2, 19 tables)
+│   ├── schema.blood           19-table DDL + @derive(sql.Row, std.Json, Show) row structs + CatalogFreshness
+│   ├── store.blood            WAL-mode bound queries, fingerprinted warm cache, bench_sessions/stats, save_backups
 │   └── store_tests.blood      v1->v2 migration, CRUD for all 7 v4 tables, warm RO enrichment test
 ├── sap_probe/    (zero-hardcoded live workstation discovery)
 │   ├── elf_radv.blood         std.simd.u8x32 ELF64/ELF32 libvulkan_radeon.so token extractor (64 ∩ 32)
@@ -46,15 +48,20 @@ blood/
 ├── sap_tui/      (native Blood pkg/tui + pkg/fuzzy interactive terminal UI, EN + RU)
 │   ├── app.blood              4-tab TUI (Game Intelligence badges, [o] online sync, bench_runs, storage_prefixes)
 │   └── app_tests.blood        headless tui.TestApp tests (fuzzy filter, toggles, recovery clear, SyncOnline, PII export)
-├── sap_gui/      (dedicated native Vulkan GPU GUI binary, pkg/ui + wgpu-native v29, EN + RU)
-│   ├── state.blood            EN/RU i18n, live machine.db loader, synthetic zero-PII --demo state, profile persistence
-│   ├── view.blood             4 polished dark-mode views (Dashboard, Games & Profiles, Benchmarks, Rules & Storage)
-│   ├── main.blood             --check, --demo, --headless-test, --headless-render, non-blocking sap worker
-│   └── gui_tests.blood        i18n parity, headless 4-tab render & MemFs toggle persistence tests
+├── sap_gui/      (dedicated native Vulkan GPU GUI binary, pkg/ui + pkg/image + wgpu-native v29, EN + RU)
+│   ├── state.blood            EN/RU i18n, Steam header lookup, local rules merger, --demo state, profile+LACT persistence
+│   ├── view.blood             4 views: GPU bench chart (ui.canvas), Steam banners, direct launch, toggles, rules editor
+│   ├── main.blood             --check, --demo, --headless-test, --headless-render, pkg/image loader, detached worker
+│   └── gui_tests.blood        i18n parity, headless 4-tab render, chart, rules merger & MemFs tests
 └── sap/          (multi-call native CLI binary + pure Blood repo/E2E/parity tests)
     ├── argv.blood             /proc/self/cmdline + SAP_ARGV0 dispatch + atomic temp-write helper
-    ├── commands_aux.blood     db [--online], stats, recovery, detect, bench [history|--save], clean-shaders, clean-prefixes, sync [--migrate-to-sap], proton-update, --validate-rules
-    ├── commands_run.blood     fail-open run, vr/vr-run, doctor [--fix] (HDR/LACT/OpenAL/catalog drift), --explain, --export-diag
+    ├── cmd_bench.blood        MangoHud CSV comparator, arm/status/cancel/run, Welch-aware history
+    ├── cmd_db.blood           db sync [--online], inspect, diff, stats, recovery
+    ├── cmd_proton.blood       proton-update (host curl/gh + sha512sum)
+    ├── cmd_rules.blood        rules update [--check] [--json], --validate-rules
+    ├── cmd_storage.blood      clean-shaders, clean-prefixes (read-only), _backup-save (ludusavi)
+    ├── cmd_sync.blood         detect, sync [--migrate-to-sap]
+    ├── commands_run.blood     fail-open run, armed A/B hook, LACT defer guard, vr/vr-run, doctor [--fix]
     ├── main.blood             zero-PoolTasks warm fast path, smart `ui` dispatcher, TUI worker, CLI error boundary
     ├── bench_cli_tests.blood  MangoHud CSV A/B + v4 bench --save/history tests
     ├── cli_e2e_tests.blood    end-to-end sap/sap-gui/shims/migration/doctor/clean-prefixes tests
@@ -70,7 +77,7 @@ Companion files outside `blood/`:
 
 ---
 
-## Machine Knowledge Database (`machine.db` v2 — 16 Tables)
+## Machine Knowledge Database (`machine.db` v2 — 19 Tables)
 
 Stored at `${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/machine.db` (WAL mode, `busy_ms: 5000`, `SCHEMA_VERSION = 2`; auto-migrates v1 databases seamlessly without losing user telemetry or recovery states).
 
@@ -92,6 +99,9 @@ Stored at `${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/machine.db`
 | `save_coverage` | `appid` | `ludusavi-manifest` match & local backup presence (`game_name`, `has_manifest`, `has_local_backup`, `updated_at`) |
 | `bench_runs` | `id` (auto) | Saved `sap bench --save` runs stamped with Kernel, Mesa, Proton (`gcc`/`llvm`), `sched_ext` ops, FPS, lows, p99, stutter |
 | `storage_prefixes` | `appid` | Strictly read-only `compatdata` and `shadercache` byte usage, `is_protected`, and `is_orphan` flags |
+| `save_backups` | `appid` | Detached post-exit `ludusavi` backup status & timestamps (`AUTO_SAVE_BACKUP=1`) |
+| `bench_sessions` | `appid` | Persistent Steam-native 2-launch A/B benchmark sessions (`sap bench arm|status|cancel`) |
+| `bench_run_stats` | `run_id` | Sample `avg_ms`, `var_ms`, `median_ms`, `p95_ms` for exact Welch's t-test significance |
 
 ### Refresh Triggers
 1. **Local Background (`systemd --user`):** `sap-db-sync.{service,path,timer}` watches `/var/lib/pacman/local`, `~/.config/pipewire`, WirePlumber `default-nodes`, and `compatibilitytools.d`.

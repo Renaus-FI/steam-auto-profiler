@@ -256,11 +256,13 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
             broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("speaker_sink_not_basic")))
         }
 
-        // Invariant 5: Active LSFG strictly excludes AFMF, MLFG, and Anti-Lag layer.
+        // Invariant 5: Active LSFG strictly excludes AFMF, MLFG, and Anti-Lag layer, and sets valid model/color pipeline.
         if p.lsfg && (env_get(ev, "ENABLE_LSFG") != .Some("1")
+            || env_get(ev, "LSFGVK_ENV") != .Some("1")
             || env_get(ev, "ENABLE_LAYER_MESA_ANTI_LAG") == .Some("1")
             || env_get(ev, "DISABLE_AFMF") != .Some("1")
-            || env_get(ev, "PROTON_MLFG_UPGRADE") == .Some("1"))
+            || env_get(ev, "PROTON_MLFG_UPGRADE") == .Some("1")
+            || (env_get(ev, "LSFGVK_MODEL") != .Some("3.1") && env_get(ev, "LSFGVK_MODEL") != .Some("4.0")))
         {
             broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("lsfg_mutual_exclusion_broken")))
         }
@@ -283,6 +285,126 @@ test "verify: mutation gate catches anti-cheat, LSFG conflict, and AWACY bypass"
         verify.breaks("planted_ac_optiscaler", mutant, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
         verify.breaks("planted_lsfg_vkd3d_ll", mutant_lsfg, op: .Some("policy"), kind: .Some(.Custom("fg_with_vkd3d_lowlatency"))),
         verify.breaks("planted_awacy_bypass", mutant_awacy, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
+    ])
+}
+
+// === Model 3: Exhaustive LACT Profile Acquire/Restore State Machine ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum LactPhase {
+    Baseline
+    RunningValid
+    RunningMissing
+    ExitedClean
+    ExitedCrash
+    ExitedSpawnErr
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct LactModelState {
+    phase: LactPhase
+    switched: bool
+    on_baseline: bool
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum LactAct {
+    AcquireValid
+    AcquireMissing
+    ExitClean
+    ExitCrash
+    ExitSpawnErr
+    Reset
+}
+
+@derive(Copy)
+struct LactGuardModel {
+    plant_leak_on_spawn_err: bool = false
+}
+
+impl verify.Named<LactAct> for LactGuardModel {
+    fn action_name(_m: Self, a: LactAct) -> str {
+        match a {
+            .AcquireValid => "acquire_valid"
+            .AcquireMissing => "acquire_missing"
+            .ExitClean => "exit_clean"
+            .ExitCrash => "exit_crash"
+            .ExitSpawnErr => "exit_spawn_err"
+            .Reset => "reset"
+        }
+    }
+}
+
+impl verify.Model<LactModelState, LactAct> for LactGuardModel {
+    fn init(_m: Self, mut out: Vec<LactModelState>) {
+        out.push(LactModelState { phase: .Baseline, switched: false, on_baseline: true })
+    }
+    fn actions(_m: Self, s: LactModelState, mut out: Vec<LactAct>) {
+        match s.phase {
+            .Baseline => {
+                out.push(.AcquireValid)
+                out.push(.AcquireMissing)
+            }
+            .RunningValid | .RunningMissing => {
+                out.push(.ExitClean)
+                out.push(.ExitCrash)
+                out.push(.ExitSpawnErr)
+            }
+            .ExitedClean | .ExitedCrash | .ExitedSpawnErr => out.push(.Reset)
+        }
+    }
+    fn step(m: Self, s: LactModelState, a: LactAct) -> Option<LactModelState> {
+        let avail = ["Default", "Gaming", "VR"]
+        match a {
+            .AcquireValid => {
+                let (_, g) = lact_plan_acquire("Gaming", avail, "Default")
+                .Some(LactModelState { phase: .RunningValid, switched: g.switched, on_baseline: g.active_profile == g.baseline_profile })
+            }
+            .AcquireMissing => {
+                let (_, g) = lact_plan_acquire("NonExistent", avail, "Default")
+                .Some(LactModelState { phase: .RunningMissing, switched: g.switched, on_baseline: g.active_profile == g.baseline_profile })
+            }
+            .ExitClean | .ExitCrash | .ExitSpawnErr => {
+                let cur = LactGuardState {
+                    baseline_profile: "Default"
+                    active_profile: if s.switched { "Gaming" } else { "Default" }
+                    switched: s.switched
+                }
+                let next_phase = match a {
+                    .ExitClean => LactPhase.ExitedClean
+                    .ExitCrash => LactPhase.ExitedCrash
+                    _ => LactPhase.ExitedSpawnErr
+                }
+                if m.plant_leak_on_spawn_err && a == .ExitSpawnErr && s.switched {
+                    return .Some(LactModelState { phase: next_phase, switched: true, on_baseline: false })
+                }
+                let (_, restored) = lact_plan_restore(cur)
+                .Some(LactModelState {
+                    phase: next_phase
+                    switched: restored.switched
+                    on_baseline: restored.active_profile == restored.baseline_profile
+                })
+            }
+            .Reset => .Some(LactModelState { phase: .Baseline, switched: false, on_baseline: true })
+        }
+    }
+    fn check(_m: Self, s: LactModelState, mut broken: Vec<verify.FailureId>) {
+        if s.phase == .RunningMissing && s.switched {
+            broken.push(verify.FailureId.invariant("lact", verify.FailureKind.Custom("lact_switched_missing_profile")))
+        }
+        if (s.phase == .ExitedClean || s.phase == .ExitedCrash || s.phase == .ExitedSpawnErr) && (!s.on_baseline || s.switched) {
+            broken.push(verify.FailureId.invariant("lact", verify.FailureKind.Custom("lact_profile_leaked_on_exit")))
+        }
+    }
+}
+
+test "verify: LACT acquire/restore always returns to baseline and catches spawn-error leak" {
+    let sp = verify.spec<LactGuardModel, LactModelState, LactAct>(LactGuardModel {})
+    let _ = sp.explore(.{ name: "lact_guard", deadlock: false })
+    let mutant = verify.spec<LactGuardModel, LactModelState, LactAct>(LactGuardModel { plant_leak_on_spawn_err: true })
+        .try_explore(.{ name: "lact_guard", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_lact_leak_on_spawn_error", mutant, op: .Some("lact"), kind: .Some(.Custom("lact_profile_leaked_on_exit"))),
     ])
 }
 
@@ -321,21 +443,47 @@ test "verify: profile toggle serializer round-trips cleanly through allowlisted 
             let v = t.uint_span(0, 2)
             match v { 0 => TriBool.Auto, 1 => TriBool.On, _ => TriBool.Off }
         }
+        let fsr4_m = match t.uint_span(0, 4) {
+            1 => Fsr4ModelOpt.Fp8
+            2 => Fsr4ModelOpt.Int8
+            3 => Fsr4ModelOpt.Int8Lite
+            4 => Fsr4ModelOpt.Int8Rdna2
+            _ => Fsr4ModelOpt.Auto
+        }
+        let lsfg_m = match t.uint_span(0, 2) {
+            1 => LsfgModelOpt.V31
+            2 => LsfgModelOpt.V40
+            _ => LsfgModelOpt.Auto
+        }
+        let lsfg_mult = match t.uint_span(0, 3) {
+            1 => 2u8
+            2 => 3u8
+            3 => 4u8
+            _ => 0u8
+        }
         let st = ProfileToggleState {
             xwayland: pick
             hdr: if t.uint_span(0, 1) == 1 { .On } else { .Off }
             fsr4: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
+            fsr4_model: fsr4_m
             mlfg: if t.uint_span(0, 1) == 1 { .Off } else { .Auto }
+            lsfg: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
+            lsfg_model: lsfg_m
+            lsfg_mult
             low_latency: if t.uint_span(0, 1) == 1 { .On } else { .Off }
             spatial_audio: if t.uint_span(0, 1) == 1 { .Off } else { .On }
+            auto_save_backup: if t.uint_span(0, 1) == 1 { .On } else { .Off }
+            optiscaler_preset: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
             safe_baseline: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
         }
-        let env_txt = format_profile_toggles_env(st)
+        let env_txt = format_profile_toggles_env_with_lact(st, "Gaming")
         let safe = !env_txt.contains("$(") && !env_txt.contains("`") && !env_txt.contains(";")
         let round = profile_toggles_from_env(env_txt)
-        safe && round == st
+        let lact = parse_profile_lact_from_env(env_txt)
+        safe && round == st && lact == "Gaming"
     }
     assert format_profile_toggles_env(ProfileToggleState {}) == ""
+    assert parse_profile_lact_from_env("") == ""
 }
 
 // === Model 2: Exhaustive Self-Healing Recovery Convergence ===
@@ -433,10 +581,13 @@ test "verify: vr-run plan strictly isolates flatscreen HDR/Wayland/FG/RADV flags
     }
     let p = resolve_vr_plan(mf, false)
     assert env_get(p.env_set.view_of(), "DISABLE_AFMF") == .Some("1")
+    assert env_get(p.env_set.view_of(), "DISABLE_LSFGVK") == .Some("1")
     assert env_get(p.env_set.view_of(), "DISABLE_MAKO") == .Some("1")
     assert env_get(p.env_set.view_of(), "DXVK_HDR") is .None
     assert env_get(p.env_set.view_of(), "PROTON_ENABLE_WAYLAND") is .None
     assert env_get(p.env_set.view_of(), "PROTON_VKD3D_LOWLATENCY") is .None
+    assert vec_has_str(p.env_unset.view_of(), "ENABLE_LSFG")
+    assert vec_has_str(p.env_unset.view_of(), "LSFGVK_MODEL")
     assert vec_has_str(p.env_unset.view_of(), "RADV_EXPERIMENTAL")
     assert vec_has_str(p.env_unset.view_of(), "RADV_PERFTEST")
 }

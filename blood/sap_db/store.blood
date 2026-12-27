@@ -1112,3 +1112,31 @@ pub fn get_catalog_freshness() -> CatalogFreshness needs { sql.Db } fails { sql.
     cf.save_backed_up_count = std.num.parse_i64(get_meta("save_backed_up_count")? ?? "0") catch { _ => 0 }
     cf
 }
+
+pub fn upsert_save_backup(
+    appid: str,
+    game_name: str,
+    last_backup_at: i64,
+    status: str,
+    detail: str,
+) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO save_backups(appid, game_name, last_backup_at, status, detail)
+        VALUES($appid, $game_name, $last_backup_at, $status, $detail)
+        ON CONFLICT(appid) DO UPDATE SET
+            game_name = excluded.game_name,
+            last_backup_at = excluded.last_backup_at,
+            status = excluded.status,
+            detail = excluded.detail
+    """.exec()?
+    if status == "ok" {
+        let _ = sql"""
+            UPDATE save_coverage SET has_local_backup = 1, updated_at = $last_backup_at
+            WHERE appid = $appid
+        """.exec()?
+    }
+}
+
+pub fn list_save_backups() -> Vec<SaveBackupRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT appid, game_name, last_backup_at, status, detail FROM save_backups ORDER BY last_backup_at DESC".query_as<SaveBackupRow>()?
+}

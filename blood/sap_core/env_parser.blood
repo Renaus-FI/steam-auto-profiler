@@ -9,6 +9,9 @@ pub fn is_allowed_profile_key(key: str) -> bool {
         | "PROTON_FSR4_MODEL" | "FSR4_MODEL" | "USE_FSR_HUD" | "FSR_HUD"
         | "PROTON_FFX4_UPGRADE" | "USE_MLFG" | "MLFG" | "PROTON_MLFG_UPGRADE" | "MLFG_UPGRADE"
         | "USE_AFMF" | "AFMF" | "USE_LSFG" | "LSFG"
+        | "LSFG_MULTIPLIER" | "LSFG_MODEL" | "LSFG_HDR_MODE"
+        | "LACT_PROFILE" | "AUTO_SAVE_BACKUP"
+        | "USE_NATIVE_AGS" | "PROTON_NATIVE_AGS"
         | "USE_OPTISCALER" | "OPTISCALER" | "PROTON_USE_OPTISCALER"
         | "USE_SHARPEN" | "SHARPEN" | "RCAS" | "SHARPEN_PRESET"
         | "USE_TRANSFER_QUEUE" | "TRANSFER_QUEUE" | "USE_NATIVE_ANTILAG" | "NATIVE_ANTILAG"
@@ -38,7 +41,8 @@ pub fn is_allowed_environment_d_key(key: str) -> bool {
         | "PROTON_USE_NTSYNC" | "PROTON_DISCORD_BRIDGE" | "SDL_AUDIO_DRIVER"
         | "ALSOFT_DRIVERS" | "VRR_MINUS_MARGIN" | "VRR_CAP"
         | "WAYLANDDRV_SHORTCUT_INHIBIT" | "MESA_SHADER_CACHE_MAX_SIZE"
-        | "AUTO_HDR_SWITCH" | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC" => true
+        | "AUTO_HDR_SWITCH" | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC"
+        | "AUTO_SAVE_BACKUP" | "LACT_PROFILE" => true
         _ => false
     }
 }
@@ -182,7 +186,12 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.fsr4 = tb }
             }
-            "PROTON_FSR4_MODEL" | "FSR4_MODEL" => ov.fsr4_model = v.clone()
+            "PROTON_FSR4_MODEL" | "FSR4_MODEL" => {
+                let m = to_ascii_lower(v.trim())
+                if m == "fp8" || m == "int8" || m == "int8_lite" || m == "int8_rdna2" {
+                    ov.fsr4_model = m
+                }
+            }
             "USE_FSR_HUD" | "FSR_HUD" => {
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.fsr_hud = tb }
@@ -202,6 +211,37 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
             "USE_LSFG" | "LSFG" => {
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.lsfg = tb }
+            }
+            "LSFG_MULTIPLIER" => {
+                let n = std.num.parse_u64(v.trim()) catch { _ => 2 }
+                ov.lsfg_multiplier = std.num.clamp(n, 2u64, 4u64).to_u8()
+            }
+            "LSFG_MODEL" => {
+                let lm = to_ascii_lower(v.trim())
+                if lm == "auto" || lm == "3.1" || lm == "4.0" {
+                    ov.lsfg_model = lm
+                }
+            }
+            "LSFG_HDR_MODE" => {
+                let hm = to_ascii_lower(v.trim())
+                if hm == "auto" || hm == "scrgb" || hm == "hdr10" || hm == "sdr" {
+                    ov.lsfg_hdr_mode = hm
+                }
+            }
+            "LACT_PROFILE" => {
+                let cleaned = sanitize_lact_profile_name(v)
+                if !cleaned.is_empty() { ov.lact_profile = cleaned }
+            }
+            "AUTO_SAVE_BACKUP" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.auto_save_backup = tb }
+            }
+            "USE_NATIVE_AGS" | "PROTON_NATIVE_AGS" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto { ov.native_ags = tb }
+            }
+            "PROTON_OPTISCALER_CONFIG" => {
+                ov.optiscaler_config = v.trim().clone()
             }
             "USE_OPTISCALER" | "OPTISCALER" | "PROTON_USE_OPTISCALER" => {
                 let tb = parse_tri_bool(v)

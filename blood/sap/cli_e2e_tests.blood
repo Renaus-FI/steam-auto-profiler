@@ -459,3 +459,86 @@ exit "${GAME_RC:-0}"
         assert err_txt.contains("game-performance")
     }
 }
+
+test "cli: sap rules update validates schema atomically, LACT acquires/restores on exit & crash, and ludusavi backup triggers" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-p3a")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [])
+
+        // 1. sap rules update --file validates and rejects invalid payloads atomically.
+        let bad_rules = "${dir}/bad-rules.json"
+        std.sys.write_text(bad_rules, "{\"schema_version\": 99, \"per_appid_rules\": {\"abc\": {}}}")?
+        let r_bad = t_run_proc(sap_bin, ["rules", "update", "--file", bad_rules, "--json"], .Some(env.clone()))
+        assert t_exit_code(r_bad) != 0
+        assert r_bad.stdout.contains("rejected")
+        let up_path = "${dir}/home/.local/share/steam-auto-profiler/rules.upstream.json"
+        assert !(std.sys.Fs.exists(up_path)?)
+
+        let r_chk = t_run_proc(sap_bin, ["rules", "update", "--check", "--file", "${root}/share/rules.json", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_chk) == 0
+        assert r_chk.stdout.contains("valid-check")
+        assert !(std.sys.Fs.exists(up_path)?)
+
+        let r_ok = t_run_proc(sap_bin, ["rules", "update", "--file", "${root}/share/rules.json", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_ok) == 0
+        assert r_ok.stdout.contains("updated")
+        assert std.sys.Fs.exists(up_path)?
+
+        // 2. Fake LACT CLI verifies profile set + unconditional restore on exit 0 and exit 42.
+        let fbin = "${dir}/fbin"
+        std.sys.Fs.make_dir_all(fbin)?
+        let lact_log = "${dir}/lact.log"
+        let fake_lact = "${fbin}/lact"
+        std.sys.write_text(fake_lact, r#"#!/bin/sh
+if [ "$1" = "cli" ] && [ "$2" = "profile" ] && [ "$3" = "list" ]; then
+    printf 'Default\nGaming\nVR\n'
+elif [ "$1" = "cli" ] && [ "$2" = "profile" ] && [ "$3" = "get" ]; then
+    printf 'Default\n'
+elif [ "$1" = "cli" ] && [ "$2" = "profile" ] && [ "$3" = "set" ]; then
+    printf 'SET:%s\n' "$4" >> "$LACT_LOG_FILE"
+fi
+exit 0
+"#)?
+        t_chmod_exec(fake_lact)
+
+        let env_lact_ok = t_isolated_env(dir, [
+            ("PATH", "${fbin}:/usr/bin:/bin"),
+            ("LACT_LOG_FILE", lact_log.clone()),
+            ("LACT_PROFILE", "Gaming"),
+            ("SteamAppId", "1091500"),
+        ])
+        let r_l0 = t_run_proc(sap_bin, ["run", "/bin/true"], .Some(env_lact_ok.clone()))
+        assert t_exit_code(r_l0) == 0
+        let llog0 = std.sys.Fs.read_text(lact_log)?
+        assert llog0.contains("SET:Gaming")
+        assert llog0.contains("SET:Default")
+
+        std.sys.write_text(lact_log, "")?
+        let r_l42 = t_run_proc(sap_bin, ["run", "/bin/sh", "-c", "exit 42"], .Some(env_lact_ok))
+        assert t_exit_code(r_l42) == 42
+        let llog42 = std.sys.Fs.read_text(lact_log)?
+        assert llog42.contains("SET:Gaming")
+        assert llog42.contains("SET:Default")
+
+        // 3. Direct `_backup-save` invokes fake ludusavi and records save_backups row.
+        let lud_log = "${dir}/ludusavi.log"
+        let fake_lud = "${fbin}/ludusavi"
+        std.sys.write_text(fake_lud, r#"#!/bin/sh
+printf 'BACKUP:%s\n' "$*" >> "$LUD_LOG_FILE"
+exit 0
+"#)?
+        t_chmod_exec(fake_lud)
+        let env_lud = t_isolated_env(dir, [
+            ("PATH", "${fbin}:/usr/bin:/bin"),
+            ("LUD_LOG_FILE", lud_log.clone()),
+        ])
+        let r_bkp = t_run_proc(sap_bin, ["_backup-save", "1091500", "Sample Game"], .Some(env_lud))
+        assert t_exit_code(r_bkp) == 0
+        let lud_out = std.sys.Fs.read_text(lud_log)?
+        assert lud_out.contains("backup --force --no-cloud-sync Sample Game")
+    }
+}

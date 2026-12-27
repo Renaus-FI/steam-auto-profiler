@@ -328,6 +328,8 @@ pub fn resolve_launch_plan(
     plan.mlfg = use_mlfg
     plan.lsfg = use_lsfg
     plan.optiscaler = use_optiscaler
+    plan.lact_profile = sanitize_lact_profile_name(ov.lact_profile)
+    plan.use_auto_save_backup = ov.auto_save_backup == .On && !is_ac && g.save_has_manifest
     plan.use_net_opt = resolve_tri(ov.net_opt, is_ac && !is_native)
     plan.use_cef_fix = resolve_tri(ov.cef_fix, rule_force_cef)
     plan.use_vulkan_flag = ov.vulkan_flag == .On
@@ -543,9 +545,31 @@ pub fn resolve_launch_plan(
         vec_push_unique(mut unset, "AFMF_ENABLE")
     }
     if use_lsfg {
+        let lsfg_mult = std.num.clamp(ov.lsfg_multiplier, 2u8, 4u8)
+        let lsfg_model = resolve_lsfg_model(ov.lsfg_model, lsfg_mult)
+        let (lsfg_cs, lsfg_tf) = resolve_lsfg_color_pipeline(ov.lsfg_hdr_mode, hdr_enabled)
+        let mult_s = ""
+        std.text.push_u64(mut mult_s, lsfg_mult.to_u64())
+        plan.lsfg_multiplier = lsfg_mult
+        plan.lsfg_model = lsfg_model.clone()
+        plan.lsfg_hdr_color_space = lsfg_cs.clone()
+        plan.lsfg_hdr_transfer = lsfg_tf.clone()
         env_set_kv(mut env, "ENABLE_LSFG", "1")
+        env_set_kv(mut env, "LSFGVK_ENV", "1")
+        env_set_kv(mut env, "LSFGVK_MULTIPLIER", mult_s)
+        env_set_kv(mut env, "LSFGVK_MODEL", lsfg_model.clone())
+        env_set_kv(mut env, "LSFGVK_COLOR_SPACE", lsfg_cs)
+        env_set_kv(mut env, "LSFGVK_TRANSFER_FUNCTION", lsfg_tf)
         env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
+        add_trace(mut plan, "fg", "LSFGVK_MODEL", lsfg_model, "policy:lsfg-auto", "mult=${lsfg_mult}x color=${lsfg_cs}/${lsfg_tf}")
         plan.guards.push("LSFG active: mutually exclusive PROTON_VKD3D_LOWLATENCY, AFMF, MLFG, and Anti-Lag layer disabled")
+    } else {
+        vec_push_unique(mut unset, "ENABLE_LSFG")
+        vec_push_unique(mut unset, "LSFGVK_ENV")
+        vec_push_unique(mut unset, "LSFGVK_MULTIPLIER")
+        vec_push_unique(mut unset, "LSFGVK_MODEL")
+        vec_push_unique(mut unset, "LSFGVK_COLOR_SPACE")
+        vec_push_unique(mut unset, "LSFGVK_TRANSFER_FUNCTION")
     }
     if use_native_antilag && !any_fg {
         env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
@@ -635,7 +659,11 @@ pub fn resolve_launch_plan(
     }
 
     // AMD native AGS.
-    let use_native_ags = is_amd && !is_hunt_594650 && !rule_no_be && !safe_baseline && !conservative && (m.proton_supports_native_ags || is_proton_cachyos)
+    let auto_native_ags = is_amd && !is_hunt_594650 && !rule_no_be && !safe_baseline && !conservative && (m.proton_supports_native_ags || is_proton_cachyos)
+    let use_native_ags = resolve_tri(ov.native_ags, auto_native_ags)
+    if !is_amd || safe_baseline || conservative {
+        use_native_ags = false
+    }
     env_set_kv(mut env, "PROTON_NATIVE_AGS", if use_native_ags { "1" } else { "0" })
     if use_native_ags && is_proton_cachyos {
         vec_push_unique(mut tokens, "nativeags")
@@ -744,6 +772,10 @@ pub fn resolve_launch_plan(
     env_set_kv(mut env, "PROTON_USE_OPTISCALER", if use_optiscaler { "1" } else { "0" })
     if use_optiscaler {
         env_set_kv(mut env, "PROTON_OPTISCALER_STREAMLINE", "1")
+        if !ov.optiscaler_config.is_empty() {
+            env_set_kv(mut env, "PROTON_OPTISCALER_CONFIG", ov.optiscaler_config)
+            add_trace(mut plan, "upscaler", "PROTON_OPTISCALER_CONFIG", ov.optiscaler_config.clone(), "override", "custom OptiScaler.ini patch")
+        }
     }
 
     // WoW64 (only non-AC, non-conservative, non-safe-baseline).
@@ -827,17 +859,22 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "DXVK_CONFIG", dxvk_cfg)
     }
 
-    // VKD3D_CONFIG (VKD3D-Proton 3.2 descriptor_heap default vs no_descriptor_heap on SafeDX12).
+    // VKD3D_CONFIG (VKD3D-Proton 3.2+ enables VK_EXT_descriptor_heap by default; clean opt-out via no_descriptor_heap).
     if !safe_baseline {
-        let vkd3d_cfg = if !rule_vkd3d_cfg.is_empty() {
+        let base_vkd3d_cfg = if !rule_vkd3d_cfg.is_empty() {
             rule_vkd3d_cfg
         } else if use_safedx12 {
+            add_trace(mut plan, "vkd3d", "VKD3D_CONFIG", "no_descriptor_heap,dxr12", "guard:safedx12", "legacy descriptor heap opt-out")
             "no_descriptor_heap,dxr12"
+        } else if m.vkd3d_default_descriptor_heap {
+            add_trace(mut plan, "vkd3d", "VKD3D_CONFIG", "dxr12", "dll:d3d12core.dll", "VKD3D-Proton 3.2+ default VK_EXT_descriptor_heap")
+            "dxr12"
         } else if m.vk_has_descriptor_heap {
             "descriptor_heap,dxr12"
         } else {
             "dxr12"
         }
+        let vkd3d_cfg = merge_csv_tokens(base_vkd3d_cfg, ov.caller_vkd3d_config)
         env_set_kv(mut env, "VKD3D_CONFIG", vkd3d_cfg)
     }
 

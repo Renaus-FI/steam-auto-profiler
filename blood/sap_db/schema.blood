@@ -182,6 +182,14 @@ CREATE TABLE IF NOT EXISTS storage_prefixes (
     shader_path TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS save_backups (
+    appid TEXT PRIMARY KEY,
+    game_name TEXT NOT NULL,
+    last_backup_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
 """
 
 @derive(sql.Row, std.Json, Show)
@@ -375,6 +383,15 @@ pub struct StoragePrefixRow {
     pub compat_path: str
     pub shader_path: str
     pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct SaveBackupRow {
+    pub appid: str
+    pub game_name: str
+    pub last_backup_at: i64
+    pub status: str
+    pub detail: str
 }
 
 @derive(Show, std.Json)

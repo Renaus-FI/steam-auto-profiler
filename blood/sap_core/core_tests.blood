@@ -181,3 +181,48 @@ test "validate_rules_json_strict catches schema violations" {
     let errs = validate_rules_json_strict(bad, schema)
     assert errs.len() >= 3
 }
+
+test "LSFG 4.0 smart auto model, HDR pipeline, VKD3D 3.2+ clean emission, and backup eligibility" {
+    assert resolve_lsfg_model("auto", 2) == "3.1"
+    assert resolve_lsfg_model("auto", 3) == "4.0"
+    assert resolve_lsfg_model("auto", 4) == "4.0"
+    assert resolve_lsfg_model("4.0", 2) == "4.0"
+    assert resolve_lsfg_model("3.1", 4) == "3.1"
+
+    let (cs_h, tf_h) = resolve_lsfg_color_pipeline("auto", true)
+    assert cs_h == "scrgb" && tf_h == "linear"
+    let (cs_p, tf_p) = resolve_lsfg_color_pipeline("hdr10", true)
+    assert cs_p == "hdr10" && tf_p == "pq"
+    let (cs_s, tf_s) = resolve_lsfg_color_pipeline("auto", false)
+    assert cs_s == "srgb" && tf_s == "srgb"
+
+    let reg = default_rules()
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, lsfg_installed: true
+        vk_has_descriptor_heap: true, vkd3d_default_descriptor_heap: true
+        session: "wayland", display_hz: 240, hdr_state: "enabled"
+        proton_flavor: "proton-cachyos-slr", proton_version: "11.0-20261204-slr"
+        proton_supports_vkd3d_lowlatency: true
+    }
+    let gf = GameFacts { appid: "1091500", name: "Sample", runtime_target: .Proton, game_class: .NativeFsr4, save_has_manifest: true }
+    let ov_auto = ProfileOverrides { lsfg: .On, lsfg_multiplier: 3, lsfg_model: "auto", auto_save_backup: .On, lact_profile: "Gaming" }
+    let p_lsfg = resolve_launch_plan(reg, mf, gf, ov_auto, RecoveryState { appid: "1091500" }, 100, "db")
+    assert env_get(p_lsfg.env_set.view_of(), "ENABLE_LSFG") == .Some("1")
+    assert env_get(p_lsfg.env_set.view_of(), "LSFGVK_MULTIPLIER") == .Some("3")
+    assert env_get(p_lsfg.env_set.view_of(), "LSFGVK_MODEL") == .Some("4.0")
+    assert env_get(p_lsfg.env_set.view_of(), "LSFGVK_COLOR_SPACE") == .Some("scrgb")
+    assert env_get(p_lsfg.env_set.view_of(), "LSFGVK_TRANSFER_FUNCTION") == .Some("linear")
+    assert env_get(p_lsfg.env_set.view_of(), "VKD3D_CONFIG") == .Some("dxr12")
+    assert p_lsfg.lact_profile == "Gaming"
+    assert p_lsfg.use_auto_save_backup
+
+    let p_safe = resolve_launch_plan(reg, mf, gf, ProfileOverrides { safedx12: .On }, RecoveryState { appid: "1091500" }, 100, "db")
+    assert env_get(p_safe.env_set.view_of(), "VKD3D_CONFIG") == .Some("no_descriptor_heap,dxr12")
+
+    assert should_trigger_auto_save_backup(true, 60, 0, false, true, 60)
+    assert !should_trigger_auto_save_backup(true, 59, 0, false, true, 60)
+    assert !should_trigger_auto_save_backup(true, 120, 1, false, true, 60)
+    assert !should_trigger_auto_save_backup(true, 120, 0, true, true, 60)
+    assert !should_trigger_auto_save_backup(true, 120, 0, false, false, 60)
+    assert !should_trigger_auto_save_backup(false, 120, 0, false, true, 60)
+}

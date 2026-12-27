@@ -809,6 +809,86 @@ pub fn parse_lact_has_vr_profile(yaml_text: str) -> bool {
     false
 }
 
+/// Extracted VKD3D-Proton DLL capabilities from `d3d12core.dll`.
+@derive(Show, std.Json)
+pub struct Vkd3dDllCaps {
+    pub default_descriptor_heap: bool = false
+    pub has_dxr12: bool = false
+    pub has_descriptor_heap_robustness: bool = false
+    pub has_present_timing: bool = false
+    pub has_unified_image_layouts: bool = false
+    pub has_opacity_micromap: bool = false
+}
+
+/// Scan VKD3D-Proton `d3d12core.dll` via zero-copy `mmap_ro_os` (fallback to `Fs.read`).
+pub fn probe_vkd3d_caps(proton_install_path: str) -> Vkd3dDllCaps needs { std.sys.Fs } {
+    let caps = Vkd3dDllCaps {}
+    if proton_install_path.is_empty() { return caps }
+    let candidates = [
+        "${proton_install_path}/files/lib/wine/vkd3d-proton/x86_64-windows/d3d12core.dll",
+        "${proton_install_path}/files/lib64/wine/vkd3d-proton/x86_64-windows/d3d12core.dll",
+    ]
+    for c in candidates {
+        if !(std.sys.Fs.exists(c) catch { _ => false }) { continue }
+        if (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(c))) is .Ok(rm) {
+            let v = rm.view_of()
+            if v.len() > 0 {
+                caps = scan_vkd3d_dll_bytes(v)
+            }
+            let _ = try std.ReadMap.close(move rm)
+            return caps
+        }
+        let raw = std.sys.Fs.read(c) catch { _ => [] }
+        if raw.len() > 0 {
+            return scan_vkd3d_dll_bytes(raw.view_of())
+        }
+    }
+    caps
+}
+
+priv fn dll_has_tok(data: [u8], tok: str) -> bool {
+    let tb: [u8] = tok
+    simd_find_slice(data, tb, 0) is .Some(_)
+}
+
+pub fn scan_vkd3d_dll_bytes(data: [u8]) -> Vkd3dDllCaps {
+    Vkd3dDllCaps {
+        default_descriptor_heap: dll_has_tok(data, "no_descriptor_heap")
+        has_dxr12: dll_has_tok(data, "dxr12")
+        has_descriptor_heap_robustness: dll_has_tok(data, "descriptor_heap_robustness")
+        has_present_timing: dll_has_tok(data, "VK_EXT_present_timing")
+        has_unified_image_layouts: dll_has_tok(data, "VK_KHR_unified_image_layouts")
+        has_opacity_micromap: dll_has_tok(data, "VK_KHR_opacity_micromap")
+    }
+}
+
+/// Read-only probe for LACT CLI profile names (empty when `lact` is absent or fails).
+pub fn probe_lact_profiles() -> Vec<str> needs { std.sys.Process } {
+    let out = run_cmd_capture("lact", ["cli", "profile", "list"], 2)
+    parse_lact_profile_list(out)
+}
+
+/// Read-only probe for the currently active LACT profile name.
+pub fn probe_lact_current_profile() -> str needs { std.sys.Process } {
+    let out = run_cmd_capture("lact", ["cli", "profile", "get"], 2)
+    sap_core.sanitize_lact_profile_name(out)
+}
+
+/// Parse `lact cli profile list` output (one profile per line or whitespace-separated).
+pub fn parse_lact_profile_list(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = raw.replace("\r\n", "\n").split("\n")
+    for raw_line in move lines {
+        let line = raw_line.trim()
+        if line.is_empty() { continue }
+        let safe = sap_core.sanitize_lact_profile_name(line)
+        if !safe.is_empty() {
+            sap_core.vec_push_unique(mut out, safe)
+        }
+    }
+    out
+}
+
 /// Read-only probe for LACT config and optional VR power profile.
 pub fn probe_lact_vr_profile() -> (bool, bool) needs { std.sys.Fs } {
     let path = "/etc/lact/config.yaml"

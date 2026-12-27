@@ -11,6 +11,7 @@ pub struct HostPaths {
     pub path_env: str
     pub db_path: str
     pub rules_path: str
+    pub upstream_rules_path: str
     pub local_rules_path: str
 }
 
@@ -54,11 +55,13 @@ pub fn resolve_host_paths() -> HostPaths needs { std.sys.Env, std.sys.Fs, std.sy
         path_env
         db_path
         rules_path
+        upstream_rules_path: "${data_home}/steam-auto-profiler/rules.upstream.json"
         local_rules_path: "${config_home}/steam-auto-profiler/rules.local.json"
     }
 }
 
-/// Load rules registry (built-in defaults + share/rules.json + optional rules.local.json).
+/// Load rules registry in strict precedence order:
+/// default_rules() < share/rules.json < rules.upstream.json < rules.local.json.
 pub fn load_rules_merged(paths: HostPaths, repo_rules_fallback: str) -> sap_core.RulesRegistry needs { std.sys.Fs } {
     let reg = sap_core.default_rules()
     if !repo_rules_fallback.is_empty() && (std.sys.Fs.exists(repo_rules_fallback) catch { _ => false }) {
@@ -67,6 +70,10 @@ pub fn load_rules_merged(paths: HostPaths, repo_rules_fallback: str) -> sap_core
     } else if !paths.rules_path.is_empty() {
         let txt = std.sys.Fs.read_text(paths.rules_path) catch { _ => "" }
         if !txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, txt) }
+    }
+    if std.sys.Fs.exists(paths.upstream_rules_path) catch { _ => false } {
+        let up_txt = std.sys.Fs.read_text(paths.upstream_rules_path) catch { _ => "" }
+        if !up_txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, up_txt) }
     }
     if std.sys.Fs.exists(paths.local_rules_path) catch { _ => false } {
         let local_txt = std.sys.Fs.read_text(paths.local_rules_path) catch { _ => "" }
@@ -112,7 +119,11 @@ pub fn load_profile_overrides(
         "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "CONSERVATIVE", "USE_CONSERVATIVE",
         "FSR4", "USE_FSR4", "PROTON_FSR4_MODEL", "FSR4_MODEL", "FSR_HUD",
         "PROTON_FFX4_UPGRADE", "MLFG", "USE_MLFG", "PROTON_MLFG_UPGRADE",
-        "AFMF", "USE_AFMF", "LSFG", "USE_LSFG", "OPTISCALER", "USE_OPTISCALER",
+        "AFMF", "USE_AFMF", "LSFG", "USE_LSFG",
+        "LSFG_MULTIPLIER", "LSFG_MODEL", "LSFG_HDR_MODE",
+        "LACT_PROFILE", "AUTO_SAVE_BACKUP",
+        "USE_NATIVE_AGS", "PROTON_NATIVE_AGS", "PROTON_OPTISCALER_CONFIG",
+        "OPTISCALER", "USE_OPTISCALER",
         "SHARPEN", "USE_SHARPEN", "SHARPEN_PRESET", "TRANSFER_QUEUE", "USE_TRANSFER_QUEUE",
         "NATIVE_ANTILAG", "USE_NATIVE_ANTILAG", "REFLEX_LAYER", "USE_REFLEX_LAYER",
         "VK_VIDEO_DECODE", "USE_VK_VIDEO_DECODE", "RADV_EXP_COMPUTE",
@@ -123,7 +134,7 @@ pub fn load_profile_overrides(
         "VRR_CAP", "VRR_MINUS_MARGIN", "WAYLANDDRV_SHORTCUT_INHIBIT",
         "STEAM_CONTROLLER", "USE_STEAM_CONTROLLER", "SAP_DISCORD_IPC",
         "DXVK_LOW_LATENCY_OFFSET", "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP",
-        "VKD3D_LOW_LATENCY_OFFSET", "DXVK_CONFIG", "MESA_SHADER_CACHE_MAX_SIZE",
+        "VKD3D_LOW_LATENCY_OFFSET", "DXVK_CONFIG", "VKD3D_CONFIG", "MESA_SHADER_CACHE_MAX_SIZE",
         "RADV_EXPERIMENTAL", "RADV_PERFTEST", "WINE_AUDIO_DRIVER", "WINEALSA_CHANNELS",
     ]
     let caller_pairs: Vec<sap_core.EnvPair> = []
@@ -138,6 +149,7 @@ pub fn load_profile_overrides(
         sap_core.apply_env_pairs_to_overrides(mut ov, caller_pairs.view_of(), "")
     }
     ov.caller_alsoft_conf = std.sys.Env.var("ALSOFT_CONF") ?? ""
+    ov.caller_vkd3d_config = std.sys.Env.var("VKD3D_CONFIG") ?? ""
     ov.caller_dxil_spirv_config = std.sys.Env.var("DXIL_SPIRV_CONFIG") ?? ""
     ov.caller_proton_add_config = std.sys.Env.var("PROTON_ADD_CONFIG") ?? ""
     ov.caller_steam_compat_config = std.sys.Env.var("STEAM_COMPAT_CONFIG") ?? ""
@@ -367,6 +379,8 @@ pub fn sync_machine_db(
     let (afmf_ok, lsfg_ok) = probe_vulkan_layers(paths.data_home)
     let (alsoft_path, alsoft_basic, alsoft_hrtf, alsoft_pw) = probe_user_alsoft_v4(paths.home, paths.config_home)
     let (lact_present, lact_vr) = probe_lact_vr_profile()
+    let lact_list = probe_lact_profiles()
+    let has_vr_in_list = sap_core.vec_has_str(lact_list.view_of(), "VR")
     let gp_ok = find_in_path("game-performance", paths.path_env) is .Some(_)
     let discord_ok = probe_discord_ipc(paths.runtime_dir)
 
@@ -413,6 +427,7 @@ pub fn sync_machine_db(
     let chosen_ver = ""
     let chosen_tc = "gcc"
     let chosen_sw = ""
+    let chosen_path = ""
     for i in 0..db_protons.len() {
         let pb = db_protons[i]
         if pb.slot_name == "proton-cachyos-auto-slr" || (chosen_flavor.is_empty() && pb.slot_name == "proton-cachyos-slr") {
@@ -420,6 +435,7 @@ pub fn sync_machine_db(
             chosen_ver = pb.version.clone()
             chosen_tc = pb.toolchain.clone()
             chosen_sw = pb.env_switches.clone()
+            chosen_path = pb.install_path.clone()
         }
     }
     if chosen_flavor.is_empty() && db_protons.len() > 0 {
@@ -428,7 +444,9 @@ pub fn sync_machine_db(
         chosen_ver = pb.version.clone()
         chosen_tc = pb.toolchain.clone()
         chosen_sw = pb.env_switches.clone()
+        chosen_path = pb.install_path.clone()
     }
+    let vkd3d_caps = probe_vkd3d_caps(chosen_path)
 
     let xdg_sess = sap_core.to_ascii_lower(std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland")
     let gs_sess = (std.sys.Env.var("GAMESCOPE_WAYLAND_DISPLAY") ?? "") != ""
@@ -456,6 +474,12 @@ pub fn sync_machine_db(
         vk_has_present_wait2: vk_pw2
         vk_has_video_decode: vk_vd
         vk_has_video_encode: vk_ve
+        vkd3d_default_descriptor_heap: vkd3d_caps.default_descriptor_heap
+        vkd3d_has_dxr12: vkd3d_caps.has_dxr12
+        vkd3d_has_descriptor_heap_robustness: vkd3d_caps.has_descriptor_heap_robustness
+        vkd3d_has_present_timing: vkd3d_caps.has_present_timing
+        vkd3d_has_unified_image_layouts: vkd3d_caps.has_unified_image_layouts
+        vkd3d_has_opacity_micromap: vkd3d_caps.has_opacity_micromap
         session: xdg_sess
         gamescope_session: gs_sess
         display_output: disp_res.output
@@ -482,7 +506,8 @@ pub fn sync_machine_db(
         user_alsoft_forces_hrtf: alsoft_hrtf
         user_alsoft_has_pipewire: alsoft_pw
         lact_config_present: lact_present
-        lact_has_vr_profile: lact_vr
+        lact_has_vr_profile: lact_vr || has_vr_in_list
+        lact_profiles: lact_list
         steam_controller_present: sc_present
         steam_controller_vidpid: sc_vidpid
         discord_ipc_active: discord_ok

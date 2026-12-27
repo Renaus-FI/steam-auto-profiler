@@ -162,7 +162,7 @@ test "storage_probe flags uninstalled normal prefix as orphan and protects non-s
         let paths = HostPaths {
             home: "/home/user", config_home: "/home/user/.config", data_home: "/home/user/.local/share",
             state_home: "/home/user/.local/state", cache_home: "/home/user/.cache", runtime_dir: "",
-            path_env: "", db_path: "", rules_path: "", local_rules_path: "",
+            path_env: "", db_path: "", rules_path: "", upstream_rules_path: "", local_rules_path: "",
         }
         let installed = [sap_core.GameFacts { appid: "1091500", name: "Sample Installed" }]
         let rows = probe_storage_prefixes(paths, sap_core.default_rules(), "/steam", installed, 1000)

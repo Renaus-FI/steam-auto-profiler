@@ -379,6 +379,27 @@ priv fn execute_run_with_context(
         final_cmd.push(parsed.cmd_args[ci].clone())
     }
 
+    // Per-game LACT GPU profile acquire with unconditional fail-open defer restore.
+    let lact_guard = sap_core.LactGuardState {}
+    if !plan.lact_profile.is_empty() && (sap_probe.find_in_path("lact", paths.path_env) is .Some(_)) {
+        let avail = sap_probe.probe_lact_profiles()
+        let cur = sap_probe.probe_lact_current_profile()
+        let (target_opt, next_guard) = sap_core.lact_plan_acquire(plan.lact_profile, avail.view_of(), cur)
+        if target_opt is .Some(target_prof) {
+            let set_out = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", target_prof.clone()], 3)
+            let _ = set_out
+            lact_guard = next_guard
+        } else if !avail.is_empty() && !sap_core.vec_has_str(avail.view_of(), plan.lact_profile) {
+            log_launch_error(paths, "LACT profile '${plan.lact_profile}' not found; keeping '${cur}'")
+        }
+    }
+    defer {
+        let (restore_opt, _) = sap_core.lact_plan_restore(lact_guard)
+        if restore_opt is .Some(base_prof) {
+            let _ = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", base_prof], 3)
+        }
+    }
+
     // Run game command with fully inherited stdio & fail-open wrapper/env fallback.
     let start_epoch = now_epoch_u64()
     let t_start = std.perf.now_ns()
@@ -437,6 +458,42 @@ priv fn execute_run_with_context(
     if crashed && !plan.appid.is_empty() {
         let _ = sap_probe.run_cmd_capture("notify-send", ["Steam Auto-Profiler", "Crash detected for AppID ${plan.appid} (${reason}). Next launch stepped to recovery stage ${next_rec.stage}."], 2)
     }
+
+    // Post-exit detached automatic save backup via ludusavi (strictly fail-open).
+    let backup_min_secs = std.num.parse_u64(std.sys.Env.var("SAP_BACKUP_MIN_SECS") ?? "60") catch { _ => 60u64 }
+    let can_backup = sap_core.should_trigger_auto_save_backup(
+        plan.use_auto_save_backup, elapsed_secs, exit_code, crashed, gf.save_has_manifest, backup_min_secs,
+    )
+    if can_backup && !plan.appid.is_empty() && !plan.game_name.is_empty() && (sap_probe.find_in_path("ludusavi", paths.path_env) is .Some(_)) {
+        let self_bin = (try std.sys.Process.self_path()).ok() ?? "sap"
+        let bcmd = std.sys.command(self_bin)
+        std.sys.arg(mut bcmd, "_backup-save")
+        std.sys.arg(mut bcmd, plan.appid.clone())
+        std.sys.arg(mut bcmd, plan.game_name.clone())
+        let wine_pfx = std.sys.Env.var("STEAM_COMPAT_DATA_PATH") ?? ""
+        if !wine_pfx.is_empty() {
+            std.sys.arg(mut bcmd, "${wine_pfx}/pfx")
+        }
+        let sopts = std.sys.SpawnOptions {
+            stdin: .Null
+            stdout: .Null
+            stderr: .Null
+            own_group: true
+            reset_sigpipe: true
+            detached: true
+        }
+        match (try std.sys.spawn_io(bcmd, sopts)) {
+            .Ok(child) => {
+                match std.sys.IoChild.detach(move child) {
+                    .Ok(_) => ()
+                    .Err(std.sys.IoDetachError { child: untouched, .. }) => {
+                        let _ = try std.sys.IoChild.close(move untouched)
+                    }
+                }
+            }
+            .Err(_) => ()
+        }
+    }
     exit_code
 }
 
@@ -469,6 +526,30 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     let vr_auto_mode = (std.sys.Env.var("VR_AUTO_MODE") ?? "1") != "0"
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["on"], 5)
+    }
+    // Optional LACT GPU profile switch for VR ("VR" by default when present, overridable via LACT_PROFILE).
+    let vr_no_lact = (std.sys.Env.var("VR_NO_LACT_PROFILE") ?? "0") == "1"
+    let vr_req_lact = if vr_no_lact {
+        ""
+    } else {
+        let env_lp = sap_core.sanitize_lact_profile_name(std.sys.Env.var("LACT_PROFILE") ?? "")
+        if !env_lp.is_empty() { env_lp } else if mf.lact_has_vr_profile { "VR" } else { "" }
+    }
+    let vr_lact_guard = sap_core.LactGuardState {}
+    if !vr_req_lact.is_empty() && (sap_probe.find_in_path("lact", paths.path_env) is .Some(_)) {
+        let avail = sap_probe.probe_lact_profiles()
+        let cur = sap_probe.probe_lact_current_profile()
+        let (target_opt, next_guard) = sap_core.lact_plan_acquire(vr_req_lact, avail.view_of(), cur)
+        if target_opt is .Some(tprof) {
+            let _ = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", tprof], 3)
+            vr_lact_guard = next_guard
+        }
+    }
+    defer {
+        let (restore_opt, _) = sap_core.lact_plan_restore(vr_lact_guard)
+        if restore_opt is .Some(base_prof) {
+            let _ = sap_probe.run_cmd_capture("lact", ["cli", "profile", "set", base_prof], 3)
+        }
     }
     let final_cmd: Vec<str> = []
     if mf.game_performance_available && !vr_parsed.cmd_args[0].ends_with("game-performance") {

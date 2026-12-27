@@ -1,8 +1,8 @@
-# SAP v4.0.0 — Steam Auto-Profiler User Guide (English)
+# SAP v4.1.0 — Steam Auto-Profiler User Guide (English)
 
 > Russian edition: [Руководство пользователя (RU)](i18n/cis/USER_GUIDE.ru.md) · Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Troubleshooting: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · FAQ: [FAQ.md](FAQ.md)
 
-**SAP v4.0.0 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2), native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
+**SAP v4.1.0 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2, 19 tables), Steam-native A/B benchmark orchestrator with Welch's t-test, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
 
 Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%`**. All legacy aliases (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) remain supported via `argv[0]` symlinks to `sap`, and `sap sync --migrate-to-sap` migrates existing Steam configs cleanly while Steam is closed.
 
@@ -11,7 +11,7 @@ Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%
 ## Requirements
 
 - Linux desktop session (KDE Plasma 6 / Wayland, GNOME, wlroots, or X11) and Steam.
-- **To build core `sap` from source:** Blood `0.0.24+` (`~/.blood/bin/blood`) and Clang 16+. **Zero Python and zero `libsqlite3` runtime dependency** — core `sap` links `libc` and `libm` only.
+- **To build core `sap` from source:** Blood `0.0.25+` (`~/.blood/bin/blood`) and Clang 16+. **Zero Python and zero `libsqlite3` runtime dependency** — core `sap` links `libc` and `libm` only.
 - **To build native Vulkan `sap-gui`:** `wgpu-native v29` in `/usr/local` plus Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development libraries. Without `sap-gui`, `sap ui` falls back automatically to `sap tui`.
 - **Optional host helpers:** `curl` / `gh` and `sha512sum` (used by `sap db sync --online` and `steam-auto-proton-update`), `mangohud` (`BENCH=1`), `tc` / `ip` / `ethtool` (`steam-net-boost`).
 
@@ -43,7 +43,7 @@ To uninstall user-space files cleanly:
 
 ## Machine Knowledge Database (`machine.db` v2 & Online Catalogs)
 
-`sap` maintains a 16-table SQLite database at `~/.local/state/steam-auto-profiler/machine.db` (auto-migrating v3.1.0 databases without losing telemetry or recovery states):
+`sap` maintains a 19-table SQLite database at `~/.local/state/steam-auto-profiler/machine.db` (auto-migrating v3.1.0/v4.0 databases without losing telemetry or recovery states):
 
 ```bash
 sap db sync                          # Incremental local fingerprint-gated refresh (offline)
@@ -107,13 +107,18 @@ sap-gui --demo --headless-render out.png --frames 3   # Offscreen Vulkan render 
 
 ### `sap bench` / `steam-auto-bench`
 ```bash
-sap bench --json baseline.csv candidate.csv           # SIMD MangoHud CSV A/B comparator
+sap bench --json baseline.csv candidate.csv           # SIMD MangoHud CSV A/B comparator + Welch's t-test
 sap bench --save --appid 1091500 --label mesa27 a.csv # Persist benchmark stamped with live stack
-sap bench history [APPID] [--json] [--limit N]        # Query historical benchmark runs
+sap bench arm 1091500 --label-a base --env-a "USE_FSR4=0" --label-b cand --env-b "USE_FSR4=1"
+sap bench status [APPID] [--json]                     # Inspect armed Steam-native A/B sessions
+sap bench cancel <APPID|--all> [--json]               # Cancel armed session(s)
+sap bench run 1091500 --label-a a --env-a "..." --label-b b --env-b "..." -- ./bench-cmd
+sap bench history [APPID] [--json] [--limit N]        # Query historical benchmark runs + Welch badges
 ```
 
-### `sap sync`, `sap clean-prefixes`, `steam-auto-clean-shaders`, `steam-auto-proton-update`
+### `sap rules`, `sap sync`, `sap clean-prefixes`, `steam-auto-clean-shaders`, `steam-auto-proton-update`
 ```bash
+sap rules update [--check] [--json]                   # ETag-cached upstream rules overlay (schema-validated)
 sap sync --migrate-to-sap --dry-run                   # Preview steam-auto-run/vr-run -> sap run/sap vr migration
 sap sync --migrate-to-sap                             # Apply migration (refuses while Steam is running)
 sap clean-prefixes --report [--json]                  # Strictly read-only compatdata/shadercache orphan audit

@@ -1,0 +1,133 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BLOOD_VERSION: "0.0.25"
+      BLOOD_SHA256: "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84"
+      WGPU_NATIVE_VERSION: "29.0.1.1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install system build, lint, and Vulkan GUI dev tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang lld shellcheck desktop-file-utils groff jq unzip binutils \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
+            mesa-vulkan-drivers
+
+      - name: Cache wgpu-native ${{ env.WGPU_NATIVE_VERSION }}
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/wgpu-native-${{ env.WGPU_NATIVE_VERSION }}
+          key: wgpu-native-${{ env.WGPU_NATIVE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wgpu-native ${{ env.WGPU_NATIVE_VERSION }} to /usr/local
+        run: |
+          WGPU_CACHE="${HOME}/.cache/wgpu-native-${WGPU_NATIVE_VERSION}"
+          if [ ! -f "${WGPU_CACHE}/lib/libwgpu_native.so" ]; then
+            mkdir -p "${WGPU_CACHE}"
+            curl -fsSL --proto =https \
+              "https://github.com/gfx-rs/wgpu-native/releases/download/v${WGPU_NATIVE_VERSION}/wgpu-linux-x86_64-release.zip" \
+              -o "${WGPU_CACHE}/wgpu.zip"
+            unzip -q -o "${WGPU_CACHE}/wgpu.zip" -d "${WGPU_CACHE}"
+            rm -f "${WGPU_CACHE}/wgpu.zip"
+          fi
+          sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
+          sudo cp -a "${WGPU_CACHE}/include/webgpu/." /usr/local/include/webgpu/
+          sudo cp -a "${WGPU_CACHE}/lib/libwgpu_native."* /usr/local/lib/
+          sudo ldconfig
+
+      - name: Cache Blood toolchain and package store
+        id: cache-blood
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.blood
+            ~/.cache/blood
+          key: blood-${{ env.BLOOD_VERSION }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('blood/package.lock') }}
+          restore-keys: |
+            blood-${{ env.BLOOD_VERSION }}-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -x "${HOME}/.blood/bin/blood" ]; then
+            TMP_TAR="$(mktemp /tmp/blood-XXXXXX.tar.gz)"
+            trap 'rm -f "${TMP_TAR}"' EXIT
+            curl -fsSL --proto =https \
+              "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" \
+              -o "${TMP_TAR}"
+            echo "${BLOOD_SHA256}  ${TMP_TAR}" | sha256sum -c -
+            DEST="${HOME}/.blood/toolchains/v${BLOOD_VERSION}"
+            rm -rf "${DEST}.tmp" "${DEST}"
+            mkdir -p "${DEST}.tmp" "${HOME}/.blood/bin"
+            tar -xzf "${TMP_TAR}" -C "${DEST}.tmp"
+            mv "${DEST}.tmp" "${DEST}"
+            ln -sfn "toolchains/v${BLOOD_VERSION}" "${HOME}/.blood/default"
+            ln -sfn "../default/blood" "${HOME}/.blood/bin/blood"
+          fi
+
+      - name: Add Blood to PATH, verify toolchain, and fetch locked packages
+        run: |
+          echo "${HOME}/.blood/bin" >> "${GITHUB_PATH}"
+          "${HOME}/.blood/bin/blood" --version
+          (cd blood && "${HOME}/.blood/bin/blood" pkg fetch)
+
+      - name: Run full pure-Blood quality gate
+        run: ./scripts/check.sh
+
+      - name: Strip and package release artifacts
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          cp build/sap dist/sap-linux-x86_64
+          cp build/sap-gui dist/sap-gui-linux-x86_64
+          strip --strip-unneeded dist/sap-linux-x86_64 dist/sap-gui-linux-x86_64
+          chmod 755 dist/sap-linux-x86_64 dist/sap-gui-linux-x86_64
+          ./dist/sap-linux-x86_64 --version
+          ./dist/sap-gui-linux-x86_64 --headless-test
+          BUNDLE="sap-${TAG}-linux-x86_64"
+          rm -rf "dist/${BUNDLE}"
+          mkdir -p "dist/${BUNDLE}"
+          cp -a dist/sap-linux-x86_64 "dist/${BUNDLE}/sap"
+          cp -a dist/sap-gui-linux-x86_64 "dist/${BUNDLE}/sap-gui"
+          cp -a bin share schemas completions docs install.sh LICENSE README.md "dist/${BUNDLE}/"
+          tar -C dist -czf "dist/${BUNDLE}.tar.gz" "${BUNDLE}"
+          rm -rf "dist/${BUNDLE}"
+          (
+            cd dist
+            sha256sum sap-linux-x86_64 sap-gui-linux-x86_64 "${BUNDLE}.tar.gz" > SHA256SUMS
+          )
+          cat dist/SHA256SUMS
+
+      - name: Ensure GitHub Release exists and upload artifacts (race-free)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
+          gh release upload "$TAG" \
+            dist/sap-linux-x86_64 \
+            dist/sap-gui-linux-x86_64 \
+            "dist/sap-${TAG}-linux-x86_64.tar.gz" \
+            dist/SHA256SUMS \
+            --clobber

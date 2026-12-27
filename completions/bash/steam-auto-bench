@@ -7,10 +7,10 @@ _steam_auto_bench_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    opts="-h --help --json --markdown --baseline-label --candidate-label --stutter-factor --save --appid --label --env-flags --limit"
+    opts="-h --help --json --markdown --baseline-label --candidate-label --stutter-factor --save --appid --label --env-flags --limit --label-a --env-a --label-b --env-b --allow-anticheat --dry-run --all"
 
     case "$prev" in
-        --baseline-label|--candidate-label|--stutter-factor|--appid|--label|--env-flags|--limit)
+        --baseline-label|--candidate-label|--stutter-factor|--appid|--label|--env-flags|--limit|--label-a|--env-a|--label-b|--env-b)
             return 0
             ;;
     esac
@@ -18,7 +18,7 @@ _steam_auto_bench_completions() {
     if [[ "$cur" == -* ]]; then
         mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
     elif ((COMP_CWORD == 1)); then
-        mapfile -t COMPREPLY < <(compgen -W "history" -f -X '!*.csv' -- "$cur")
+        mapfile -t COMPREPLY < <(compgen -W "arm status cancel run compare history" -f -X '!*.csv' -- "$cur")
     else
         mapfile -t COMPREPLY < <(compgen -f -X '!*.csv' -- "$cur")
     fi

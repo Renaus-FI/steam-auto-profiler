@@ -1,8 +1,8 @@
 <div align="center">
 
-# SAP v4.0.0 — Steam Auto-Profiler
+# SAP v4.1.0 — Steam Auto-Profiler
 
-**100% Pure Blood (Zero Python) sub-2ms Steam & Proton launch orchestrator, ETag-cached game intelligence DB (`machine.db` v2), native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
+**100% Pure Blood (Zero Python) ~1.0ms Steam & Proton launch orchestrator, ETag-cached game intelligence DB (`machine.db` v2, 19 tables), Steam-native A/B bench with Welch's t-test, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
@@ -10,17 +10,17 @@
 [![License: MIT](https://img.shields.io/github/license/Renaus-FI/steam-auto-profiler)](LICENSE)
 <br>
 [![Platform](https://img.shields.io/badge/platform-CachyOS%20%7C%20Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](docs/USER_GUIDE.md)
-[![Blood](https://img.shields.io/badge/Blood-0.0.24%20Pure-E63946)](blood/workspace.blood)
-[![SQLite](https://img.shields.io/badge/machine.db-v2%20(16%20tables)-003B57?logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md)
+[![Blood](https://img.shields.io/badge/Blood-0.0.25%20Pure-E63946)](blood/workspace.blood)
+[![SQLite](https://img.shields.io/badge/machine.db-v2%20(19%20tables)-003B57?logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md)
 [![GUI](https://img.shields.io/badge/GUI-Native%20Vulkan%20(wgpu%20v29)%20%7C%20TUI-41CD52)](blood/sap_gui/main.blood)
 
 [Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [Native Vulkan GUI](#control-center-sap-gui--sap-tui) · [Game Intelligence DB](#game-intelligence-db-machinedb-v2) · [User Guide](docs/USER_GUIDE.md) · [Русское руководство](docs/i18n/cis/USER_GUIDE.ru.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [FAQ](docs/FAQ.md) · [Security](SECURITY.md)
 
 </div>
 
-**SAP v4.0.0 (`SAP — Steam Auto-Profiler`)** eliminates **100% of Python** from the repository (UI, CLI, tests, validation scripts, and CI) and delivers a clean two-binary **Blood `0.0.24`** architecture:
-- **`sap`** — ultra-fast multi-call core CLI linking **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/libsqlite3 bloat, 100% offline warm path, `< 2 ms` median launch overhead).
-- **`sap-gui`** — dedicated native **Vulkan GPU GUI** built with Blood `pkg/ui` + `wgpu-native v29` (EN + RU, 4 views), launched automatically by `sap ui` with seamless fallback to the native terminal UI `sap tui`.
+**SAP v4.1.0 (`SAP — Steam Auto-Profiler`)** upgrades the entire workspace to **Blood `0.0.25`**, cuts warm Steam launch overhead to **~1.0 ms** via a nanosecond-fingerprinted read-through warm cache and zero-copy `mmap_ro_os` probes, introduces bleeding-edge runtime automation (VKD3D-Proton 3.2+ DLL probing, `lsfg-vk 2.1.0+` LSFG 4.0 + HDR, per-game `LACT_PROFILE` with formally proved restore, detached post-exit `ludusavi` save backups, hot-updatable `sap rules update`, and Steam-native `sap bench arm|run` with exact Welch's t-test), and elevates **`sap-gui`** into a next-generation native Vulkan command center (GPU benchmark chart, pure-Blood `pkg/image` Steam header banners, direct Launch Game/VR buttons, experimental toggles, and interactive `rules.local.json` editor).
+- **`sap`** — ultra-fast multi-call core CLI linking **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/`pkg/image`/libsqlite3 bloat, 100% offline warm path).
+- **`sap-gui`** — dedicated native **Vulkan GPU GUI** built with Blood `pkg/ui` + `pkg/image` + `wgpu-native v29` (EN + RU, 4 views), launched automatically by `sap ui` with seamless fallback to the native terminal UI `sap tui`.
 
 > **Final Python-hybrid milestone archived:** `v3.1.0` is permanently preserved on branch [`archive/v3.1-last-python`](https://github.com/Renaus-FI/steam-auto-profiler/tree/archive/v3.1-last-python) (tag `v3.1-last-python`).
 
@@ -46,18 +46,20 @@ flowchart TD
 
 ## Benchmarks
 
-Measured with `LC_ALL=C` (`~/.local/bin/sap run --dry-run --json 1091500` and `make profile`):
+Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --json 1091500`):
 
-| Metric | v3.1.0 (Last Python-Hybrid) | v4.0.0 (100% Pure Blood) | Notes |
+| Metric | v4.0.1 (Blood `0.0.24`) | v4.1.0 (Blood `0.0.25`) | Notes |
 | --- | --- | --- | --- |
-| Warm launch resolution (5 runs, median) | 1.91 ms | **1.67 ms** (min 1.55 ms) | **< 2.0 ms**, 100% offline, 16-table DB |
-| `SAP_NO_CACHE=1` volatile refresh (median) | 13.73 ms | **13.65 ms** (min 13.31 ms) | Display/audio/session refresh only |
-| `blood profile` wall / RSS | 0.98 ms / 11.1 MiB | **1.27 ms / 11.4 MiB** | +3 enriched v2 PK lookups, zero Vulkan |
-| `blood profile` allocs / bytes / buf-copies | 934 / 568.9 KiB / 26 | **1.4K / 1007.8 KiB / 38** | 16 tables vs 9 tables, IPC 1.67 |
-| `sap db sync --online` (Run #1 vs #2 cached) | n/a | **10.50 s → 212 ms** | **49.5× faster** via ETag `304` + ProtonDB TTL |
-| `sap` dynamic libs (`ldd`) | `libc.so.6`, `libm.so.6` | **`libc.so.6`, `libm.so.6` only** | Strictly separate from `sap-gui` |
-| Python files in repository | 9 files (`bin/steam-auto-ui` + `tests/*.py`) | **0 files** | 100% Pure Blood + POSIX shims |
-| Formal verification | Dual `verify.breaks` | **Triple `verify.breaks`** | + AWACY bypass & Chromium/CEF safety |
+| Warm launch resolution (5 runs, median) | 1.62 ms | **1.02 ms** (min **0.98 ms**) | **1.59× faster**, fingerprinted sidecar cache |
+| `SAP_NO_CACHE=1` volatile refresh (median) | 14.38 ms | **12.72 ms** (min **12.42 ms**) | **−11.5%**, display/audio/session only |
+| `blood profile` wall / RSS | 1.22 ms / 11.6 MiB | **0.63 ms / 5.4 MiB** | **1.94× faster**, **−53.4% RSS** |
+| `blood profile` insns / cycles | 5.04M / 2.93M | **2.54M / 1.54M** | **−49.6% insns**, **−47.4% cycles** |
+| `blood profile` allocs / bytes / buf-copies | 1.4K / 1006.1 KiB / 38 | **293 / 105.8 KiB / 12** | **9.5× fewer bytes**, **−79% allocs** |
+| Cold `blood check` (same v4.0.1 code) | 3924.0 ms | **3676.7 ms** (v4.1.0: 4380 ms) | **−6.3%** pure `0.0.25` speedup (19 deps in v4.1.0) |
+| `sap db sync --force` / warm / `--online` | 1051 ms / — / — | **1096 ms / 55 ms / 923 ms** | Includes VKD3D 3.2+ DLL scan + ETag `304-cached` |
+| `sap` dynamic libs (`ldd`) | `libc.so.6`, `libm.so.6` | **`libc.so.6`, `libm.so.6` only** | `pkg/ui` & `pkg/image` isolated to `sap-gui` |
+| Python files in repository | 0 files | **0 files** | 100% Pure Blood + POSIX shims |
+| Formal verification | 2 models, 3 `verify.breaks` | **3 models, 4 `verify.breaks`** | + `LactGuardModel` spawn-error leak gate |
 
 ---
 
@@ -65,22 +67,19 @@ Measured with `LC_ALL=C` (`~/.local/bin/sap run --dry-run --json 1091500` and `m
 
 `sap ui` launches the dedicated native **Vulkan GPU GUI (`sap-gui`)** when a graphical session is active, and falls back seamlessly to the upgraded native Blood terminal UI **`sap tui`** (EN + RU, Game Intelligence badges, `[o]` online catalog sync, `bench_runs`, `storage_prefixes`):
 
-![SAP v4.0.0 Native Vulkan GUI (Blood pkg/ui + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
+![SAP v4.1.0 Native Vulkan GUI (Blood pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
 
 ---
 
 ## Game Intelligence DB (`machine.db` v2)
 
-16 pure-Blood SQLite tables (`SCHEMA_VERSION = 2`, seamless migration from v3.1.0):
+19 pure-Blood SQLite tables (`SCHEMA_VERSION = 2`, seamless migration from v1/v4.0):
 - **Core (9 tables):** `meta`, `packages`, `driver_caps`, `proton_builds`, `hardware`, `games`, `launch_telemetry`, `recovery_states`, `changelog`.
-- **v4 Intelligence (7 tables):**
-  - `game_intel` — bounded SIMD PE/ELF scanner detecting true engines (`UE5`, `UE4`, `Unity`, `Godot`, `REDengine`, `Source2`, `CryEngine`), APIs (`DX12`, `DX11`, `Vulkan`, `OpenGL`), DirectStorage, and upscalers (with Chromium/CEF `.pak` non-UE protection).
-  - `external_anticheat` — `ETag`-cached `AreWeAntiCheatYet` catalog (promotes competitive anti-cheat protection even before DLL scans).
-  - `umu_catalog` — `ETag`-cached `umu-database` catalog.
-  - `protondb_ratings` — installed Steam AppIDs only, 7-day TTL.
-  - `save_coverage` — streaming SIMD `ludusavi-manifest` scan cross-checked against local backup directories.
-  - `bench_runs` — persistent `sap bench --save` FPS/1%/0.1%/p99/stutter history stamped with Kernel, Mesa, Proton (`gcc`/`llvm`), and `sched_ext` metadata (`sap bench history`).
-  - `storage_prefixes` — strictly read-only `compatdata` / `shadercache` disk & orphan audit (`sap clean-prefixes --report`), unconditionally protecting `SAP_PROTECTED_PREFIXES`, `protected_prefixes.txt`, Non-Steam shortcuts, and numeric IDs `>= 2147483648`.
+- **v4.0–v4.1 Intelligence (10 tables):**
+  - `game_intel`, `external_anticheat`, `umu_catalog`, `protondb_ratings`, `save_coverage`, `bench_runs`, `storage_prefixes`
+  - `save_backups` — detached post-exit `ludusavi` backup status & timestamps (`AUTO_SAVE_BACKUP=1`).
+  - `bench_sessions` — persistent Steam-native 2-launch A/B benchmark sessions (`sap bench arm|status|cancel`).
+  - `bench_run_stats` — sample variance, mean, median, and p95 frametimes powering exact two-sided Welch's t-test significance badges.
 
 All online catalog refreshes happen strictly inside `sap db sync --online` and the optional daily user timer `sap-db-online-sync.timer` via host `curl --proto =https` (Blood's unaudited `pkg/tls` and `std.crypto` are never used).
 
@@ -90,7 +89,7 @@ All online catalog refreshes happen strictly inside `sap db sync --online` and t
 
 ### 1. Build & Install (User-Space, Zero `sudo`)
 
-Requirements: Blood `0.0.24+`, Clang 16+, and (for `sap-gui`) `wgpu-native v29` + Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev libs.
+Requirements: Blood `0.0.25+`, Clang 16+, and (for `sap-gui`) `wgpu-native v29` + Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev libs.
 
 ```bash
 make build
@@ -120,7 +119,10 @@ sap doctor [--fix] [--json]          # HDR headroom, LACT VR, OpenAL, catalog fr
 sap run --explain 1091500            # Decision trace with engine/API, AWACY, ProtonDB, timing
 sap run --dry-run --json 594650      # Verify EAC / XWayland / spatial-off protection
 sap bench --save --appid 1091500 --label test run.csv
-sap bench history [APPID] [--json]   # Track FPS/frametime regressions over time
+sap bench arm 1091500 --label-a base --env-a "USE_FSR4=0" --label-b cand --env-b "USE_FSR4=1"
+sap bench run 1091500 --label-a base --env-a "USE_FSR4=0" --label-b cand --env-b "USE_FSR4=1" -- ./bench-cmd
+sap bench history [APPID] [--json]   # Track FPS/frametime regressions + Welch's t-test
+sap rules update [--check] [--json]  # Schema-validated upstream rules overlay
 sap clean-prefixes --report [--json] # Read-only compatdata/shadercache orphan audit
 sap ui                               # Native Vulkan sap-gui (or sap tui fallback)
 sap ui --tui                         # Force native Blood terminal UI (EN + RU)

@@ -11,9 +11,10 @@ _sap() {
         'stats:Launch telemetry, median overhead, and recent diffs'
         'recovery:Inspect and reset crash-recovery tiers'
         'doctor:HDR/LACT/OpenAL/catalog drift audit and repair'
-        'bench:SIMD MangoHud CSV A/B comparator and history'
+        'bench:SIMD MangoHud CSV A/B comparator, arm/run & Welch t-test'
         'clean-shaders:Safe Mesa/RADV shader cache cleaner'
         'clean-prefixes:Read-only compatdata/shadercache orphan audit'
+        'rules:Schema-validated upstream rules overlay (update)'
         'sync:Span-accurate VDF LaunchOptions sync and migration'
         'proton-update:Proton-CachyOS tracker (host curl/gh + sha512sum)'
         'ui:Native Vulkan GUI (sap-gui) with sap tui fallback'
@@ -77,8 +78,22 @@ _sap() {
                 '--appid[Stamp AppID and persist run]:appid:' \
                 '--label[Label run and persist]:label:' \
                 '--env-flags[Record env flags]:flags:' \
+                '--label-a[Label for A/B Run A]:label:' \
+                '--env-a[Env overrides for Run A]:env:' \
+                '--label-b[Label for A/B Run B]:label:' \
+                '--env-b[Env overrides for Run B]:env:' \
+                '--allow-anticheat[Allow arm/run on anti-cheat titles]' \
+                '--dry-run[Preview A/B run without executing]' \
+                '--all[Cancel all armed sessions]' \
                 '--limit[Limit history rows]:limit:(10 25 50)' \
-                '*:CSV or history:_files -g "*.csv"'
+                '*:arm, status, cancel, run, compare, history, or CSV:_files -g "*.csv"'
+            ;;
+        rules)
+            _arguments -s \
+                '1:action:(update)' \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--check[Check upstream rules without writing]' \
+                '--json[Output JSON]'
             ;;
         clean-prefixes)
             _arguments -s \

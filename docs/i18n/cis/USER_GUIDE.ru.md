@@ -1,8 +1,8 @@
-# Руководство пользователя SAP v4.0.0 — Steam Auto-Profiler (100% Pure Blood)
+# Руководство пользователя SAP v4.1.0 — Steam Auto-Profiler (100% Pure Blood)
 
 > Оригинальная документация (EN): [English User Guide](../../USER_GUIDE.md) · Индекс: [i18n Index](../README.md) · Архитектура: [ARCHITECTURE.md](../../ARCHITECTURE.md)
 
-**SAP v4.0.0 (`SAP — Steam Auto-Profiler`)** — полностью написанный на **Blood (ноль Python)** нативный оркестратор запуска игр, самообновляющаяся база знаний и игрового интеллекта SQLite (`machine.db` v2), отдельный нативный **Vulkan GPU GUI (`sap-gui`)** и интерактивный терминальный интерфейс **`sap tui`** (EN + RU) для CachyOS / Arch Linux.
+**SAP v4.1.0 (`SAP — Steam Auto-Profiler`)** — полностью написанный на **Blood `0.0.25` (ноль Python)** нативный оркестратор запуска игр, самообновляющаяся база знаний SQLite (`machine.db` v2, 19 таблиц), Steam-нативный A/B-бенчмарк с критерием Уэлча, отдельный нативный **Vulkan GPU GUI (`sap-gui`)** и интерактивный терминальный интерфейс **`sap tui`** (EN + RU) для CachyOS / Arch Linux.
 
 Канонические параметры запуска в Steam — **`sap run %command%`** и **`sap vr %command%`**. Старые алиасы (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) продолжают работать через симлинки `argv[0]` на `sap`, а команда `sap sync --migrate-to-sap` безопасно переводит существующие записи Steam после закрытия клиента.
 
@@ -11,7 +11,7 @@
 ## Требования
 
 - Linux (KDE Plasma 6 / Wayland, GNOME, wlroots или X11) и Steam.
-- **Сборка ядра `sap`:** Blood `0.0.24+` (`~/.blood/bin/blood`) и Clang 16+. **Ноль Python и ноль зависимости от `libsqlite3`** — ядро `sap` линкуется только с `libc` и `libm`.
+- **Сборка ядра `sap`:** Blood `0.0.25+` (`~/.blood/bin/blood`) и Clang 16+. **Ноль Python и ноль зависимости от `libsqlite3`** — ядро `sap` линкуется только с `libc` и `libm`.
 - **Сборка нативного Vulkan GUI (`sap-gui`):** `wgpu-native v29` в `/usr/local` и dev-библиотеки Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig. При отсутствии `sap-gui` команда `sap ui` автоматически открывает `sap tui`.
 - **Опциональные утилиты хоста:** `curl` / `gh` и `sha512sum` (для `sap db sync --online` и `steam-auto-proton-update`), `mangohud` (`BENCH=1`), `tc` / `ip` / `ethtool` (`steam-net-boost`).
 
@@ -43,7 +43,7 @@ make build
 
 ## База знаний и игрового интеллекта (`machine.db` v2)
 
-`sap` поддерживает 16-табличную базу SQLite в `~/.local/state/steam-auto-profiler/machine.db` (автоматическая миграция с v3.1.0 без потери телеметрии и состояний восстановления):
+`sap` поддерживает 19-табличную базу SQLite в `~/.local/state/steam-auto-profiler/machine.db` (автоматическая миграция с v3.1.0/v4.0 без потери телеметрии и состояний восстановления):
 
 ```bash
 sap db sync                          # Инкрементальное локальное обновление (оффлайн)
@@ -99,7 +99,10 @@ sap ui --check                                        # Самодиагност
 
 # Бенчмарки, миграция, префиксы, кэш шейдеров и Proton
 sap bench --save --appid 1091500 --label test a.csv   # Сохранить замер в bench_runs
-sap bench history [APPID] [--json] [--limit N]        # История замеров
+sap bench arm 1091500 --label-a base --env-a "USE_FSR4=0" --label-b cand --env-b "USE_FSR4=1"
+sap bench run 1091500 --label-a base --env-a "USE_FSR4=0" --label-b cand --env-b "USE_FSR4=1" -- ./cmd
+sap bench history [APPID] [--json] [--limit N]        # История замеров и критерий Уэлча
+sap rules update [--check] [--json]                   # Обновление правил (ETag + строгая схема)
 sap sync --migrate-to-sap --dry-run                   # Предпросмотр миграции steam-auto-run/vr-run -> sap run/sap vr
 sap sync --migrate-to-sap                             # Миграция (запрещена, пока запущен Steam)
 sap clean-prefixes --report [--json]                  # Аудит compatdata/shadercache строго только для чтения

@@ -6,19 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [3.0.0] - 2026-12-27
 
+### Benchmarks
+- Warm end-to-end launch resolution (`sap run --dry-run --json`): **62.8 ms → 12.2 ms** (~5.1× faster than v2.x; `11.98 ms` median measured on local `make bench`).
+- Pure `sap_core` policy & conflict solver: **16–18 µs** (`caps: []`, verified with `@budget` and `blood profile`).
+- Runtime linkage: `libc.so.6` and `libm.so.6` only (pure-Blood `pkg/bsqlite`, zero `libsqlite3` runtime dependency).
+
 ### Added
 - Re-architected the entire orchestrator in **Blood** (`blood/`, pinned to toolchain `0.0.24`), compiling into a single multi-call native binary (`sap`) with drop-in `argv[0]` symlink dispatch for `steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, and `steam-auto-proton-update`.
 - Self-updating 9-table pure-Blood SQLite knowledge base (`machine.db` via `pkg/bsqlite` + `@derive(sql.Row, std.Json, Show)`) with `sap db sync|inspect|diff`, parallel `scope`/`fork` fingerprint-gated probing, `std.simd.u8x32` ELF64/ELF32 RADV token extraction, direct `/var/lib/pacman/local/*/desc` reads, changelog diffs, and user systemd refresh units (`sap-db-sync.{service,path,timer}`).
 - Formal verification (`pkg/verify`): `PolicySafetyModel`, `RecoveryModel`, and `verify.breaks` mutation gate proving anti-cheat isolation, FG vs VKD3D low-latency mutual exclusion, RDNA 4 hang protection, native-vs-Proton isolation, headphones-only spatial audio, and crash-recovery termination.
 - Property-based testing (`std.Tape`) covering `.env` injection rejection, `DXVK_CONFIG` merging, VDF span preservation, and PII redaction, plus `@budget` checks and `blood profile` hot-path tracking.
 - Native Blood terminal UI (`sap tui`, `pkg/tui`, EN + RU) with 4 tabs (Games, Machine DB, Doctor, Telemetry), live EN/RU toggle (`L`), and DB Diff view (`D`).
-- `schemas/rules.schema.json` and root `Makefile` (`build`, `check`, `test`, `verify`, `profile`, `db-sync`, `install`, `bench`).
+- `schemas/rules.schema.json`, root `Makefile` (`build`, `check`, `test`, `verify`, `profile`, `db-sync`, `install`, `bench`), and Blood `0.0.24` Ubuntu CI workflow (`.github/workflows/ci.yml`) with `blood lint` enforced in `scripts/check.sh`.
 
 ### Changed
 - Replaced monolithic Bash/Python `bin/*` launchers with thin dispatch shims to `sap` (keeping `bin/steam-net-boost` minimal and auditable).
 - Refactored `bin/steam-auto-ui` into a lean **EN + RU only** PyQt6/PySide6 frontend backed 100% by `sap` and `machine.db`, removing duplicated policy logic and 24 unused UI languages.
 - Pruned 24 non-EN/RU guides under `docs/i18n/`, retaining canonical `docs/USER_GUIDE.md` (EN) and `docs/i18n/cis/USER_GUIDE.ru.md` (RU).
-- Enforced strict fail-open game launches with formatted CLI error boundary (`sap.main`) and host-tool security boundary (`curl`/`gh` + `sha512sum`, never Blood `pkg/tls` or `std.crypto`).
+- Enforced strict fail-open game launches with formatted CLI error boundary (`sap.main`), explicit fail-open lint allowlist (`blood/blood-lint.json` documented in `docs/ARCHITECTURE.md`), and host-tool security boundary (`curl`/`gh` + `sha512sum`, never Blood `pkg/tls` or `std.crypto`).
+
+### Breaking / Packaging Notes
+- Building from source now requires **Blood `0.0.24`** and **Clang 16+** (with `lld` recommended).
+- Localization for UI and translated user guides is streamlined to **English** and **Russian** only.
+- Existing Steam Launch Options (`steam-auto-run %command%`, `vr-run %command%`) remain drop-in compatible via `argv[0]` symlinks to `sap`.
 
 ## [2.7.2] - 2026-12-24
 
@@ -213,7 +223,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 - Initial release: `steam-auto-run`, `steam-auto-detect`, and `steam-auto-sync` with a CachyOS system doctor, self-healing launch profiles, FSR 4 detection, Steam library sync, and CI.
 
-[Unreleased]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.6.1...HEAD
+[Unreleased]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.7.2...v3.0.0
+[2.7.2]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.7.1...v2.7.2
+[2.7.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.7.0...v2.7.1
+[2.7.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.6.1...v2.7.0
 [2.6.1]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.6.0...v2.6.1
 [2.6.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/Renaus-FI/steam-auto-profiler/compare/v2.4.5...v2.5.0

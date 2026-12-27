@@ -253,7 +253,7 @@ priv fn parse_pw_dump_summary(dump: str, mut info: AudioInfo) {
             } else { "" }
             let meta_opt = obj.opt_field("metadata") catch { _ => .None }
             if meta_opt is .Some(arr_in) {
-                let arr = arr_in.clone()
+                let arr = arr_in
                 while true {
                     let me = arr.next_elem() catch { _ => break }
                     let .Some(item) = me else { break }
@@ -531,7 +531,7 @@ pub fn find_steam_roots(home: str, data_home: str) -> Vec<str> needs { std.sys.F
 pub fn discover_library_paths(steam_root: str) -> Vec<str> needs { std.sys.Fs } {
     let libs: Vec<str> = []
     if steam_root.is_empty() { return libs }
-    sap_core.vec_push_unique(mut libs, steam_root.clone())
+    sap_core.vec_push_unique(mut libs, steam_root)
     let lf = std.sys.Fs.read_text("${steam_root}/steamapps/libraryfolders.vdf") catch { _ => return libs }
     let parsed = sap_core.parse_library_folders_vdf(lf)
     for p in move parsed {

@@ -443,9 +443,9 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "AMD_VULKAN_ICD", "RADV")
         env_set_kv(mut env, "LIBVA_DRIVER_NAME", "radeonsi")
         env_set_kv(mut env, "VDPAU_DRIVER", "radeonsi")
-        env_set_kv(mut env, "__EGL_VENDOR_LIBRARY_FILENAMES", m.egl_vendor_mesa_path.clone())
+        env_set_kv(mut env, "__EGL_VENDOR_LIBRARY_FILENAMES", m.egl_vendor_mesa_path)
         if !m.gpu_select_token.is_empty() {
-            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token.clone())
+            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token)
             add_trace(mut plan, "gpu", "MESA_VK_DEVICE_SELECT", m.gpu_select_token.clone(), "machine.db", "discrete GPU pin")
         }
     }
@@ -510,7 +510,7 @@ pub fn resolve_launch_plan(
     } else if !keep_overlay {
         env_set_kv(mut env, "LD_PRELOAD", "")
     } else if !ov.caller_ld_preload.is_empty() {
-        env_set_kv(mut env, "LD_PRELOAD", ov.caller_ld_preload.clone())
+        env_set_kv(mut env, "LD_PRELOAD", ov.caller_ld_preload)
     }
 
     // AFMF / LSFG / Anti-Lag / vkBasalt.
@@ -562,7 +562,7 @@ pub fn resolve_launch_plan(
         if dv == "PROTON_ENABLE_MEDIACONV" && !ov.caller_enable_mediaconv.is_empty() {
             continue
         }
-        vec_push_unique(mut unset, dv.clone())
+        vec_push_unique(mut unset, dv)
     }
 
     // Strict Native Linux isolation: zero PROTON_*/WINE_*/DXVK_*/VKD3D_*/WAYLANDDRV_* leaks.
@@ -694,7 +694,7 @@ pub fn resolve_launch_plan(
             env_set_kv(mut env, "PROTON_FSR4_RDNA3_UPGRADE", "1")
         }
         if !ov.fsr4_model.is_empty() {
-            env_set_kv(mut env, "PROTON_FSR4_MODEL", ov.fsr4_model.clone())
+            env_set_kv(mut env, "PROTON_FSR4_MODEL", ov.fsr4_model)
             // Issue #364: strip conflicting wmma_rdna3_workaround when explicit FSR4 model is selected.
             if !ov.caller_dxil_spirv_config.is_empty() {
                 let stripped = strip_csv_token(ov.caller_dxil_spirv_config, "wmma_rdna3_workaround")
@@ -789,7 +789,7 @@ pub fn resolve_launch_plan(
         let cap_val = if use_afmf { plan.afmf_vrr_cap } else { vrr_cap }
         let cap_str = ""
         std.text.push_u64(mut cap_str, cap_val.to_u64())
-        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str.clone())
+        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str)
         env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str)
         env_set_kv(mut env, "DXVK_FRAME_PACE", "low-latency-vrr")
     }
@@ -892,18 +892,18 @@ pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
     if m.gpu_vendor == .Amd {
         env_set_kv(mut env, "AMD_VULKAN_ICD", "RADV")
         if !m.gpu_select_token.is_empty() {
-            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token.clone())
+            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token)
         }
     }
     let ro_paths: Vec<str> = []
     let slr_dir = if !m.data_home.is_empty() { "${m.data_home}/wivrn-slr" } else { "" }
     if !slr_dir.is_empty() {
-        env_set_kv(mut env, "LD_LIBRARY_PATH", slr_dir.clone())
+        env_set_kv(mut env, "LD_LIBRARY_PATH", slr_dir)
         vec_push_unique(mut ro_paths, slr_dir)
     }
     if !m.vr_openvr_compat.is_empty() {
-        env_set_kv(mut env, "VR_OVERRIDE", m.vr_openvr_compat.clone())
-        vec_push_unique(mut ro_paths, m.vr_openvr_compat.clone())
+        env_set_kv(mut env, "VR_OVERRIDE", m.vr_openvr_compat)
+        vec_push_unique(mut ro_paths, m.vr_openvr_compat)
     }
     if !m.config_home.is_empty() {
         vec_push_unique(mut ro_paths, "${m.config_home}/openvr")
@@ -915,7 +915,7 @@ pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
         env_set_kv(mut env, "PRESSURE_VESSEL_FILESYSTEMS_RW", "${m.runtime_dir}/wivrn")
     }
     if !m.vr_openxr_runtime.is_empty() {
-        env_set_kv(mut env, "XR_RUNTIME_JSON", m.vr_openxr_runtime.clone())
+        env_set_kv(mut env, "XR_RUNTIME_JSON", m.vr_openxr_runtime)
     }
     env_sort(mut env)
     plan.env_set = env

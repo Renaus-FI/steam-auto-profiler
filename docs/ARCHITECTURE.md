@@ -80,6 +80,7 @@ Stored at `${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/machine.db`
 
 - **Host-Tool Security Boundary:** Blood's pre-alpha `pkg/tls` and `std.crypto` are never imported or used for HTTPS downloads, GitHub API queries, or checksum verification. `steam-auto-proton-update` invokes host `curl`, `gh`, and `sha512sum` via typed `std.sys.Process` effects.
 - **Formatted Error Boundary & Fail-Open Launch:** `sap.main` catches all `std.sys.IoError` errors and formats clear messages instead of emitting bare error type names. `cmd_run` degrades gracefully to in-memory `minimal_fallback_facts` if SQLite, PipeWire, or `kscreen-doctor` fails so a profiling error never blocks game execution.
+- **Explicit Fail-Open Lint Policy (`blood/blood-lint.json`):** `silent_catch`, `empty_catch_swallow`, and `silent_try_discard` are explicitly allowed because optional OS, sysfs, JSON (`pw-dump`, `kscreen-doctor`, `vulkaninfo`), and SQLite probes intentionally fall back to safe defaults without aborting game launches. All other Blood checks, lint warnings, and `pkg/verify` formal proofs remain strictly enforced in `./scripts/check.sh`.
 - **VDF Safety:** `steam-auto-sync` refuses all writes while Steam is running and reads `shortcuts.vdf` strictly read-only. Span edits modify only `LaunchOptions` values byte-for-byte.
 - **Zero Hardcoded PII or Machine Constants:** All host paths use `$HOME` / `$XDG_*` / `Path.home()`, and all hardware/sink names are discovered dynamically into `machine.db`.
 

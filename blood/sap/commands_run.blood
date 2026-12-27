@@ -304,16 +304,16 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
         crashed,
         elapsed_secs,
         exit_code.to_i32(),
-        reason.clone(),
+        reason,
         plan.stage1_experimental_active,
-        plan.proton_version.clone(),
-        mf.mesa_version.clone(),
+        plan.proton_version,
+        mf.mesa_version,
         now_epoch_u64(),
     )
     let log_dir = "${paths.state_home}/steam-auto-profiler"
     let _ = try std.sys.Fs.make_dir_all(log_dir)
     let summary = "appid=${plan.appid} class=${plan.game_class} elapsed=${elapsed_secs}s exit=${exit_code} crashed=${crashed} reason=${reason} recovery_stage=${next_rec.stage}\n"
-    let _ = try write_text_atomic("${log_dir}/last-launch.log", summary.clone())
+    let _ = try write_text_atomic("${log_dir}/last-launch.log", summary)
     if !plan.appid.is_empty() {
         let _ = try write_text_atomic("${log_dir}/last-${plan.appid}.log", summary)
     }
@@ -324,10 +324,10 @@ pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [s
             let _ = try sap_db.record_launch_telemetry(
                 plan.appid, plan.game_name, plan.game_class,
                 plan.policy_time_us.to_i64(), elapsed_secs.to_i64(),
-                exit_code.to_i64(), crashed, reason.clone(), next_rec.stage.to_i64(), now_s,
+                exit_code.to_i64(), crashed, reason, next_rec.stage.to_i64(), now_s,
             )
             if crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes {
-                let _ = try sap_db.save_recovery_state(next_rec.clone(), now_s)
+                let _ = try sap_db.save_recovery_state(next_rec, now_s)
             }
             true
         }

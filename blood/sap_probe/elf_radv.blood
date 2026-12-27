@@ -30,12 +30,12 @@ pub fn simd_find_slice(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
         if hit >= limit {
             return .None
         }
-        let matched: bool = true
-        for k in 1..nlen {
+        let matched: bool = for k in 1..nlen {
             if haystack[hit + k] != needle[k] {
-                matched = false
-                break
+                break false
             }
+        } else {
+            true
         }
         if matched {
             return .Some(hit)
@@ -185,7 +185,7 @@ test "elf_radv scans synthetic ELF bytes using SIMD" {
         let bytes = std.bytes.Bytes.into_vec(move b)
         std.sys.Fs.make_dir_all("/usr/lib")?
         std.sys.Fs.make_dir_all("/usr/lib32")?
-        std.sys.Fs.write("/usr/lib/libvulkan_radeon.so", bytes.clone())?
+        std.sys.Fs.write("/usr/lib/libvulkan_radeon.so", bytes)?
         std.sys.Fs.write("/usr/lib32/libvulkan_radeon.so", bytes)?
         let caps = probe_radv_elf("/usr/lib/libvulkan_radeon.so", "/usr/lib32/libvulkan_radeon.so")
         assert caps.ok_64 && caps.ok_32

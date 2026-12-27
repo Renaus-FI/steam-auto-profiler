@@ -6,14 +6,15 @@
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
+[![Release](https://img.shields.io/github/v/release/Renaus-FI/steam-auto-profiler?label=release)](https://github.com/Renaus-FI/steam-auto-profiler/releases/latest)
 [![License: MIT](https://img.shields.io/github/license/Renaus-FI/steam-auto-profiler)](LICENSE)
 <br>
 [![Platform](https://img.shields.io/badge/platform-CachyOS%20%7C%20Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](docs/USER_GUIDE.md)
 [![Blood](https://img.shields.io/badge/Blood-0.0.24-E63946)](blood/workspace.blood)
 [![SQLite](https://img.shields.io/badge/Machine%20DB-pkg%2Fbsqlite-003B57?logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md)
-[![GUI](https://img.shields.io/badge/UI-EN%20%7C%20RU%20(TUI%20%2B%20Qt6)-41CD52)](bin/steam-auto-ui)
+[![UI](https://img.shields.io/badge/UI-EN%20%7C%20RU%20(sap%20tui%20%2B%20Qt6)-41CD52)](bin/steam-auto-ui)
 
-[Quick Start](#quick-start) · [Features](#features) · [Architecture](#architecture--machine-db) · [User Guide](docs/USER_GUIDE.md) · [Русское руководство](docs/i18n/cis/USER_GUIDE.ru.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [FAQ](docs/FAQ.md) · [Security](SECURITY.md)
+[Quick Start](#quick-start) · [Benchmarks](#benchmarks) · [Features](#features) · [Control Center](#control-center) · [Architecture](#architecture--machine-db) · [User Guide](docs/USER_GUIDE.md) · [Русское руководство](docs/i18n/cis/USER_GUIDE.ru.md) · [Troubleshooting](docs/TROUBLESHOOTING.md) · [FAQ](docs/FAQ.md) · [Security](SECURITY.md)
 
 </div>
 
@@ -27,19 +28,40 @@ Nothing about the host workstation is hardcoded in source code: `sap db sync` di
 
 ```mermaid
 flowchart TD
-    S["Steam Launch Options: steam-auto-run %command%"] --> SH["Multi-call argv[0] symlink -> sap (Blood native binary)"]
-    V["VR titles: vr-run %command%"] --> SH
-    SH --> DB["machine.db (SQLite via pkg/bsqlite) + lazy mtime fingerprint check"]
-    DB --> P["sap_core Policy Engine (pure, caps: [], pkg/verify proved)"]
-    P --> N["Native Linux: strip PROTON_ / WINE_ / DXVK_ / VKD3D_ / WAYLANDDRV_ vars"]
+    S["Steam %command% (steam-auto-run / vr-run)"] --> SAP["sap Multi-Call Native Blood Binary (argv[0] symlinks)"]
+    SAP --> DB["machine.db (SQLite via pkg/bsqlite) + Lazy mtime Fingerprint"]
+    DB --> PR["Probes: ELF64 ∩ ELF32 RADV · PipeWire Graph · Display HDR/VRR · Pacman"]
+    PR --> P["Policy & Conflict Solver (sap_core, caps: []) + pkg/verify Invariants"]
+    P --> N["Native Linux: strip PROTON_ / WINE_ / DXVK_ / VKD3D_ / WAYLANDDRV_"]
     P --> B["Bleeding-Edge Auto: Wayland, HDR, PipeWire, NTSync, RADV, FSR4, low-latency"]
     P --> AC["Anti-Cheat: ban-safe subset (no OptiScaler, MLFG, AFMF, async DXVK)"]
-    P --> VR["VR Isolation: scrub flatscreen HDR/VRR/low-latency; OpenXR/WiVRn/xrizer"]
-    N & B & AC & VR --> E["Fail-Open Exec: game-performance / powerprofilesctl / direct"]
+    P --> VR["VR Isolation: scrub flatscreen HDR/VRR/low-latency; OpenXR / WiVRn / xrizer"]
+    N & B & AC & VR --> E["Fail-Open Execution (game-performance / powerprofilesctl / direct)"]
     E --> H{"Fast crash or amdgpu ring timeout?"}
     H -- "yes" --> SHL["3-Stage Self-Healing in machine.db (auto-expires on Mesa/Proton upgrade)"]
-    H -- "no, clean >= 120s" --> OK["Reset crash counter, record telemetry"]
+    H -- "no, clean >= 120s" --> OK["Reset crash counter & record telemetry"]
 ```
+
+---
+
+## Benchmarks
+
+Measured on a Linux desktop with `make bench` (`./build/sap run --dry-run --json 1091500`):
+
+| Metric | Value | Notes |
+| --- | --- | --- |
+| Warm launch resolution | **62.8 ms → 12.2 ms** | Cached `machine.db` + lazy mtime checks (`~5.1x` faster than v2.x) |
+| Policy & conflict solver | **16–18 µs** | Pure `sap_core` (`caps: []`, zero heap/IO surprises) |
+| External shared libraries | **`libc.so.6`, `libm.so.6` only** | Pure-Blood `pkg/bsqlite` — zero `libsqlite3` runtime dependency |
+| Formal verification | **`PolicySafetyModel` + `RecoveryModel`** | Exhaustive `pkg/verify` exploration + `verify.breaks` mutation gate |
+
+---
+
+## Control Center
+
+`sap tui` provides a native Blood terminal UI (`pkg/tui`), while `bin/steam-auto-ui` offers a lean **EN + RU** PyQt6/PySide6 GUI backed 100% by `sap` and `machine.db`:
+
+![Steam Auto-Profiler v3.0 Control Center (EN/RU PyQt6 UI with synthetic mock data)](docs/assets/steam-auto-ui.png)
 
 ---
 
@@ -78,7 +100,7 @@ flowchart TD
 
 ### 1. Build & Install (User-Space, Zero `sudo`)
 
-Requirements: Blood `0.0.24+` (`~/.blood/bin/blood`), Clang 16+, SQLite3 runtime library, and standard Linux user tools (`curl`/`gh`, `sha512sum`, `python3` only if running the optional Qt6 GUI).
+Requirements: Blood `0.0.24+` (`~/.blood/bin/blood`), Clang 16+, and standard Linux user tools (`curl`/`gh`, `sha512sum`, `python3` only if running the optional Qt6 GUI). `sap` embeds pure-Blood `pkg/bsqlite`, so there is **zero `libsqlite3` runtime dependency** (only `libc` and `libm`).
 
 ```bash
 make build

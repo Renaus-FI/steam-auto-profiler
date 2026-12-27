@@ -62,12 +62,12 @@ body:
     id: gpu
     attributes:
       label: GPU & Mesa version
-      placeholder: "RX 9070 XT, mesa-git 27.0"
+      placeholder: "e.g. AMD RDNA 3/4, Mesa RADV 27.0"
   - type: input
     id: version
     attributes:
       label: steam-auto-profiler version
-      placeholder: "v2.5.0 or output of `git describe --tags`"
+      placeholder: "v3.0.0 or output of `sap version`"
   - type: textarea
     id: doctor
     attributes:
@@ -83,9 +83,10 @@ body:
     validations:
       required: true
   - type: textarea
-    id: last-log
+    id: diag
     attributes:
-      label: "`steam-auto-run --last-log <APPID>` output (optional)"
+      label: "`steam-auto-run --export-diag <APPID>` output (optional)"
+      description: Automatically PII-redacted diagnostic bundle (paths, Steam64 IDs, emails, MACs, private IPs, and sink names). Also inspectable via `sap tui` or the Qt6 UI (`steam-auto-ui`).
       render: shell
   - type: checkboxes
     id: checks

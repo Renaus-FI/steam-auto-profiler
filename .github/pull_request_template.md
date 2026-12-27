@@ -4,10 +4,10 @@
 
 ## Type of change
 
-- [ ] Feature
+- [ ] Feature (`blood/`, `sap`, `machine.db`, `sap tui`, or UI)
 - [ ] Bug fix
 - [ ] Compatibility / anti-cheat / per-game guardrail
-- [ ] Documentation / i18n
+- [ ] Documentation (EN + RU)
 - [ ] CI / maintenance
 
 ## Related issue
@@ -16,11 +16,9 @@
 
 ## Checklist
 
-- [ ] `shellcheck` passes on all shebang-detected shell scripts (`bin/*`, `install.sh`)
-- [ ] `python3 -m py_compile bin/steam-auto-sync bin/steam-auto-ui tests/*.py` passes
-- [ ] `python3 -m unittest discover -s tests -v` passes
-- [ ] `./bin/steam-auto-ui --check` and `./bin/steam-auto-run --doctor` run cleanly
-- [ ] No hardcoded `/home/<user>` paths (use `$HOME`, `$XDG_*`, or `Path.home()`; tests may only use `/home/user`)
+- [ ] `cd blood && blood check && blood lint && blood test` passes (0 errors, 0 warnings, `pkg/verify` proofs green)
+- [ ] `./scripts/check.sh` passes end-to-end (including `shellcheck -x`, `py_compile`, `share/rules.json` schema, isolated `install.sh`, and smoke checks)
+- [ ] Privacy audit clean: zero hardcoded `/home/<user>`, usernames, emails, Steam64 IDs, private IPs/MACs, or static hardware/audio sink names
 - [ ] No tracked `__pycache__/`, `*.pyc`, or `*.pyo`
-- [ ] Docs updated (and `docs/i18n` if the change is user-facing)
+- [ ] Docs updated (canonical EN docs under `docs/` and Russian guide `docs/i18n/cis/USER_GUIDE.ru.md` only)
 - [ ] Code, comments, and commit messages are in English

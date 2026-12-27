@@ -338,7 +338,7 @@ pub fn cmd_clean_shaders(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { 
     0
 }
 
-pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let report_only: bool = false
     let dry_run: bool = false
     let sanitize: bool = false
@@ -452,12 +452,12 @@ pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [
         for si in 0..spans.len() {
             let sp = spans[si]
             let is_ign = sap_core.vec_has_str(ignored.view_of(), sp.appid)
-            let is_vr: bool = false
-            for gi in 0..games.len() {
+            let is_vr: bool = for gi in 0..games.len() {
                 if games[gi].appid == sp.appid && games[gi].is_vr {
-                    is_vr = true
-                    break
+                    break true
                 }
+            } else {
+                false
             }
             let target = sap_core.compute_synced_launch_options(sp.current_value, is_vr, is_ign, remove_mode, migrate_cachy, sanitize)
             if report_only {

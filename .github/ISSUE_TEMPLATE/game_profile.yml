@@ -73,8 +73,8 @@ body:
   - type: textarea
     id: inspect
     attributes:
-      label: "`steam-auto-detect --inspect --json <APPID>` output"
-      render: json
+      label: "`steam-auto-run --explain <APPID>` or `steam-auto-detect --inspect --json <APPID>` output"
+      render: text
   - type: checkboxes
     id: checks
     attributes:

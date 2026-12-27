@@ -17,14 +17,14 @@ if bad:
 print("OK: zero tracked bytecode")
 PY
 
-echo "=== [2/9] Blood workspace check, formal verification & unit tests ==="
+echo "=== [2/9] Blood workspace check, lint, formal verification & unit tests ==="
 if command -v blood >/dev/null 2>&1; then
-    (cd blood && blood check && blood test)
-    if [[ ! -x build/sap ]]; then
+    (cd blood && blood check && blood lint && blood test)
+    if [[ ! -x build/sap ]] || [[ -n "$(find blood -name '*.blood' -newer build/sap -print -quit 2>/dev/null)" ]]; then
         mkdir -p build
         (cd blood && blood build sap.main --release -o ../build/sap)
     fi
-    echo "OK: Blood check, tests, pkg/verify proofs, and release build passed"
+    echo "OK: Blood check, lint, tests, pkg/verify proofs, and release build passed"
 else
     echo "FAIL: blood compiler not found in PATH" >&2
     exit 1

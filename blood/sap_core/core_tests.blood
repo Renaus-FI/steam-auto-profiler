@@ -120,3 +120,64 @@ flags = ["PROTON_SPATIAL_SOUND", "PROTON_ENABLE_HDR", "PROTON_LOG", "PROTON_FUTU
     assert rep.unknown_new_keys.len() == 1
     assert rep.unknown_new_keys[0] == "PROTON_FUTURE_MAGIC_2027"
 }
+
+test "catalog parsers handle AWACY JSON, UMU CSV, ProtonDB JSON, and Ludusavi YAML" {
+    let awacy_raw = r#"[
+        {"name": "Shooter A", "status": "Supported", "anticheats": ["Easy Anti-Cheat", "AnyBrain"], "storeIds": {"steam": "2073850"}},
+        {"name": "Epic Only", "status": "Running", "anticheats": ["Easy Anti-Cheat"], "storeIds": {"epic": {"slug": "foo"}}}
+    ]"#
+    let awacy = parse_awacy_json(awacy_raw)
+    assert awacy.len() == 1
+    assert awacy[0].steam_appid == "2073850"
+    assert awacy[0].anticheats == "Easy Anti-Cheat, AnyBrain"
+    assert awacy[0].status == "Supported"
+
+    let umu_raw = "TITLE,STORE,CODENAME,UMU_ID\n\"Game, Deluxe\",gog,12345,umu-1091500\nGrand Theft Auto V,egs,abc,umu-271590\n"
+    let umu = parse_umu_csv(umu_raw)
+    assert umu.len() == 2
+    assert umu[0].title == "Game, Deluxe"
+    assert umu[0].umu_id == "umu-1091500"
+
+    let pdb_raw = r#"{"tier": "gold", "trendingTier": "platinum", "confidence": "strong", "total": 2833}"#
+    let pdb = parse_protondb_summary("1091500", pdb_raw)
+    assert pdb is .Some(p) && p.tier == "gold" && p.trending_tier == "platinum" && p.total_reports == 2833
+
+    let yaml = """
+---
+"Alien: Isolation":
+  steam:
+    id: 214490
+Cyberpunk 2077:
+  cloud:
+    steam: true
+  steam:
+    id: 1091500
+"Other Game":
+  steam:
+    id: 999
+"""
+    let (total, matched) = parse_ludusavi_manifest_for_appids(yaml, ["214490", "1091500"])
+    assert total == 3
+    assert matched.len() == 2
+    assert sanitize_backup_dirname("Alien: Isolation") == "Alien_ Isolation"
+    assert parse_ludusavi_backup_path("backup:\n  path: /home/user/Backups/saves\n") == "/home/user/Backups/saves"
+}
+
+test "vdf migrate-to-sap rewrites legacy wrappers cleanly" {
+    assert compute_synced_launch_options_v4("steam-auto-run %command%", false, false, false, false, true, true) == "sap run %command%"
+    assert compute_synced_launch_options_v4("vr-run %command%", true, false, false, false, true, true) == "sap vr %command%"
+    assert compute_synced_launch_options_v4("FOO=1 steam-auto-run %command%", false, false, false, false, true, true) == "FOO=1 sap run %command%"
+    assert compute_synced_launch_options_v4("", false, false, false, false, true, true) == "sap run %command%"
+    assert compute_synced_launch_options_v4("", true, false, false, false, true, true) == "sap vr %command%"
+    assert compute_synced_launch_options_v4("sap run %command%", false, true, false, false, false, false) == ""
+    assert compute_synced_launch_options_v4("sap vr %command%", true, false, true, false, false, false) == "%command%"
+}
+
+test "validate_rules_json_strict catches schema violations" {
+    let schema = r#"{"required": ["schema_version", "managed_proton_vars", "retired_proton_vars", "per_appid_rules"]}"#
+    let good = r#"{"schema_version": 1, "managed_proton_vars": ["PROTON_A"], "retired_proton_vars": ["PROTON_B"], "per_appid_rules": {"100": {"name": "Ok"}}}"#
+    assert validate_rules_json_strict(good, schema).is_empty()
+    let bad = r#"{"schema_version": 2, "managed_proton_vars": ["PROTON_X"], "retired_proton_vars": ["PROTON_X"], "per_appid_rules": {"abc": {}, "100": {"affected_version_regex": "1.0"}}}"#
+    let errs = validate_rules_json_strict(bad, schema)
+    assert errs.len() >= 3
+}

@@ -1,0 +1,177 @@
+namespace sap_probe
+
+// Strictly read-only compatdata/shadercache disk-usage scanner and orphan reporter.
+// NEVER deletes any directory or touches protected/non-Steam prefixes.
+
+/// Load user-configured protected prefix IDs from env + config file.
+pub fn load_protected_prefixes(paths: HostPaths) -> Set<str> needs { std.sys.Env, std.sys.Fs } {
+    let out: Set<str> = Set.new<str>()
+    let _ = out.insert("0")
+    let env_raw = std.sys.Env.var_non_empty("SAP_PROTECTED_PREFIXES") ?? ""
+    if !env_raw.is_empty() {
+        let cleaned = env_raw.replace(",", " ")
+        let toks = cleaned.split(" ")
+        for t in move toks {
+            let aid = sap_core.normalize_appid(t)
+            if !aid.is_empty() {
+                let _ = out.insert(aid)
+            }
+        }
+    }
+    let cfg_path = "${paths.config_home}/steam-auto-profiler/protected_prefixes.txt"
+    let cfg_txt = std.sys.Fs.read_text(cfg_path) catch { _ => "" }
+    if !cfg_txt.is_empty() {
+        let lines = cfg_txt.replace("\r\n", "\n").split("\n")
+        for raw in move lines {
+            let line = raw.trim()
+            if line.is_empty() || line.starts_with("#") { continue }
+            let aid = sap_core.normalize_appid(line)
+            if !aid.is_empty() {
+                let _ = out.insert(aid)
+            }
+        }
+    }
+    out
+}
+
+/// Bounded recursive directory byte counter (never follows symlinks).
+pub fn dir_size_bytes_bounded(root: str, max_depth: u64, max_entries: u64) -> i64 needs { std.sys.Fs } {
+    let seen: u64 = 0
+    dir_size_rec(root, 0, max_depth, max_entries, mut seen)
+}
+
+priv fn dir_size_rec(dir: str, depth: u64, max_depth: u64, max_entries: u64, mut seen: u64) -> i64 needs { std.sys.Fs } {
+    if depth > max_depth || seen >= max_entries {
+        return 0
+    }
+    let entries = std.sys.Fs.list(dir) catch { _ => return 0 }
+    let total: i64 = 0
+    for i in 0..entries.len() {
+        if seen >= max_entries {
+            break
+        }
+        seen += 1
+        let e = entries[i]
+        let full = "${dir}/${e.name}"
+        let st = std.sys.Fs.lstat(full) catch { _ => continue }
+        match st.kind {
+            .Symlink => ()
+            .Dir => total += dir_size_rec(full, depth + 1, max_depth, max_entries, mut seen)
+            .File => total += st.len.to_i64()
+            _ => ()
+        }
+    }
+    total
+}
+
+/// Scan compatdata and shadercache across all Steam libraries (strictly read-only).
+pub fn probe_storage_prefixes(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+    steam_root: str,
+    installed_games: [sap_core.GameFacts],
+    now_s: i64,
+) -> Vec<sap_db.StoragePrefixRow> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<sap_db.StoragePrefixRow> = []
+    if steam_root.is_empty() {
+        return out
+    }
+    let protected = load_protected_prefixes(paths)
+    for i in 0..reg.ignored_appids.len() {
+        let _ = protected.insert(reg.ignored_appids[i].clone())
+    }
+    let installed_map: Map<str, str> = Map.new<str, str>()
+    for i in 0..installed_games.len() {
+        let g = installed_games[i]
+        installed_map.insert(g.appid.clone(), g.name.clone())
+        if g.is_non_steam {
+            let _ = protected.insert(g.appid.clone())
+        }
+    }
+
+    let libs = discover_library_paths(steam_root)
+    let compat_map: Map<str, (str, i64)> = Map.new<str, (str, i64)>()
+    let shader_map: Map<str, (str, i64)> = Map.new<str, (str, i64)>()
+    let all_ids: Vec<str> = []
+
+    for li in 0..libs.len() {
+        let compat_dir = "${libs[li]}/steamapps/compatdata"
+        let c_entries = std.sys.Fs.list(compat_dir) catch { _ => [] }
+        for ei in 0..c_entries.len() {
+            let aid = sap_core.normalize_appid(c_entries[ei].name)
+            if aid.is_empty() { continue }
+            let full = "${compat_dir}/${c_entries[ei].name}"
+            let sz = dir_size_bytes_bounded(full, 12, 8000)
+            compat_map.insert(aid.clone(), (full, sz))
+            sap_core.vec_push_unique(mut all_ids, aid)
+        }
+        let shader_dir = "${libs[li]}/steamapps/shadercache"
+        let s_entries = std.sys.Fs.list(shader_dir) catch { _ => [] }
+        for ei in 0..s_entries.len() {
+            let aid = sap_core.normalize_appid(s_entries[ei].name)
+            if aid.is_empty() { continue }
+            let full = "${shader_dir}/${s_entries[ei].name}"
+            let sz = dir_size_bytes_bounded(full, 8, 4000)
+            shader_map.insert(aid.clone(), (full, sz))
+            sap_core.vec_push_unique(mut all_ids, aid)
+        }
+    }
+
+    for i in 0..all_ids.len() {
+        let aid = all_ids[i]
+        let (c_path, c_bytes) = compat_map.lookup(aid) ?? ("", 0i64)
+        let (s_path, s_bytes) = shader_map.lookup(aid) ?? ("", 0i64)
+        let name_opt = installed_map.lookup(aid)
+        let is_inst = name_opt is .Some(_)
+        let gname = name_opt ?? ""
+        // Any AppID >= 2^31 (0x80000000) is a Non-Steam shortcut / custom prefix and is ALWAYS protected.
+        let aid_num = std.num.parse_u64(aid) catch { _ => 0 }
+        let is_nonsteam_range = aid_num >= 2147483648u64
+        let is_prot = protected.contains(aid) || is_nonsteam_range
+        let is_orphan = !is_inst && !is_prot && c_bytes > 0
+        out.push(sap_db.StoragePrefixRow {
+            appid: aid.clone()
+            game_name: gname
+            compatdata_bytes: c_bytes
+            shadercache_bytes: s_bytes
+            is_installed: if is_inst { 1 } else { 0 }
+            is_protected: if is_prot { 1 } else { 0 }
+            is_orphan: if is_orphan { 1 } else { 0 }
+            compat_path: c_path
+            shader_path: s_path
+            updated_at: now_s
+        })
+    }
+
+    out.sort_by { a, b =>
+        let ta = a.compatdata_bytes + a.shadercache_bytes
+        let tb = b.compatdata_bytes + b.shadercache_bytes
+        if ta > tb { .Less } else if ta < tb { .Greater } else { .Equal }
+    }
+    out
+}
+
+test "storage_probe flags uninstalled normal prefix as orphan and protects non-steam range" {
+    provide { std.sys.MemFs, std.sys.SystemEnv } {
+        std.sys.Fs.make_dir_all("/steam/steamapps/compatdata/12345")?
+        std.sys.write_text("/steam/steamapps/compatdata/12345/pfx", "abcdef")?
+        std.sys.Fs.make_dir_all("/steam/steamapps/compatdata/3368955989")?
+        std.sys.write_text("/steam/steamapps/compatdata/3368955989/save", "precious-save")?
+        std.sys.Fs.make_dir_all("/steam/steamapps/compatdata/1091500")?
+        std.sys.write_text("/steam/steamapps/compatdata/1091500/pfx", "1234")?
+        let paths = HostPaths {
+            home: "/home/user", config_home: "/home/user/.config", data_home: "/home/user/.local/share",
+            state_home: "/home/user/.local/state", cache_home: "/home/user/.cache", runtime_dir: "",
+            path_env: "", db_path: "", rules_path: "", local_rules_path: "",
+        }
+        let installed = [sap_core.GameFacts { appid: "1091500", name: "Sample Installed" }]
+        let rows = probe_storage_prefixes(paths, sap_core.default_rules(), "/steam", installed, 1000)
+        assert rows.len() == 3
+        for i in 0..rows.len() {
+            let r = rows[i]
+            if r.appid == "12345" { assert r.is_orphan == 1 && r.is_protected == 0 }
+            if r.appid == "3368955989" { assert r.is_orphan == 0 && r.is_protected == 1 }
+            if r.appid == "1091500" { assert r.is_orphan == 0 && r.is_installed == 1 }
+        }
+    }
+}

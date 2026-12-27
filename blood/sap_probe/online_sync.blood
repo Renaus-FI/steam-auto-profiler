@@ -1,0 +1,302 @@
+namespace sap_probe
+
+// Online game intelligence catalog sync using strictly host `curl` with HTTPS-only
+// `--proto =https`, explicit timeouts, and HTTP ETag / If-None-Match caching.
+// NEVER uses Blood's unaudited pkg/tls or std.crypto.
+
+pub const AWACY_URL: str = "https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/master/games.json"
+pub const UMU_URL: str = "https://raw.githubusercontent.com/Open-Wine-Components/umu-database/main/umu-database.csv"
+pub const LUDUSAVI_URL: str = "https://raw.githubusercontent.com/mtkennerly/ludusavi-manifest/master/data/manifest.yaml"
+pub const PROTONDB_TTL_SECS: i64 = 7 * 24 * 3600
+
+@derive(Show, std.Json)
+pub struct OnlineSyncReport {
+    pub elapsed_ms: u64 = 0
+    pub awacy_status: str = "skipped"
+    pub awacy_count: u64 = 0
+    pub umu_status: str = "skipped"
+    pub umu_count: u64 = 0
+    pub protondb_fetched: u64 = 0
+    pub protondb_cached: u64 = 0
+    pub ludusavi_status: str = "skipped"
+    pub ludusavi_total: u64 = 0
+    pub save_coverage_count: u64 = 0
+    pub save_backed_up_count: u64 = 0
+}
+
+priv struct FetchResult {
+    pub http_code: i64
+    pub etag: str
+    pub body_path: str
+    pub ok: bool
+}
+
+priv fn parse_etag_from_headers(headers: str) -> str {
+    let lines = headers.replace("\r\n", "\n").split("\n")
+    let last_etag = ""
+    for raw in move lines {
+        let low = sap_core.to_ascii_lower(raw)
+        if low.starts_with("etag:") {
+            let v = raw[5..raw.len()].trim()
+            if !v.is_empty() {
+                last_etag = v
+            }
+        }
+    }
+    last_etag
+}
+
+/// Download a URL to `out_body` via host `curl` with HTTPS-only enforcement and optional ETag.
+priv fn curl_fetch_etag(
+    url: str,
+    etag: str,
+    hdr_path: str,
+    body_path: str,
+    timeout_secs: u64,
+) -> FetchResult needs { std.sys.Process, std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(hdr_path)
+    let _ = try std.sys.Fs.remove(body_path)
+    let cmd = std.sys.command("curl")
+    let args: Vec<str> = [
+        "-sSL",
+        "--proto", "=https",
+        "--max-time", "${timeout_secs}",
+        "-A", "sap/${sap_core.VERSION}",
+        "-D", hdr_path.clone(),
+        "-o", body_path.clone(),
+        "-w", "%{http_code}",
+    ]
+    if !etag.is_empty() {
+        args.push("-H")
+        args.push("If-None-Match: ${etag}")
+    }
+    args.push(url.clone())
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    std.sys.timeout(mut cmd, (timeout_secs + 10) * 1000000000)
+    let out = std.sys.Process.run_status(cmd) catch {
+        _ => return FetchResult { http_code: 0, etag: etag.clone(), body_path: body_path.clone(), ok: false }
+    }
+    let code_s = out.stdout.trim()
+    let code = std.num.parse_i64(code_s) catch { _ => 0 }
+    let hdr_txt = std.sys.Fs.read_text(hdr_path) catch { _ => "" }
+    let new_etag = parse_etag_from_headers(hdr_txt)
+    if new_etag.is_empty() {
+        new_etag = etag.clone()
+    }
+    let ok = match out.status {
+        .Code { code: rc } => rc == 0 && (code == 200 || code == 304)
+        _ => false
+    }
+    FetchResult {
+        http_code: code
+        etag: new_etag
+        body_path: body_path.clone()
+        ok
+    }
+}
+
+priv fn collect_local_backup_dirs(paths: HostPaths) -> Set<str> needs { std.sys.Fs } {
+    let dirs: Set<str> = Set.new<str>()
+    let backup_root = "${paths.home}/Backups/ludusavi-saves"
+    let cfg_txt = std.sys.Fs.read_text("${paths.config_home}/ludusavi/config.yaml") catch { _ => "" }
+    if !cfg_txt.is_empty() {
+        let parsed = sap_core.parse_ludusavi_backup_path(cfg_txt)
+        if !parsed.is_empty() {
+            backup_root = parsed
+        }
+    }
+    let entries = std.sys.Fs.list(backup_root) catch { _ => return dirs }
+    for i in 0..entries.len() {
+        let _ = dirs.insert(sap_core.to_ascii_lower(entries[i].name))
+    }
+    dirs
+}
+
+/// Sync all external game intelligence catalogs into machine.db (offline-safe fallback).
+pub fn sync_online_catalogs(
+    paths: HostPaths,
+    force: bool,
+) -> OnlineSyncReport needs { sql.Db, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { sql.Error } {
+    let t0 = std.perf.now_ns()
+    sap_db.init_schema()?
+    let now_s = sap_db.now_unix_s()
+    let rep = OnlineSyncReport {}
+
+    let tmp_dir = "${paths.state_home}/steam-auto-profiler/online-cache"
+    let _ = try std.sys.Fs.make_dir_all(tmp_dir)
+    let hdr_p = "${tmp_dir}/headers.tmp"
+    let body_p = "${tmp_dir}/body.tmp"
+    defer {
+        let _ = try std.sys.Fs.remove(hdr_p)
+        let _ = try std.sys.Fs.remove(body_p)
+    }
+
+    // 1. AreWeAntiCheatYet (games.json)
+    let prev_awacy_etag = if force { "" } else { sap_db.get_meta("etag_awacy")? ?? "" }
+    let f_awacy = curl_fetch_etag(AWACY_URL, prev_awacy_etag, hdr_p, body_p, 25)
+    if f_awacy.ok && f_awacy.http_code == 304 {
+        rep.awacy_status = "304-cached"
+        rep.awacy_count = (std.num.parse_u64(sap_db.get_meta("awacy_count")? ?? "0") catch { _ => 0 })
+        sap_db.set_meta("sync_awacy_at", "${now_s}", now_s)?
+    } else if f_awacy.ok && f_awacy.http_code == 200 {
+        let txt = std.sys.Fs.read_text(body_p) catch { _ => "" }
+        let entries = sap_core.parse_awacy_json(txt)
+        if !entries.is_empty() {
+            let n = sap_db.replace_external_anticheat_batch(entries.view_of(), now_s)?
+            sap_db.set_meta("etag_awacy", f_awacy.etag, now_s)?
+            sap_db.set_meta("sync_awacy_at", "${now_s}", now_s)?
+            sap_db.set_meta("awacy_count", "${n}", now_s)?
+            rep.awacy_status = "200-updated"
+            rep.awacy_count = n
+        } else {
+            rep.awacy_status = "parse-empty"
+        }
+    } else {
+        rep.awacy_status = "error-http-${f_awacy.http_code}"
+    }
+
+    // 2. UMU Database (umu-database.csv)
+    let prev_umu_etag = if force { "" } else { sap_db.get_meta("etag_umu")? ?? "" }
+    let f_umu = curl_fetch_etag(UMU_URL, prev_umu_etag, hdr_p, body_p, 25)
+    if f_umu.ok && f_umu.http_code == 304 {
+        rep.umu_status = "304-cached"
+        rep.umu_count = (std.num.parse_u64(sap_db.get_meta("umu_count")? ?? "0") catch { _ => 0 })
+        sap_db.set_meta("sync_umu_at", "${now_s}", now_s)?
+    } else if f_umu.ok && f_umu.http_code == 200 {
+        let txt = std.sys.Fs.read_text(body_p) catch { _ => "" }
+        let entries = sap_core.parse_umu_csv(txt)
+        if !entries.is_empty() {
+            let n = sap_db.replace_umu_catalog_batch(entries.view_of(), now_s)?
+            sap_db.set_meta("etag_umu", f_umu.etag, now_s)?
+            sap_db.set_meta("sync_umu_at", "${now_s}", now_s)?
+            sap_db.set_meta("umu_count", "${n}", now_s)?
+            rep.umu_status = "200-updated"
+            rep.umu_count = n
+        } else {
+            rep.umu_status = "parse-empty"
+        }
+    } else {
+        rep.umu_status = "error-http-${f_umu.http_code}"
+    }
+
+    // Load installed Steam games once for ProtonDB, Ludusavi, and AWACY re-enrichment.
+    let games = sap_db.list_games()?
+    let steam_appids: Vec<str> = []
+    for i in 0..games.len() {
+        if games[i].is_non_steam == 0 && !games[i].appid.is_empty() {
+            steam_appids.push(games[i].appid.clone())
+        }
+    }
+
+    // 3. ProtonDB summary API (installed Steam AppIDs only, 7-day TTL, polite 120ms spacing).
+    let existing_pdb = sap_db.list_protondb_ratings()?
+    let pdb_map: Map<str, i64> = Map.new<str, i64>()
+    for i in 0..existing_pdb.len() {
+        pdb_map.insert(existing_pdb[i].appid.clone(), existing_pdb[i].fetched_at)
+    }
+    let total_pdb: u64 = 0
+    for i in 0..steam_appids.len() {
+        let aid = steam_appids[i]
+        let prev_ts = pdb_map.lookup(aid) ?? 0i64
+        if !force && prev_ts > 0 && (now_s - prev_ts) < PROTONDB_TTL_SECS {
+            rep.protondb_cached += 1
+            total_pdb += 1
+            continue
+        }
+        let url = "https://www.protondb.com/api/v1/reports/summaries/${aid}.json"
+        let fr = curl_fetch_etag(url, "", hdr_p, body_p, 10)
+        if fr.ok && fr.http_code == 200 {
+            let txt = std.sys.Fs.read_text(body_p) catch { _ => "" }
+            if sap_core.parse_protondb_summary(aid, txt) is .Some(entry) {
+                sap_db.upsert_protondb_rating(entry, now_s)?
+                rep.protondb_fetched += 1
+                total_pdb += 1
+            }
+        }
+        std.time.sleep(std.time.millis(120))
+    }
+    sap_db.set_meta("sync_protondb_at", "${now_s}", now_s)?
+    sap_db.set_meta("protondb_count", "${total_pdb}", now_s)?
+
+    // 4. Ludusavi Manifest (ETag + streaming SIMD scan for installed Steam AppIDs).
+    let prev_lud_etag = if force { "" } else { sap_db.get_meta("etag_ludusavi")? ?? "" }
+    let f_lud = curl_fetch_etag(LUDUSAVI_URL, prev_lud_etag, hdr_p, body_p, 60)
+    if f_lud.ok && f_lud.http_code == 304 {
+        rep.ludusavi_status = "304-cached"
+        rep.ludusavi_total = (std.num.parse_u64(sap_db.get_meta("ludusavi_total_count")? ?? "0") catch { _ => 0 })
+        sap_db.set_meta("sync_ludusavi_at", "${now_s}", now_s)?
+    } else if f_lud.ok && f_lud.http_code == 200 {
+        let raw_bytes = std.sys.Fs.read(body_p) catch { _ => [] }
+        if !raw_bytes.is_empty() {
+            let (total_entries, matched) = sap_core.parse_ludusavi_manifest_for_appids(raw_bytes.view_of(), steam_appids.view_of())
+            let backup_dirs = collect_local_backup_dirs(paths)
+            let cov_rows: Vec<(sap_core.LudusaviEntry, bool)> = []
+            for mi in 0..matched.len() {
+                let m = matched[mi].clone()
+                let san = sap_core.to_ascii_lower(sap_core.sanitize_backup_dirname(m.game_name))
+                let has_bkp = backup_dirs.contains(san)
+                cov_rows.push((m, has_bkp))
+            }
+            // Also record installed games missing from Ludusavi manifest (check local backup dir by name).
+            let matched_ids: Set<str> = Set.new<str>()
+            for mi in 0..matched.len() {
+                let _ = matched_ids.insert(matched[mi].appid.clone())
+            }
+            for gi in 0..games.len() {
+                let g = games[gi]
+                if g.is_non_steam != 0 || matched_ids.contains(g.appid) {
+                    continue
+                }
+                let san = sap_core.to_ascii_lower(sap_core.sanitize_backup_dirname(g.name))
+                let has_bkp = backup_dirs.contains(san)
+                cov_rows.push((sap_core.LudusaviEntry {
+                    appid: g.appid.clone()
+                    game_name: g.name.clone()
+                    has_manifest: false
+                }, has_bkp))
+            }
+            let (cov_n, bkp_n) = sap_db.replace_save_coverage_batch(cov_rows.view_of(), now_s)?
+            sap_db.set_meta("etag_ludusavi", f_lud.etag, now_s)?
+            sap_db.set_meta("sync_ludusavi_at", "${now_s}", now_s)?
+            sap_db.set_meta("ludusavi_total_count", "${total_entries}", now_s)?
+            sap_db.set_meta("save_coverage_count", "${cov_n}", now_s)?
+            sap_db.set_meta("save_backed_up_count", "${bkp_n}", now_s)?
+            rep.ludusavi_status = "200-updated"
+            rep.ludusavi_total = total_entries
+            rep.save_coverage_count = cov_n
+            rep.save_backed_up_count = bkp_n
+        } else {
+            rep.ludusavi_status = "read-empty"
+        }
+    } else {
+        rep.ludusavi_status = "error-http-${f_lud.http_code}"
+    }
+    if rep.save_coverage_count == 0 {
+        rep.save_coverage_count = (std.num.parse_u64(sap_db.get_meta("save_coverage_count")? ?? "0") catch { _ => 0 })
+        rep.save_backed_up_count = (std.num.parse_u64(sap_db.get_meta("save_backed_up_count")? ?? "0") catch { _ => 0 })
+    }
+
+    // 5. Promote any installed games matching external_anticheat into competitive-anticheat.
+    for gi in 0..games.len() {
+        let g = games[gi]
+        if (sap_db.find_external_anticheat(g.appid)?) is .Some(ac) {
+            if !ac.anticheats.is_empty() && g.has_anticheat == 0 {
+                let gf = sap_db.game_row_to_facts(g)
+                gf.has_anticheat_files = true
+                gf.game_class = .CompetitiveAnticheat
+                gf.awacy_status = ac.status.clone()
+                gf.awacy_anticheats = ac.anticheats.clone()
+                if gf.anticheat_detail.is_empty() {
+                    gf.anticheat_detail = "awacy:${ac.anticheats}"
+                }
+                sap_db.upsert_game(gf, now_s)?
+            }
+        }
+    }
+
+    let t1 = std.perf.now_ns()
+    rep.elapsed_ms = (t1 - t0) / 1000000
+    rep
+}

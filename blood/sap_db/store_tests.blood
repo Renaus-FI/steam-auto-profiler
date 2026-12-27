@@ -142,3 +142,102 @@ test "stats, recovery clear, and maintain_db work on in-memory machine.db" {
         assert list_changelog(10)?.len() <= 1
     }
 }
+
+test "v1 to v2 schema migration preserves existing rows and adds intelligence tables" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        // Seed legacy v1 schema with existing telemetry and recovery rows.
+        sql.exec_script("""
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE packages (name TEXT PRIMARY KEY, version TEXT NOT NULL, build_date INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE driver_caps (kind TEXT NOT NULL, token TEXT NOT NULL, bit64 INTEGER NOT NULL, bit32 INTEGER NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (kind, token));
+            CREATE TABLE proton_builds (slot_name TEXT PRIMARY KEY, install_path TEXT NOT NULL, display_name TEXT NOT NULL, version TEXT NOT NULL, toolchain TEXT NOT NULL, is_slr INTEGER NOT NULL, env_switches TEXT NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE hardware (category TEXT NOT NULL, item_key TEXT NOT NULL, value_json TEXT NOT NULL, summary TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (category, item_key));
+            CREATE TABLE games (appid TEXT PRIMARY KEY, name TEXT NOT NULL, install_dir TEXT NOT NULL, is_non_steam INTEGER NOT NULL, runtime_target TEXT NOT NULL, game_class TEXT NOT NULL, has_anticheat INTEGER NOT NULL, anticheat_detail TEXT NOT NULL, is_vr INTEGER NOT NULL, has_fsr31_or_4 INTEGER NOT NULL, has_legacy_upscaler INTEGER NOT NULL, has_dlss INTEGER NOT NULL, has_xess INTEGER NOT NULL, has_reflex INTEGER NOT NULL, has_native_fg INTEGER NOT NULL, engine_ue INTEGER NOT NULL, engine_godot INTEGER NOT NULL, is_tool_or_2d INTEGER NOT NULL, builtin_binaural INTEGER NOT NULL, upscaler_info TEXT NOT NULL, compat_tool_override TEXT NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE launch_telemetry (id INTEGER PRIMARY KEY AUTOINCREMENT, appid TEXT NOT NULL, game_name TEXT NOT NULL, game_class TEXT NOT NULL, resolve_us INTEGER NOT NULL, elapsed_secs INTEGER NOT NULL, exit_code INTEGER NOT NULL, crashed INTEGER NOT NULL, crash_reason TEXT NOT NULL, recovery_stage INTEGER NOT NULL, launched_at INTEGER NOT NULL);
+            CREATE TABLE recovery_states (appid TEXT PRIMARY KEY, stage INTEGER NOT NULL, mode TEXT NOT NULL, consecutive_crashes INTEGER NOT NULL, last_crash_reason TEXT NOT NULL, recorded_proton_version TEXT NOT NULL, recorded_mesa_version TEXT NOT NULL, recorded_epoch INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE changelog (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, item_key TEXT NOT NULL, change_kind TEXT NOT NULL, old_value TEXT NOT NULL, new_value TEXT NOT NULL, changed_at INTEGER NOT NULL);
+            INSERT INTO meta(key, value, updated_at) VALUES('schema_version', '1', 100);
+            INSERT INTO recovery_states(appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at) VALUES('1091500', 1, 'SAFE_LAYERS', 1, 'sig', '11.0', '27.0', 100, 100);
+        """)?
+
+        init_schema()?
+        assert (get_meta("schema_version")?) == .Some("2")
+        assert (load_recovery_state("1091500")?).stage == 1
+
+        upsert_game_intel("1091500", sap_core.PeScanResult {
+            engine_name: "REDengine", graphics_api: "DX12", upscaler_dlls: ["FSR3.1", "DLSS"],
+            has_directstorage: true, pe_exe: "bin/x64/Game.exe",
+        }, 200)?
+        assert list_game_intel()?.len() == 1
+
+        let ac_n = replace_external_anticheat_batch([
+            sap_core.AwacyEntry { steam_appid: "594650", name: "Hunt", anticheats: "Easy Anti-Cheat", status: "Supported" },
+        ], 200)?
+        assert ac_n == 1
+        assert find_external_anticheat("594650")? is .Some(a) && a.anticheats == "Easy Anti-Cheat"
+
+        let umu_n = replace_umu_catalog_batch([
+            sap_core.UmuEntry { umu_id: "umu-1091500", store: "gog", codename: "123", title: "Sample" },
+        ], 200)?
+        assert umu_n == 1
+        assert list_umu_catalog(10)?.len() == 1
+
+        upsert_protondb_rating(sap_core.ProtonDbEntry {
+            appid: "1091500", tier: "gold", trending_tier: "platinum", confidence: "strong", total_reports: 2500,
+        }, 200)?
+        assert list_protondb_ratings()?.len() == 1
+
+        let (cov_n, bkp_n) = replace_save_coverage_batch([
+            (sap_core.LudusaviEntry { appid: "1091500", game_name: "Sample", has_manifest: true }, true),
+        ], 200)?
+        assert cov_n == 1 && bkp_n == 1
+        assert list_save_coverage()?.len() == 1
+
+        record_bench_run(
+            "1091500",
+            sap_core.BenchSummary {
+                label: "gcc", samples: 100, avg_fps: 120.5, min_fps: 60.0, max_fps: 160.0,
+                low_1_fps: 92.3, low_01_fps: 78.1, p99_ms: 10.8, avg_ms: 8.3, median_ms: 8.1,
+                stutter_spikes: 1, stutter_pct: 1.0,
+            },
+            "7.4.0", "27.0", "11.0-slr", "gcc", "cake", "HDR=1", 200,
+        )?
+        let br = list_bench_runs("1091500", 10)?
+        assert br.len() == 1 && br[0].avg_fps > 120.0
+
+        replace_storage_prefixes([
+            StoragePrefixRow {
+                appid: "3368955989", game_name: "", compatdata_bytes: 4096, shadercache_bytes: 0,
+                is_installed: 0, is_protected: 1, is_orphan: 0, compat_path: "/p", shader_path: "", updated_at: 200,
+            },
+        ])?
+        assert list_storage_prefixes()?.len() == 1
+    }
+}
+
+test "load_warm_bundle_ro enriches game_intel, AWACY external anti-cheat, and ProtonDB" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-db-v2-ro")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "machine.db")
+        provide { sql.sqlite.Open(db_path, local_open_options()) } {
+            init_schema()?
+            save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }, 3000)?
+            upsert_game(sap_core.GameFacts { appid: "594650", name: "Sample AC", runtime_target: .Proton, game_class: .Standard }, 3000)?
+            let _ = replace_external_anticheat_batch([
+                sap_core.AwacyEntry { steam_appid: "594650", name: "Sample AC", anticheats: "Easy Anti-Cheat", status: "Supported" },
+            ], 3000)?
+            upsert_game_intel("594650", sap_core.PeScanResult { engine_name: "CryEngine", graphics_api: "DX11", pe_exe: "game.exe" }, 3000)?
+            upsert_protondb_rating(sap_core.ProtonDbEntry { appid: "594650", tier: "gold", trending_tier: "gold", confidence: "strong", total_reports: 500 }, 3000)?
+        }
+        let bundle = load_warm_bundle_ro(db_path, "594650")
+        assert bundle is .Some(b)
+            && b.game is .Some(g)
+            && g.game_class == .CompetitiveAnticheat
+            && g.has_anticheat_files
+            && g.engine_name == "CryEngine"
+            && g.graphics_api == "DX11"
+            && g.awacy_status == "Supported"
+            && g.protondb_tier == "gold"
+    }
+}

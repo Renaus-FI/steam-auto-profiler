@@ -1,7 +1,7 @@
 namespace sap_core
 
 /// Classify a game strictly following the 5-tier precedence rule:
-/// 1. competitive-anticheat
+/// 1. competitive-anticheat (local files, registry AppID, or external AWACY hint)
 /// 2. vr
 /// 3. native-fsr4 / native-fsr
 /// 4. legacy-upscaler
@@ -13,6 +13,21 @@ pub fn classify_game_from_files(
     rel_files: [str],
     launch_options: str,
     shortcut_is_vr: bool,
+) -> GameFacts {
+    classify_game_enriched(reg, appid, name, rel_files, launch_options, shortcut_is_vr, PeScanResult {}, .None)
+}
+
+/// Enriched classifier combining file scan, bounded SIMD PE/ELF engine/API scan,
+/// and external AreWeAntiCheatYet anti-cheat hints with Chromium/CEF non-UE safety.
+pub fn classify_game_enriched(
+    reg: RulesRegistry,
+    appid: str,
+    name: str,
+    rel_files: [str],
+    launch_options: str,
+    shortcut_is_vr: bool,
+    pe: PeScanResult,
+    awacy: Option<ExternalAnticheatHint>,
 ) -> GameFacts {
     let g = GameFacts {
         appid: appid.clone()
@@ -46,9 +61,22 @@ pub fn classify_game_from_files(
         g.is_tool_or_2d = true
     }
 
+    if awacy is .Some(hint) {
+        g.awacy_status = hint.status.clone()
+        g.awacy_anticheats = hint.anticheats.clone()
+        if !hint.anticheats.is_empty() {
+            g.has_anticheat_files = true
+            if g.anticheat_detail.is_empty() {
+                g.anticheat_detail = "awacy:${hint.anticheats}"
+            }
+        }
+    }
+
     let has_exe: bool = false
     let has_elf_bin: bool = false
     let has_vr_file: bool = false
+    let has_cef_marker: bool = pe.is_chromium_cef
+    let has_genuine_ue_marker: bool = pe.engine_name == "UE5" || pe.engine_name == "UE4"
     let upscaler_badges: Vec<str> = []
 
     for i in 0..rel_files.len() {
@@ -57,6 +85,14 @@ pub fn classify_game_from_files(
 
         if base.ends_with(".exe") { has_exe = true }
         if base.ends_with(".x86_64") || base == "dota2" { has_elf_bin = true }
+
+        // Chromium / CEF marker check (prevents false-positive Unreal Engine detection on *.pak).
+        if base == "libcef.dll" || base == "libcef.so" || base == "cef.pak"
+            || base == "chrome_100_percent.pak" || base == "chrome_200_percent.pak"
+            || base == "icudtl.dat" || base == "resources.pak"
+        {
+            has_cef_marker = true
+        }
 
         // Anti-cheat detection.
         if base.contains("easyanticheat") || base.contains("start_protected_game") || base == "eac_launcher.exe"
@@ -80,11 +116,20 @@ pub fn classify_game_from_files(
         }
 
         // Native FSR 3.1+ / FSR 4 detection.
-        if base.starts_with("amd_fidelityfx_upscaler_") || base == "amdxcffx64.dll"
+        if base == "amdxcffx64.dll" {
+            g.has_fsr31_or_4 = true
+            vec_push_unique(mut upscaler_badges, "FSR4")
+        } else if base.starts_with("amd_fidelityfx_upscaler_")
             || base.starts_with("amd_fidelityfx_dx12") || base.starts_with("amd_fidelityfx_vk")
         {
             g.has_fsr31_or_4 = true
-            vec_push_unique(mut upscaler_badges, "FSR 3.1/4")
+            vec_push_unique(mut upscaler_badges, "FSR3.1")
+        }
+
+        // DirectStorage detection.
+        if base == "dstorage.dll" || base == "dstoragecore.dll" {
+            g.has_directstorage = true
+            vec_push_unique(mut upscaler_badges, "DirectStorage")
         }
 
         // Native Frame Generation detection.
@@ -100,12 +145,22 @@ pub fn classify_game_from_files(
         }
 
         // Legacy upscalers & Reflex / Streamline.
-        if base.starts_with("nvngx_dlss") && !base.starts_with("nvngx_dlssg") {
+        if base.starts_with("nvngx_dlssd") {
+            g.has_dlss = true
+            g.has_legacy_upscaler = true
+            vec_push_unique(mut upscaler_badges, "DLSS-RR")
+        } else if base.starts_with("nvngx_dlssg") {
+            g.has_native_fg = true
+            vec_push_unique(mut upscaler_badges, "DLSS-G")
+        } else if base.starts_with("nvngx_dlss") {
             g.has_dlss = true
             g.has_legacy_upscaler = true
             vec_push_unique(mut upscaler_badges, "DLSS")
         }
-        if base.starts_with("libxess") {
+        if base.starts_with("libxess_fg") || base.starts_with("xefg") {
+            g.has_native_fg = true
+            vec_push_unique(mut upscaler_badges, "XeSS-FG")
+        } else if base.starts_with("libxess") {
             g.has_xess = true
             g.has_legacy_upscaler = true
             vec_push_unique(mut upscaler_badges, "XeSS")
@@ -117,13 +172,14 @@ pub fn classify_game_from_files(
         }
         if base == "sl.reflex.dll" {
             g.has_reflex = true
+            vec_push_unique(mut upscaler_badges, "Reflex")
         }
         if base.starts_with("ffx_fsr2") || base.starts_with("ffx_fsr3") {
             g.has_legacy_upscaler = true
             vec_push_unique(mut upscaler_badges, "FSR2/3")
         }
 
-        // Engine signatures.
+        // Genuine Unreal Engine markers only (never bare Chromium *.pak files).
         if base.ends_with("-win64-shipping.exe")
             || low.contains("engine/binaries/win64")
             || base.ends_with(".ucas")
@@ -132,19 +188,59 @@ pub fn classify_game_from_files(
             || base.ends_with("-windowsnoeditor.pak")
             || base.ends_with("-windowsclient.pak")
         {
-            g.engine_ue = true
+            has_genuine_ue_marker = true
         }
         if base.ends_with(".pck") || base.contains("godot") {
             g.engine_godot = true
         }
     }
 
+    // Merge PE/ELF scan findings.
+    if pe.has_fsr4 { g.has_fsr31_or_4 = true; vec_push_unique(mut upscaler_badges, "FSR4") }
+    if pe.has_fsr31 { g.has_fsr31_or_4 = true; vec_push_unique(mut upscaler_badges, "FSR3.1") }
+    if pe.has_dlss { g.has_dlss = true; g.has_legacy_upscaler = true; vec_push_unique(mut upscaler_badges, "DLSS") }
+    if pe.has_dlss_g { g.has_native_fg = true; vec_push_unique(mut upscaler_badges, "DLSS-G") }
+    if pe.has_dlss_rr { g.has_dlss = true; vec_push_unique(mut upscaler_badges, "DLSS-RR") }
+    if pe.has_xess { g.has_xess = true; g.has_legacy_upscaler = true; vec_push_unique(mut upscaler_badges, "XeSS") }
+    if pe.has_xess_fg { g.has_native_fg = true; vec_push_unique(mut upscaler_badges, "XeSS-FG") }
+    if pe.has_directstorage { g.has_directstorage = true; vec_push_unique(mut upscaler_badges, "DirectStorage") }
+    if pe.has_reflex { g.has_reflex = true; vec_push_unique(mut upscaler_badges, "Reflex") }
+    if pe.has_native_fg { g.has_native_fg = true }
+    for ui in 0..pe.upscaler_dlls.len() {
+        vec_push_unique(mut upscaler_badges, pe.upscaler_dlls[ui].clone())
+    }
+
+    // Apply genuine UE decision with strict Chromium/CEF non-UE guard.
+    if has_genuine_ue_marker {
+        g.engine_ue = true
+    } else if has_cef_marker && !(rule_opt is .Some(r) && r.engine == "ue") {
+        g.engine_ue = false
+    }
+
+    if !pe.engine_name.is_empty() {
+        if has_cef_marker && !has_genuine_ue_marker && (pe.engine_name == "UE4" || pe.engine_name == "UE5") {
+            g.engine_name = ""
+        } else {
+            g.engine_name = pe.engine_name.clone()
+            if pe.engine_name == "Godot" {
+                g.engine_godot = true
+            }
+        }
+    } else if g.engine_ue {
+        g.engine_name = "UE"
+    } else if g.engine_godot {
+        g.engine_name = "Godot"
+    }
+
+    g.graphics_api = pe.graphics_api.clone()
+    g.pe_exe = pe.pe_exe.clone()
+
     if !has_exe && has_elf_bin {
         g.runtime_target = .Native
     }
 
     let opts_low = to_ascii_lower(launch_options)
-    let opts_vr = opts_low.contains("vr-run") || opts_low.contains(" -vr") || opts_low.contains(" --vr")
+    let opts_vr = opts_low.contains("vr-run") || opts_low.contains("sap vr") || opts_low.contains(" -vr") || opts_low.contains(" --vr")
     let not_vr = if rule_opt is .Some(rule) { rule.not_vr } else { false }
     g.is_vr = !not_vr && (has_vr_file || shortcut_is_vr || opts_vr)
 

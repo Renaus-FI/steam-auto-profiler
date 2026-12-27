@@ -1,0 +1,345 @@
+namespace sap_probe
+
+// Bounded SIMD PE/ELF scanner for game executables and DLL directories.
+// Reads at most 4 MiB per executable (full file if <= 4 MiB, else 2 MiB head + 2 MiB tail).
+
+const PE_MAX_FULL_BYTES: u64 = 4 * 1024 * 1024
+const PE_EDGE_BYTES: u64 = 2 * 1024 * 1024
+
+/// Read at most 4 MiB from a binary file using bounded `Fs.read_at` windows.
+pub fn read_bounded_binary(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return [] }
+    defer {
+        let _ = try std.sys.Fs.close(move fd)
+    }
+    let sz = std.sys.Fs.size(fd) catch { _ => return [] }
+    if sz == 0 {
+        return []
+    }
+    if sz <= PE_MAX_FULL_BYTES {
+        let out = std.bytes.Bytes.with_capacity(sz)
+        let _ = std.sys.Fs.read_at(fd, 0, sz, mut out) catch { _ => return [] }
+        return std.bytes.Bytes.into_vec(move out)
+    }
+    let head = std.bytes.Bytes.with_capacity(PE_EDGE_BYTES)
+    let _ = std.sys.Fs.read_at(fd, 0, PE_EDGE_BYTES, mut head) catch { _ => return [] }
+    let tail = std.bytes.Bytes.with_capacity(PE_EDGE_BYTES)
+    let _ = std.sys.Fs.read_at(fd, sz - PE_EDGE_BYTES, PE_EDGE_BYTES, mut tail) catch { _ => return [] }
+    let combined = std.bytes.Bytes.with_capacity(head.len() + tail.len())
+    combined.push_bytes(head.view_of())
+    combined.push_bytes(tail.view_of())
+    std.bytes.Bytes.into_vec(move combined)
+}
+
+priv fn has_tok(data: [u8], tok: str) -> bool {
+    let nb: [u8] = tok
+    simd_find_slice(data, nb, 0) is .Some(_)
+}
+
+priv fn has_any_tok(data: [u8], toks: [str]) -> bool {
+    for i in 0..toks.len() {
+        if has_tok(data, toks[i]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_pe_or_elf(data: [u8]) -> bool {
+    if data.len() >= 4 && data[0] == 0x7f && data[1] == 'E' && data[2] == 'L' && data[3] == 'F' {
+        return true
+    }
+    if data.len() >= 2 && data[0] == 'M' && data[1] == 'Z' {
+        return true
+    }
+    false
+}
+
+/// Inspect raw PE/ELF binary bytes via `std.simd.u8x32` token search.
+pub fn scan_pe_elf_bytes(data: [u8]) -> sap_core.PeScanResult {
+    let res = sap_core.PeScanResult {}
+    if !is_pe_or_elf(data) {
+        return res
+    }
+
+    // Engine detection (most specific first).
+    if has_any_tok(data, ["++UE5", "Unreal Engine 5", "UnrealEditor-"]) {
+        res.engine_name = "UE5"
+    } else if has_any_tok(data, ["++UE4", "Unreal Engine 4"]) {
+        res.engine_name = "UE4"
+    } else if has_any_tok(data, ["REDengine", "red4ext", "Cyberpunk2077"]) {
+        res.engine_name = "REDengine"
+    } else if has_any_tok(data, ["libengine2", "engine2.dll", "source2"]) {
+        res.engine_name = "Source2"
+    } else if has_any_tok(data, ["Godot Engine", "godot_"]) {
+        res.engine_name = "Godot"
+    } else if has_any_tok(data, ["UnityPlayer", "UnityEngine"]) {
+        res.engine_name = "Unity"
+    } else if has_any_tok(data, ["CryEngine", "CrySystem"]) {
+        res.engine_name = "CryEngine"
+    } else if has_any_tok(data, ["RE Engine", "re_chunk"]) {
+        res.engine_name = "RE Engine"
+    } else if has_tok(data, "ForzaTech") {
+        res.engine_name = "ForzaTech"
+    } else if has_any_tok(data, ["rage::", "RDR2.exe"]) {
+        res.engine_name = "RAGE"
+    } else if has_any_tok(data, ["tier0.dll", "tier0_s.dll"]) && has_tok(data, "client.dll") {
+        res.engine_name = "Source"
+    }
+
+    // Graphics API detection.
+    let apis: Vec<str> = []
+    if has_any_tok(data, ["d3d12.dll", "D3D12.dll", "D3D12.DLL", "D3D12Core.dll", "D3D12CreateDevice"]) {
+        sap_core.vec_push_unique(mut apis, "DX12")
+    }
+    if has_any_tok(data, ["d3d11.dll", "D3D11.dll", "D3D11.DLL", "D3D11CreateDevice"]) {
+        sap_core.vec_push_unique(mut apis, "DX11")
+    }
+    if has_any_tok(data, ["vulkan-1.dll", "Vulkan-1.dll", "libvulkan.so", "vkCreateInstance"]) {
+        sap_core.vec_push_unique(mut apis, "Vulkan")
+    }
+    if has_any_tok(data, ["opengl32.dll", "OPENGL32.dll", "libGL.so"]) {
+        sap_core.vec_push_unique(mut apis, "OpenGL")
+    }
+    if apis.len() > 0 {
+        res.graphics_api = std.text.join(apis, " / ")
+    }
+
+    // Upscaler and DirectStorage signatures.
+    if has_any_tok(data, ["amdxcffx64.dll", "amdxcffx64"]) {
+        res.has_fsr4 = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "FSR4")
+    }
+    if has_any_tok(data, ["amd_fidelityfx_upscaler", "amd_fidelityfx_dx12", "amd_fidelityfx_vk"]) {
+        res.has_fsr31 = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "FSR3.1")
+    }
+    if has_any_tok(data, ["nvngx_dlssd.dll", "nvngx_dlssd"]) {
+        res.has_dlss_rr = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "DLSS-RR")
+    }
+    if has_any_tok(data, ["nvngx_dlssg.dll", "nvngx_dlssg", "sl.dlss_g.dll"]) {
+        res.has_dlss_g = true
+        res.has_native_fg = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "DLSS-G")
+    }
+    if has_any_tok(data, ["nvngx_dlss.dll", "sl.dlss.dll"]) {
+        res.has_dlss = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "DLSS")
+    }
+    if has_any_tok(data, ["libxess_fg.dll", "xefg"]) {
+        res.has_xess_fg = true
+        res.has_native_fg = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "XeSS-FG")
+    }
+    if has_any_tok(data, ["libxess.dll", "libxess_dx11.dll"]) {
+        res.has_xess = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "XeSS")
+    }
+    if has_any_tok(data, ["dstorage.dll", "dstoragecore.dll"]) {
+        res.has_directstorage = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "DirectStorage")
+    }
+    if has_any_tok(data, ["sl.reflex.dll", "sl.interposer.dll"]) {
+        res.has_reflex = true
+        sap_core.vec_push_unique(mut res.upscaler_dlls, "Reflex")
+    }
+    if has_any_tok(data, ["libcef.dll", "libcef.so", "cef.pak"]) {
+        res.is_chromium_cef = true
+    }
+    res
+}
+
+priv fn is_helper_exe(rel_low: str) -> bool {
+    rel_low.contains("crashreporter")
+        || rel_low.contains("crashpad_handler")
+        || rel_low.contains("unitycrashhandler")
+        || rel_low.contains("ueprereq")
+        || rel_low.contains("vcredist")
+        || rel_low.contains("vc_redist")
+        || rel_low.contains("dxsetup")
+        || rel_low.contains("7za.exe")
+        || rel_low.contains("easyanticheat")
+        || rel_low.contains("start_protected_game")
+        || rel_low.contains("eac_launcher")
+        || rel_low.contains("beservice")
+        || rel_low.contains("unins000")
+        || rel_low.contains("cleanup.exe")
+        || rel_low.contains("touchup.exe")
+        || rel_low.contains("redprelauncher")
+        || rel_low.contains("dotnet")
+}
+
+priv fn exe_priority(rel_low: str) -> u64 {
+    if rel_low.ends_with("-win64-shipping.exe") { return 100 }
+    if rel_low.contains("bin/x64/") && rel_low.ends_with(".exe") { return 90 }
+    if rel_low.contains("linuxsteamrt64/") && (rel_low.ends_with(".x86_64") || rel_low.ends_with("/dota2")) { return 88 }
+    if rel_low.ends_with(".x86_64") { return 80 }
+    if rel_low.ends_with(".exe") { return 70 }
+    0
+}
+
+priv fn merge_pe_result(mut dst: sap_core.PeScanResult, src: sap_core.PeScanResult) {
+    if dst.engine_name.is_empty() && !src.engine_name.is_empty() {
+        dst.engine_name = src.engine_name.clone()
+    }
+    if !src.graphics_api.is_empty() {
+        let cur_apis: Vec<str> = []
+        if !dst.graphics_api.is_empty() {
+            let parts = dst.graphics_api.split(" / ")
+            for p in move parts { sap_core.vec_push_unique(mut cur_apis, p.trim()) }
+        }
+        let sparts = src.graphics_api.split(" / ")
+        for p in move sparts { sap_core.vec_push_unique(mut cur_apis, p.trim()) }
+        dst.graphics_api = std.text.join(cur_apis, " / ")
+    }
+    if src.has_directstorage { dst.has_directstorage = true }
+    if src.has_reflex { dst.has_reflex = true }
+    if src.has_native_fg { dst.has_native_fg = true }
+    if src.has_fsr4 { dst.has_fsr4 = true }
+    if src.has_fsr31 { dst.has_fsr31 = true }
+    if src.has_dlss { dst.has_dlss = true }
+    if src.has_dlss_g { dst.has_dlss_g = true }
+    if src.has_dlss_rr { dst.has_dlss_rr = true }
+    if src.has_xess { dst.has_xess = true }
+    if src.has_xess_fg { dst.has_xess_fg = true }
+    if src.is_chromium_cef { dst.is_chromium_cef = true }
+    for i in 0..src.upscaler_dlls.len() {
+        sap_core.vec_push_unique(mut dst.upscaler_dlls, src.upscaler_dlls[i].clone())
+    }
+}
+
+/// Scan DLL/file signals plus up to 2 primary PE/ELF executables in a game directory.
+pub fn scan_game_directory_pe_elf(install_dir: str, rel_files: [str]) -> sap_core.PeScanResult needs { std.sys.Fs } {
+    let out = sap_core.PeScanResult {}
+    if install_dir.is_empty() || rel_files.is_empty() {
+        return out
+    }
+
+    // 1. Collect DLL-level hints and pick top 2 candidate game executables.
+    let candidates: Vec<(u64, str)> = []
+    let has_d3d12_dll: bool = false
+    let has_d3d11_dll: bool = false
+    let has_vulkan_dll: bool = false
+    let has_libengine2: bool = false
+    let has_unity_player: bool = false
+    let has_godot_dll_or_pck: bool = false
+
+    for i in 0..rel_files.len() {
+        let rel = rel_files[i]
+        let low = sap_core.to_ascii_lower(rel)
+        if low.ends_with("libcef.dll") || low.ends_with("libcef.so") || low.ends_with("chrome_100_percent.pak") || low.ends_with("cef.pak") {
+            out.is_chromium_cef = true
+        }
+        if low.ends_with("d3d12core.dll") || low.ends_with("d3d12.dll") { has_d3d12_dll = true }
+        if low.ends_with("d3d11.dll") { has_d3d11_dll = true }
+        if low.ends_with("vulkan-1.dll") || low.contains("libvulkan.so") { has_vulkan_dll = true }
+        if low.ends_with("libengine2.so") || low.ends_with("engine2.dll") { has_libengine2 = true }
+        if low.ends_with("unityplayer.dll") || low.ends_with("unityplayer.so") { has_unity_player = true }
+        if low.ends_with(".pck") || low.contains("libgodot") { has_godot_dll_or_pck = true }
+        if low.ends_with("dstorage.dll") || low.ends_with("dstoragecore.dll") {
+            out.has_directstorage = true
+            sap_core.vec_push_unique(mut out.upscaler_dlls, "DirectStorage")
+        }
+        if low.ends_with("amdxcffx64.dll") {
+            out.has_fsr4 = true
+            sap_core.vec_push_unique(mut out.upscaler_dlls, "FSR4")
+        } else if low.contains("amd_fidelityfx_upscaler_") || low.contains("amd_fidelityfx_dx12") || low.contains("amd_fidelityfx_vk") {
+            out.has_fsr31 = true
+            sap_core.vec_push_unique(mut out.upscaler_dlls, "FSR3.1")
+        }
+        if low.contains("nvngx_dlssd") { out.has_dlss_rr = true; sap_core.vec_push_unique(mut out.upscaler_dlls, "DLSS-RR") }
+        else if low.contains("nvngx_dlssg") || low.contains("sl.dlss_g") { out.has_dlss_g = true; out.has_native_fg = true; sap_core.vec_push_unique(mut out.upscaler_dlls, "DLSS-G") }
+        else if low.contains("nvngx_dlss") { out.has_dlss = true; sap_core.vec_push_unique(mut out.upscaler_dlls, "DLSS") }
+        if low.contains("libxess_fg") { out.has_xess_fg = true; out.has_native_fg = true; sap_core.vec_push_unique(mut out.upscaler_dlls, "XeSS-FG") }
+        else if low.contains("libxess") { out.has_xess = true; sap_core.vec_push_unique(mut out.upscaler_dlls, "XeSS") }
+        if low.ends_with("sl.reflex.dll") || low.ends_with("sl.interposer.dll") {
+            out.has_reflex = true
+            sap_core.vec_push_unique(mut out.upscaler_dlls, "Reflex")
+        }
+
+        let prio = exe_priority(low)
+        if prio > 0 && !is_helper_exe(low) {
+            candidates.push((prio, rel.clone()))
+        }
+    }
+
+    candidates.sort_by { a, b =>
+        if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else if a.1 < b.1 { .Less } else { .Greater }
+    }
+
+    let limit = std.num.min(candidates.len(), 2u64)
+    for ci in 0..limit {
+        let rel_exe = candidates[ci].1
+        let full = std.path.join(install_dir, rel_exe)
+        let bytes = read_bounded_binary(full)
+        if bytes.is_empty() {
+            continue
+        }
+        let pe = scan_pe_elf_bytes(bytes.view_of())
+        if out.pe_exe.is_empty() {
+            out.pe_exe = rel_exe.clone()
+        }
+        merge_pe_result(mut out, pe)
+    }
+
+    // Apply strong DLL-level fallbacks if PE string scan did not name engine/API.
+    if out.engine_name.is_empty() {
+        if has_libengine2 { out.engine_name = "Source2" }
+        else if has_unity_player { out.engine_name = "Unity" }
+        else if has_godot_dll_or_pck { out.engine_name = "Godot" }
+    }
+    let dll_apis: Vec<str> = []
+    if !out.graphics_api.is_empty() {
+        let parts = out.graphics_api.split(" / ")
+        for p in move parts { sap_core.vec_push_unique(mut dll_apis, p.trim()) }
+    }
+    if has_d3d12_dll { sap_core.vec_push_unique(mut dll_apis, "DX12") }
+    if has_d3d11_dll { sap_core.vec_push_unique(mut dll_apis, "DX11") }
+    if has_vulkan_dll { sap_core.vec_push_unique(mut dll_apis, "Vulkan") }
+    if dll_apis.len() > 0 {
+        out.graphics_api = std.text.join(dll_apis, " / ")
+    }
+    out
+}
+
+test "game_scanner detects UE5, REDengine, Godot, Source2 ELF, and skips Chromium CEF false positive" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/g/ue5/Game/Binaries/Win64")?
+        let b_ue = std.bytes.Bytes.new()
+        b_ue.push_str("MZ\x00\x00++UE5+Release-5.4\x00d3d12.dll\x00dstorage.dll\x00nvngx_dlss.dll\x00")
+        std.sys.Fs.write("/g/ue5/Game/Binaries/Win64/Demo-Win64-Shipping.exe", std.bytes.Bytes.into_vec(move b_ue))?
+        let r_ue = scan_game_directory_pe_elf("/g/ue5", ["Game/Binaries/Win64/Demo-Win64-Shipping.exe"])
+        assert r_ue.engine_name == "UE5"
+        assert r_ue.graphics_api == "DX12"
+        assert r_ue.has_directstorage
+        assert r_ue.has_dlss
+
+        std.sys.Fs.make_dir_all("/g/red/bin/x64")?
+        let b_red = std.bytes.Bytes.new()
+        b_red.push_str("MZ\x00\x00REDengine\x00D3D12Core.dll\x00amd_fidelityfx_upscaler_dx12.dll\x00")
+        std.sys.Fs.write("/g/red/bin/x64/Game.exe", std.bytes.Bytes.into_vec(move b_red))?
+        let r_red = scan_game_directory_pe_elf("/g/red", ["bin/x64/Game.exe"])
+        assert r_red.engine_name == "REDengine"
+        assert r_red.graphics_api == "DX12"
+        assert r_red.has_fsr31
+
+        std.sys.Fs.make_dir_all("/g/s2/game/bin/linuxsteamrt64")?
+        let b_s2 = std.bytes.Bytes.new()
+        b_s2.push_bytes([0x7f, 'E', 'L', 'F', 0])
+        b_s2.push_str("libengine2.so\x00libvulkan.so\x00")
+        std.sys.Fs.write("/g/s2/game/bin/linuxsteamrt64/demo.x86_64", std.bytes.Bytes.into_vec(move b_s2))?
+        let r_s2 = scan_game_directory_pe_elf("/g/s2", ["game/bin/linuxsteamrt64/demo.x86_64"])
+        assert r_s2.engine_name == "Source2"
+        assert r_s2.graphics_api == "Vulkan"
+
+        std.sys.Fs.make_dir_all("/g/cef")?
+        let b_cef = std.bytes.Bytes.new()
+        b_cef.push_str("MZ\x00\x00libcef.dll\x00d3d11.dll\x00")
+        std.sys.Fs.write("/g/cef/launcher.exe", std.bytes.Bytes.into_vec(move b_cef))?
+        let r_cef = scan_game_directory_pe_elf("/g/cef", ["launcher.exe", "chrome_100_percent.pak", "app.pak"])
+        assert r_cef.is_chromium_cef
+        assert r_cef.engine_name.is_empty()
+        assert r_cef.graphics_api == "DX11"
+    }
+}

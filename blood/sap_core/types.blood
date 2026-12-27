@@ -277,6 +277,10 @@ pub struct MachineFacts {
     pub display_width: u64 = 0
     pub display_height: u64 = 0
     pub display_hz: u16 = 60
+    pub display_sdr_nits: u64 = 0
+    pub display_peak_nits: u64 = 0
+    pub display_peak_override_nits: u64 = 0
+    pub display_wcg_enabled: bool = false
     pub hdr_state: str = "unknown"
     pub vrr_state: str = "unknown"
     pub kscreen_doctor_available: bool = false
@@ -290,6 +294,10 @@ pub struct MachineFacts {
     pub known_audio_sinks: Vec<AudioSinkEntry> = []
     pub user_alsoft_path: str = ""
     pub user_alsoft_forces_basic: bool = false
+    pub user_alsoft_forces_hrtf: bool = false
+    pub user_alsoft_has_pipewire: bool = false
+    pub lact_config_present: bool = false
+    pub lact_has_vr_profile: bool = false
     pub steam_controller_present: bool = false
     pub steam_controller_vidpid: str = ""
     pub discord_ipc_active: bool = false
@@ -351,6 +359,15 @@ pub struct GameFacts {
     pub is_tool_or_2d: bool = false
     pub builtin_binaural: bool = false
     pub upscaler_info: str = ""
+    pub engine_name: str = ""
+    pub graphics_api: str = ""
+    pub has_directstorage: bool = false
+    pub pe_exe: str = ""
+    pub awacy_status: str = ""
+    pub awacy_anticheats: str = ""
+    pub protondb_tier: str = ""
+    pub save_has_manifest: bool = false
+    pub save_has_backup: bool = false
     pub compat_tool_override: str = ""
     pub compat_version_override: str = ""
     pub compat_toolchain_override: str = ""
@@ -471,6 +488,12 @@ pub struct ResolvedPlan {
     pub cache_status: str = "db=memory"
     pub engine_unreal: bool = false
     pub engine_godot: bool = false
+    pub engine_name: str = ""
+    pub graphics_api: str = ""
+    pub upscaler_info: str = ""
+    pub directstorage: bool = false
+    pub awacy_status: str = ""
+    pub protondb_tier: str = ""
     pub recovery_stage: u8 = 0
     pub recovery_mode: str = "none"
     pub recovery_crashes: u64 = 0
@@ -671,5 +694,166 @@ pub fn vec_push_unique(mut xs: Vec<str>, item: str) {
     }
     if !vec_has_str(xs.view_of(), item) {
         xs.push(item.clone())
+    }
+}
+
+/// External anti-cheat classification hint sourced from AreWeAntiCheatYet.
+@derive(Eq, Show, std.Json)
+pub struct ExternalAnticheatHint {
+    pub status: str = ""
+    pub anticheats: str = ""
+}
+
+/// Result of bounded SIMD PE/ELF inspection on a game's primary binaries and DLLs.
+@derive(Eq, Show, std.Json)
+pub struct PeScanResult {
+    pub engine_name: str = ""
+    pub graphics_api: str = ""
+    pub upscaler_dlls: Vec<str> = []
+    pub has_directstorage: bool = false
+    pub has_reflex: bool = false
+    pub has_native_fg: bool = false
+    pub has_fsr4: bool = false
+    pub has_fsr31: bool = false
+    pub has_dlss: bool = false
+    pub has_dlss_g: bool = false
+    pub has_dlss_rr: bool = false
+    pub has_xess: bool = false
+    pub has_xess_fg: bool = false
+    pub is_chromium_cef: bool = false
+    pub pe_exe: str = ""
+}
+
+/// Parsed AreWeAntiCheatYet games.json entry (Steam titles only).
+@derive(Eq, Show, std.Json)
+pub struct AwacyEntry {
+    pub steam_appid: str
+    pub name: str
+    pub anticheats: str
+    pub status: str
+}
+
+/// Parsed Open-Wine-Components/umu-database CSV entry.
+@derive(Eq, Show, std.Json)
+pub struct UmuEntry {
+    pub umu_id: str
+    pub store: str
+    pub codename: str
+    pub title: str
+}
+
+/// Parsed ProtonDB report summary JSON entry.
+@derive(Eq, Show, std.Json)
+pub struct ProtonDbEntry {
+    pub appid: str
+    pub tier: str
+    pub trending_tier: str
+    pub confidence: str
+    pub total_reports: i64
+}
+
+/// Parsed Ludusavi manifest coverage entry for an installed Steam AppID.
+@derive(Eq, Show, std.Json)
+pub struct LudusaviEntry {
+    pub appid: str
+    pub game_name: str
+    pub has_manifest: bool
+}
+
+/// Interactive per-game quick-toggle state shared by sap_tui, sap_gui, and formal tests.
+@derive(Copy, Eq, Show)
+pub struct ProfileToggleState {
+    pub xwayland: TriBool = .Auto
+    pub hdr: TriBool = .Auto
+    pub fsr4: TriBool = .Auto
+    pub mlfg: TriBool = .Auto
+    pub low_latency: TriBool = .Auto
+    pub spatial_audio: TriBool = .Auto
+    pub safe_baseline: TriBool = .Auto
+}
+
+pub fn cycle_tri(tb: TriBool) -> TriBool {
+    match tb {
+        .Auto => .On
+        .On => .Off
+        .Off => .Auto
+    }
+}
+
+pub fn tri_label(tb: TriBool) -> str {
+    match tb {
+        .Auto => "AUTO"
+        .On => "ON"
+        .Off => "OFF"
+    }
+}
+
+pub fn wayland_label(tb: TriBool) -> str {
+    match tb {
+        .Auto => "AUTO"
+        .Off => "WAYLAND"
+        .On => "XWAYLAND"
+    }
+}
+
+pub fn is_all_auto(t: ProfileToggleState) -> bool {
+    t.xwayland == .Auto
+        && t.hdr == .Auto
+        && t.fsr4 == .Auto
+        && t.mlfg == .Auto
+        && t.low_latency == .Auto
+        && t.spatial_audio == .Auto
+        && t.safe_baseline == .Auto
+}
+
+pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
+    let ov = ProfileOverrides {}
+    let pairs = parse_env_text_allowlisted(text, false)
+    apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "profile")
+    ProfileToggleState {
+        xwayland: ov.xwayland
+        hdr: ov.auto_hdr_switch
+        fsr4: ov.fsr4
+        mlfg: ov.mlfg
+        low_latency: ov.native_antilag
+        spatial_audio: ov.spatial_sound
+        safe_baseline: ov.safe_baseline
+    }
+}
+
+pub fn format_profile_toggles_env(t: ProfileToggleState) -> str {
+    let lines: Vec<str> = []
+    if t.xwayland == .On { lines.push("USE_XWAYLAND=1") }
+    else if t.xwayland == .Off { lines.push("USE_XWAYLAND=0") }
+    if t.hdr == .On { lines.push("AUTO_HDR_SWITCH=1") }
+    else if t.hdr == .Off { lines.push("AUTO_HDR_SWITCH=0") }
+    if t.fsr4 == .On { lines.push("USE_FSR4=1") }
+    else if t.fsr4 == .Off { lines.push("USE_FSR4=0") }
+    if t.mlfg == .On { lines.push("USE_MLFG=1") }
+    else if t.mlfg == .Off { lines.push("USE_MLFG=0") }
+    if t.low_latency == .On { lines.push("USE_NATIVE_ANTILAG=1") }
+    else if t.low_latency == .Off { lines.push("USE_NATIVE_ANTILAG=0") }
+    if t.spatial_audio == .On { lines.push("USE_SPATIAL_SOUND=1") }
+    else if t.spatial_audio == .Off { lines.push("USE_SPATIAL_SOUND=0") }
+    if t.safe_baseline == .On { lines.push("USE_SAFE_BASELINE=1") }
+    else if t.safe_baseline == .Off { lines.push("USE_SAFE_BASELINE=0") }
+    if lines.is_empty() {
+        ""
+    } else {
+        "${std.text.join(lines, "\n")}\n"
+    }
+}
+
+pub fn toggles_to_overrides(t: ProfileToggleState) -> ProfileOverrides {
+    let any_set = !is_all_auto(t)
+    ProfileOverrides {
+        xwayland: t.xwayland
+        auto_hdr_switch: t.hdr
+        fsr4: t.fsr4
+        mlfg: t.mlfg
+        native_antilag: t.low_latency
+        spatial_sound: t.spatial_audio
+        safe_baseline: t.safe_baseline
+        profile_source: if any_set { "profile" } else { "auto" }
     }
 }

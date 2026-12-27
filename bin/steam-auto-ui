@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Lean EN/RU Control Center for Steam Auto-Profiler v3.0 (Blood).
+"""Lean EN/RU Control Center for Steam Auto-Profiler v3.1 (Blood).
 
 Backed 100% by the native Blood `sap` binary and `machine.db`:
 - `sap db inspect --json`
 - `sap db sync`
 - `sap db diff`
+- `sap stats`
+- `sap recovery list` / `sap recovery clear <APPID|--all>`
+- `sap doctor` / `sap doctor --fix`
 - `sap run --dry-run --json <APPID>`
 - `sap run --explain <APPID>`
-- `sap run --doctor`
 - `sap sync --report`
 - `sap tui` (default terminal UI when `--tui` is passed or Qt6 is unavailable)
 """
@@ -26,17 +28,20 @@ from typing import Any
 
 I18N: dict[str, dict[str, str]] = {
     "en": {
-        "title": "Steam Auto-Profiler v3.0 (Blood)",
+        "title": "Steam Auto-Profiler v3.1 (Blood)",
         "tab_games": "Games & Profiles",
         "tab_machine": "Machine DB",
         "tab_doctor": "Doctor & Sync",
-        "tab_telemetry": "Telemetry & Logs",
+        "tab_telemetry": "Telemetry & Stats",
         "btn_sync_db": "Sync DB",
         "btn_diff_db": "DB Diff",
         "btn_refresh": "Refresh",
         "btn_doctor": "Run Doctor",
+        "btn_doctor_fix": "Doctor --fix",
         "btn_sync_report": "Sync Report",
         "btn_reset": "Reset Profile",
+        "btn_clear_recovery": "Clear Recovery",
+        "btn_clear_all_recovery": "Clear All Recovery",
         "btn_explain": "Explain",
         "lbl_lang": "Language",
         "lbl_filter": "Filter games...",
@@ -49,17 +54,20 @@ I18N: dict[str, dict[str, str]] = {
         "err_no_sap": "Native Blood binary `sap` not found.",
     },
     "ru": {
-        "title": "Steam Auto-Profiler v3.0 (Blood)",
+        "title": "Steam Auto-Profiler v3.1 (Blood)",
         "tab_games": "Игры и профили",
         "tab_machine": "База ПК",
         "tab_doctor": "Доктор и синхронизация",
-        "tab_telemetry": "Телеметрия и логи",
+        "tab_telemetry": "Телеметрия и статистика",
         "btn_sync_db": "Обновить БД",
         "btn_diff_db": "Изменения БД",
         "btn_refresh": "Обновить",
         "btn_doctor": "Запустить доктор",
+        "btn_doctor_fix": "Доктор --fix",
         "btn_sync_report": "Отчёт синхр.",
         "btn_reset": "Сбросить профиль",
+        "btn_clear_recovery": "Сбросить восст.",
+        "btn_clear_all_recovery": "Сбросить все восст.",
         "btn_explain": "Пояснение",
         "lbl_lang": "Язык",
         "lbl_filter": "Фильтр игр...",
@@ -189,7 +197,7 @@ def launch_gui(lang: str) -> int:
             super().__init__()
             self.lang = initial_lang
             self.games: list[dict[str, Any]] = []
-            self.resize(1120, 720)
+            self.resize(1160, 740)
 
             root = QWidget()
             layout = QVBoxLayout(root)
@@ -222,10 +230,13 @@ def launch_gui(lang: str) -> int:
             self.filter_edit.textChanged.connect(self._filter_games)
             self.btn_explain = QPushButton()
             self.btn_explain.clicked.connect(self._show_explain)
+            self.btn_clear_recovery = QPushButton()
+            self.btn_clear_recovery.clicked.connect(self._clear_selected_recovery)
             self.btn_reset = QPushButton()
             self.btn_reset.clicked.connect(self._reset_selected)
             gtop.addWidget(self.filter_edit, 1)
             gtop.addWidget(self.btn_explain)
+            gtop.addWidget(self.btn_clear_recovery)
             gtop.addWidget(self.btn_reset)
             gl.addLayout(gtop)
             splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -236,7 +247,7 @@ def launch_gui(lang: str) -> int:
             self.preview_text.setReadOnly(True)
             splitter.addWidget(self.games_table)
             splitter.addWidget(self.preview_text)
-            splitter.setSizes([580, 500])
+            splitter.setSizes([600, 520])
             gl.addWidget(splitter, 1)
             self.tabs.addTab(games_tab, "")
 
@@ -263,9 +274,12 @@ def launch_gui(lang: str) -> int:
             dtop = QHBoxLayout()
             self.btn_doctor = QPushButton()
             self.btn_doctor.clicked.connect(self._run_doctor)
+            self.btn_doctor_fix = QPushButton()
+            self.btn_doctor_fix.clicked.connect(self._run_doctor_fix)
             self.btn_sync_report = QPushButton()
             self.btn_sync_report.clicked.connect(self._run_sync_report)
             dtop.addWidget(self.btn_doctor)
+            dtop.addWidget(self.btn_doctor_fix)
             dtop.addWidget(self.btn_sync_report)
             dtop.addStretch(1)
             dl.addLayout(dtop)
@@ -274,9 +288,15 @@ def launch_gui(lang: str) -> int:
             dl.addWidget(self.doctor_text, 1)
             self.tabs.addTab(doc_tab, "")
 
-            # Tab 4: Telemetry & Logs
+            # Tab 4: Telemetry & Stats
             tel_tab = QWidget()
             tl = QVBoxLayout(tel_tab)
+            ttop = QHBoxLayout()
+            self.btn_clear_all_recovery = QPushButton()
+            self.btn_clear_all_recovery.clicked.connect(self._clear_all_recovery)
+            ttop.addWidget(self.btn_clear_all_recovery)
+            ttop.addStretch(1)
+            tl.addLayout(ttop)
             self.telemetry_text = QPlainTextEdit()
             self.telemetry_text.setReadOnly(True)
             tl.addWidget(self.telemetry_text, 1)
@@ -299,10 +319,13 @@ def launch_gui(lang: str) -> int:
             self.btn_refresh.setText(self._t("btn_refresh"))
             self.filter_edit.setPlaceholderText(self._t("lbl_filter"))
             self.btn_explain.setText(self._t("btn_explain"))
+            self.btn_clear_recovery.setText(self._t("btn_clear_recovery"))
+            self.btn_clear_all_recovery.setText(self._t("btn_clear_all_recovery"))
             self.btn_reset.setText(self._t("btn_reset"))
             self.btn_sync_db.setText(self._t("btn_sync_db"))
             self.btn_diff_db.setText(self._t("btn_diff_db"))
             self.btn_doctor.setText(self._t("btn_doctor"))
+            self.btn_doctor_fix.setText(self._t("btn_doctor_fix"))
             self.btn_sync_report.setText(self._t("btn_sync_report"))
             self.tabs.setTabText(0, self._t("tab_games"))
             self.tabs.setTabText(1, self._t("tab_machine"))
@@ -327,22 +350,20 @@ def launch_gui(lang: str) -> int:
             self._filter_games(self.filter_edit.text())
             _, mout, merr = run_sap(["db", "inspect"])
             self.machine_text.setPlainText(mout or merr or self._t("err_no_sap"))
+            _, sout, serr = run_sap(["stats", "--limit", "20"])
+            blocks: list[str] = []
+            if (sout or serr).strip():
+                blocks.append((sout or serr).strip())
             tel = snap.get("telemetry", [])
-            recs = snap.get("recovery_states", [])
-            lines = ["=== Recovery States ==="]
-            for r in recs:
-                lines.append(
-                    f"AppID {r.get('appid')}: stage={r.get('stage')} mode={r.get('mode')} "
-                    f"crashes={r.get('consecutive_crashes')} ({r.get('last_crash_reason')})"
-                )
-            lines.append("\n=== Launch Telemetry ===")
-            for t in tel:
-                lines.append(
-                    f"{t.get('appid')} ({t.get('game_name')}) | {t.get('game_class')} | "
-                    f"resolve={t.get('resolve_us')}us | dur={t.get('elapsed_secs')}s | "
-                    f"exit={t.get('exit_code')} | stage={t.get('recovery_stage')}"
-                )
-            self.telemetry_text.setPlainText("\n".join(lines))
+            if tel:
+                blocks.append("\n=== Recent Launch Telemetry ===")
+                for t in tel:
+                    blocks.append(
+                        f"{t.get('appid')} ({t.get('game_name')}) | {t.get('game_class')} | "
+                        f"resolve={t.get('resolve_us')}us | dur={t.get('elapsed_secs')}s | "
+                        f"exit={t.get('exit_code')} | stage={t.get('recovery_stage')}"
+                    )
+            self.telemetry_text.setPlainText("\n".join(blocks))
 
         def _filter_games(self, needle: str) -> None:
             q = needle.strip().lower()
@@ -386,6 +407,19 @@ def launch_gui(lang: str) -> int:
             _, out, err = run_sap(["run", "--explain", aid])
             self.preview_text.setPlainText(out or err)
 
+        def _clear_selected_recovery(self) -> None:
+            aid = self._selected_appid()
+            if not aid:
+                return
+            _, out, err = run_sap(["recovery", "clear", aid])
+            self.status_lbl.setText((out or err).strip())
+            self.reload_all()
+
+        def _clear_all_recovery(self) -> None:
+            _, out, err = run_sap(["recovery", "clear", "--all"])
+            self.status_lbl.setText((out or err).strip())
+            self.reload_all()
+
         def _reset_selected(self) -> None:
             aid = self._selected_appid()
             if not aid:
@@ -404,8 +438,13 @@ def launch_gui(lang: str) -> int:
             self.machine_text.setPlainText(out or err)
 
         def _run_doctor(self) -> None:
-            _, out, err = run_sap(["run", "--doctor"], timeout=20)
+            _, out, err = run_sap(["doctor"], timeout=20)
             self.doctor_text.setPlainText(out or err)
+
+        def _run_doctor_fix(self) -> None:
+            _, out, err = run_sap(["doctor", "--fix"], timeout=30)
+            self.doctor_text.setPlainText(out or err)
+            self.reload_all()
 
         def _run_sync_report(self) -> None:
             _, out, err = run_sap(["sync", "--report"], timeout=20)
@@ -432,7 +471,7 @@ def run_check(lang: str) -> int:
     snap = fetch_db_snapshot() if sap else {}
     payload = {
         "ok": sap is not None,
-        "version": "3.0.0",
+        "version": "3.1.0",
         "backend": "sap-blood",
         "sap_binary": sap or "",
         "qt_binding": binding or "none",
@@ -448,7 +487,7 @@ def run_check(lang: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="steam-auto-ui",
-        description="Lean EN/RU Control Center for Steam Auto-Profiler v3.0 (Blood).",
+        description="Lean EN/RU Control Center for Steam Auto-Profiler v3.1 (Blood).",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--gui", action="store_true", help="Launch native Qt6 GUI (PyQt6/PySide6)")

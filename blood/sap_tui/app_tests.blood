@@ -1,25 +1,76 @@
 namespace sap_tui
 
-test "headless TUI renders EN/RU, tabs, and diff view" {
+fn sample_games() -> Vec<sap_db.GameRow> {
+    [
+        sap_db.GameRow {
+            appid: "1091500", name: "Cyberpunk 2077", install_dir: "/games/cp",
+            is_non_steam: 0, runtime_target: "proton", game_class: "native-fsr4",
+            has_anticheat: 0, anticheat_detail: "", is_vr: 0, has_fsr31_or_4: 1,
+            has_legacy_upscaler: 1, has_dlss: 1, has_xess: 1, has_reflex: 1,
+            has_native_fg: 1, engine_ue: 0, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 0, upscaler_info: "FSR 3.1/4 + DLSS",
+            compat_tool_override: "", updated_at: 1000,
+        },
+        sap_db.GameRow {
+            appid: "594650", name: "Hunt: Showdown 1896", install_dir: "/games/hunt",
+            is_non_steam: 0, runtime_target: "proton", game_class: "competitive-anticheat",
+            has_anticheat: 1, anticheat_detail: "eac", is_vr: 0, has_fsr31_or_4: 0,
+            has_legacy_upscaler: 0, has_dlss: 0, has_xess: 0, has_reflex: 0,
+            has_native_fg: 0, engine_ue: 0, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 1, upscaler_info: "", compat_tool_override: "", updated_at: 1000,
+        },
+        sap_db.GameRow {
+            appid: "546560", name: "Half-Life: Alyx", install_dir: "/games/hla",
+            is_non_steam: 0, runtime_target: "proton", game_class: "vr",
+            has_anticheat: 0, anticheat_detail: "", is_vr: 1, has_fsr31_or_4: 0,
+            has_legacy_upscaler: 0, has_dlss: 0, has_xess: 0, has_reflex: 0,
+            has_native_fg: 0, engine_ue: 0, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 1, upscaler_info: "", compat_tool_override: "", updated_at: 1000,
+        },
+    ]
+}
+
+test "headless TUI renders EN/RU across all 4 tabs and diff view" {
     let mf = sap_core.MachineFacts {
         kernel: "7.4.0-test"
         gpu_name: "Sample GPU"
         display_output: "DP-1"
         display_hz: 240
     }
-    let state = build_tui_state(.En, mf, [], [], [], [], ["[OK] Ready"])
-    let app = tui.TestApp.new<Msg>(100, 30)
+    let games = sample_games()
+    let recs = [
+        sap_db.RecoveryRow {
+            appid: "1091500", stage: 1, mode: "SAFE_LAYERS", consecutive_crashes: 1,
+            last_crash_reason: "fast-exit", recorded_proton_version: "11.0",
+            recorded_mesa_version: "27.0", recorded_epoch: 1000, updated_at: 1000,
+        },
+    ]
+    let state = build_tui_state_rich(
+        .En, sap_core.default_rules(), mf, games.view_of(), recs, [], [],
+        ["[OK] Ready"], ["[OK] Proton contract clean"], [], "blood 0.0.24", "Launches: 0 total",
+    )
+    let app = tui.TestApp.new<Msg>(110, 34)
     app.draw { mut v => draw(state, mut v) }
-    assert app.contains("Steam Auto-Profiler v3.0")
-    assert app.contains("Indexed Games")
-
-    let _ = update(mut state, .SelectTab(.Machine))
-    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("Steam Auto-Profiler v3.1")
     assert app.contains("Sample GPU")
+
+    let _ = update(mut state, .SelectTab(.Games))
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("Cyberpunk 2077")
+    assert app.contains("[REC:S1]")
+
+    let _ = update(mut state, .SelectTab(.Telemetry))
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("Launches: 0 total")
+
+    let _ = update(mut state, .SelectTab(.Rules))
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("Proton contract clean")
 
     let _ = update(mut state, .ToggleLang)
     app.draw { mut v => draw(state, mut v) }
     assert app.contains("[RU]")
+    assert app.contains("Реестр правил")
 
     let _ = update(mut state, .RequestDiff)
     app.draw { mut v => draw(state, mut v) }
@@ -27,4 +78,73 @@ test "headless TUI renders EN/RU, tabs, and diff view" {
 
     let quit_act = update(mut state, .Quit)
     assert quit_act is .Quit
+}
+
+test "headless TUI fuzzy search filters games and toggles persist atomically" {
+    let games = sample_games()
+    let mf = sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240, hdr_state: "enabled", session: "wayland" }
+    let state = build_tui_state(.En, mf, games.view_of(), [], [], [], [])
+
+    let _ = update(mut state, .StartSearch)
+    assert state.search_active
+    let _ = update(mut state, .SearchChar('c'))
+    let _ = update(mut state, .SearchChar('y'))
+    let _ = update(mut state, .SearchChar('b'))
+    let _ = update(mut state, .SearchAccept)
+    assert !state.search_active
+    assert state.filtered_indices.len() >= 1
+    let first_idx = state.filtered_indices[0]
+    assert state.games[first_idx].row.appid == "1091500"
+
+    let _ = update(mut state, .ToggleWayland)
+    let _ = update(mut state, .ToggleHdr)
+    let _ = update(mut state, .ToggleFsr4)
+    let _ = update(mut state, .ToggleMlfg)
+    let _ = update(mut state, .ToggleSpatialAudio)
+    let _ = update(mut state, .ToggleSafeBaseline)
+    let tog = state.games[first_idx].toggles
+    assert tog.xwayland == .On
+    assert tog.hdr == .On
+    assert tog.fsr4 == .On
+    assert tog.mlfg == .On
+    assert tog.spatial_audio == .On
+    assert tog.safe_baseline == .On
+
+    provide { std.sys.MemFs } {
+        let path = persist_profile_toggles("/cfg", "1091500", tog)?
+        let txt = std.sys.Fs.read_text(path)?
+        let parsed = sap_core.parse_env_text_allowlisted(txt, false)
+        assert sap_core.env_get(parsed.view_of(), "USE_XWAYLAND") == .Some("1")
+        assert sap_core.env_get(parsed.view_of(), "USE_FSR4") == .Some("1")
+        assert sap_core.env_get(parsed.view_of(), "USE_SAFE_BASELINE") == .Some("1")
+    }
+
+    let _ = update(mut state, .SearchClear)
+    assert state.filtered_indices.len() == 3
+}
+
+test "TUI recovery clear and PII-scrubbed diagnostic export" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        sap_db.init_schema()?
+        sap_db.save_recovery_state(sap_core.RecoveryState {
+            appid: "1091500", stage: 2, mode: .ConservativeXWayland, consecutive_crashes: 2
+            recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 100
+        }, 100)?
+        let removed = clear_tui_recovery("1091500")?
+        assert removed
+        assert sap_db.list_recovery_states()?.is_empty()
+    }
+
+    provide { std.sys.MemFs } {
+        let usr = "al"
+        usr.push("ice")
+        let home_tok = "/ho"
+        home_tok.push("me/${usr}")
+        let raw = "dir=${home_tok}/game sink=my_secret_sink id=76561198000000001"
+        export_tui_diag("/tmp/sap-diag-test.txt", raw, usr, "myhost", ["my_secret_sink"])?
+        let out = std.sys.Fs.read_text("/tmp/sap-diag-test.txt")?
+        assert !out.contains(home_tok)
+        assert !out.contains("my_secret_sink")
+        assert !out.contains("76561198000000001")
+    }
 }

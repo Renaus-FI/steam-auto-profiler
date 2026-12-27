@@ -1060,7 +1060,7 @@ pub fn cmd_stats(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.
             if want_json {
                 write_stdout("${std.json.encode(rep)}\n")
             } else {
-                write_stdout("=== Steam Auto-Profiler v3.1 — Stats & Telemetry ===\n")
+                write_stdout("=== SAP v${sap_core.VERSION} — Stats & Telemetry ===\n")
                 write_stdout("Indexed:         ${rep.indexed_games} games | ${rep.indexed_packages} packages\n")
                 write_stdout("Launches:        ${rep.total_launches} total | ${rep.total_crashes} crashes\n")
                 write_stdout("Policy overhead: median=${rep.median_resolve_us}us | avg=${rep.avg_resolve_us}us\n")

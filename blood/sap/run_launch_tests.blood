@@ -1,0 +1,177 @@
+namespace sap
+
+// Unit tests for POSIX stop-at-first-command argument parsing, AppId extraction,
+// and VDF --migrate-to-sap span-edit round-tripping.
+
+test "run args: preserves steam-launch-wrapper -- reaper -- entry-point -- proton -vulkan verbatim" {
+    let args = [
+        "/opt/steam/steamrt64/steam-launch-wrapper",
+        "--",
+        "/opt/steam/steamrt64/reaper",
+        "SteamLaunch",
+        "AppId=1091500",
+        "--",
+        "/opt/steam/SteamLinuxRuntime_4/_v2-entry-point",
+        "--verb=waitforexitandrun",
+        "--",
+        "/opt/proton/proton",
+        "waitforexitandrun",
+        "/opt/games/cyberpunk/game.exe",
+        "-vulkan",
+        "-h",
+        "--dry-run",
+    ]
+    let p = parse_run_args(args)
+    assert !p.help
+    assert !p.dry_run
+    assert p.explicit_appid.is_empty()
+    assert p.cmd_args.len() == args.len()
+    for i in 0..args.len() {
+        assert p.cmd_args[i] == args[i]
+    }
+    assert extract_appid_from_cmd_args(p.cmd_args.view_of()) == "1091500"
+}
+
+test "run args: strips leading SAP -- while preserving inner -- and game flags" {
+    let p = parse_run_args(["--", "/bin/sh", "-c", "true", "--", "arg1", "-vulkan"])
+    assert !p.help
+    assert p.cmd_args.len() == 6
+    assert p.cmd_args[0] == "/bin/sh"
+    assert p.cmd_args[1] == "-c"
+    assert p.cmd_args[2] == "true"
+    assert p.cmd_args[3] == "--"
+    assert p.cmd_args[4] == "arg1"
+    assert p.cmd_args[5] == "-vulkan"
+}
+
+test "run args: still parses --dry-run, --json, --explain, and explicit AppID" {
+    let p1 = parse_run_args(["--dry-run", "--json", "1091500"])
+    assert p1.dry_run
+    assert p1.want_json
+    assert p1.explicit_appid == "1091500"
+    assert p1.cmd_args.is_empty()
+
+    let p2 = parse_run_args(["--explain", "594650"])
+    assert p2.want_explain
+    assert p2.explicit_appid == "594650"
+    assert p2.cmd_args.is_empty()
+
+    let p3 = parse_run_args(["--help"])
+    assert p3.help
+    assert p3.cmd_args.is_empty()
+
+    let p4 = parse_run_args(["--doctor", "--fix", "--json"])
+    assert p4.want_doctor
+    assert p4.want_fix
+    assert p4.want_json
+
+    assert extract_appid_from_cmd_args(["reaper", "SteamLaunch", "steam_appid=594650", "--", "game"]) == "594650"
+    assert extract_appid_from_cmd_args(["/bin/echo", "hello"]) == ""
+}
+
+test "vr args: preserves --, -h, --dry-run, and -vulkan after first command token" {
+    let p1 = parse_vr_args(["--dry-run", "true"])
+    assert p1.dry_run
+    assert p1.cmd_args.len() == 1
+    assert p1.cmd_args[0] == "true"
+
+    let p2 = parse_vr_args(["--", "/bin/echo", "--", "arg"])
+    assert !p2.dry_run
+    assert p2.cmd_args.len() == 3
+    assert p2.cmd_args[0] == "/bin/echo"
+    assert p2.cmd_args[1] == "--"
+    assert p2.cmd_args[2] == "arg"
+
+    let p3 = parse_vr_args([
+        "/opt/steam/steamrt64/steam-launch-wrapper",
+        "--",
+        "/opt/steam/steamrt64/reaper",
+        "SteamLaunch",
+        "AppId=546560",
+        "--",
+        "/bin/sh",
+        "-h",
+        "--dry-run",
+        "-vulkan",
+    ])
+    assert !p3.help
+    assert !p3.dry_run
+    assert p3.cmd_args.len() == 10
+    assert p3.cmd_args[1] == "--"
+    assert p3.cmd_args[5] == "--"
+    assert p3.cmd_args[7] == "-h"
+    assert p3.cmd_args[8] == "--dry-run"
+    assert p3.cmd_args[9] == "-vulkan"
+}
+
+test "vdf migrate-to-sap: preserves balanced braces, -vulkan, unrelated LaunchOptions, and escaped quotes" {
+    let fixture = """
+"UserLocalConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"apps"
+				{
+					"1091500"
+					{
+						"LaunchOptions"		"steam-auto-run %command%"
+						"Note"		"hello \\"world\\""
+					}
+					"570"
+					{
+						"LaunchOptions"		"steam-auto-run %command% -vulkan"
+					}
+					"546560"
+					{
+						"LaunchOptions"		"vr-run %command%"
+					}
+					"999999"
+					{
+						"LaunchOptions"		"QT_QPA_PLATFORM=xcb %command%"
+					}
+				}
+			}
+		}
+	}
+}
+"""
+    let spans = sap_core.find_launch_option_spans(fixture)
+    assert spans.len() == 4
+    let edits: Vec<(u64, u64, str)> = []
+    for i in 0..spans.len() {
+        let sp = spans[i]
+        let is_vr = sp.appid == "546560"
+        let is_ign = sp.appid == "999999"
+        let target = sap_core.compute_synced_launch_options_v4(
+            sp.current_value, is_vr, is_ign, false, false, true, true,
+        )
+        if target != sp.current_value {
+            edits.push((sp.value_start, sp.value_end, target))
+        }
+    }
+    let updated = sap_core.apply_vdf_span_edits(fixture, edits.view_of())
+    assert updated.contains("\"LaunchOptions\"\t\t\"sap run %command%\"")
+    assert updated.contains("\"LaunchOptions\"\t\t\"sap run %command% -vulkan\"")
+    assert updated.contains("\"LaunchOptions\"\t\t\"sap vr %command%\"")
+    assert updated.contains("\"LaunchOptions\"\t\t\"QT_QPA_PLATFORM=xcb %command%\"")
+    assert updated.contains("\"Note\"\t\t\"hello \\\"world\\\"\"")
+    assert !updated.contains("steam-auto-run")
+    assert !updated.contains("vr-run")
+
+    let opens: u64 = 0
+    let closes: u64 = 0
+    let ub: [u8] = updated
+    for i in 0..ub.len() {
+        if ub[i] == '{' { opens += 1 }
+        if ub[i] == '}' { closes += 1 }
+    }
+    assert opens == closes
+    assert opens == 9
+    // Verify migrated VDF re-parses cleanly with the exact same 4 spans.
+    let reparsed = sap_core.find_launch_option_spans(updated)
+    assert reparsed.len() == 4
+}

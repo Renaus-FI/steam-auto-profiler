@@ -60,7 +60,7 @@ priv fn print_gui_help() needs { std.sys.Stdio } {
     let msg = """
 Usage: sap-gui [OPTIONS]
 
-Native Vulkan GPU Control Center for SAP v4.0.0 — Steam Auto-Profiler (Blood pkg/ui + wgpu-native v29).
+Native Vulkan GPU Control Center for SAP v${sap_core.VERSION} — Steam Auto-Profiler (Blood pkg/ui + wgpu-native v29).
 
 Options:
   --help, -h                Show this help message

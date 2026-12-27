@@ -2,7 +2,7 @@ namespace sap
 
 // End-to-end CLI tests for compiled `sap`, `sap-gui`, and bin/* shims (ported from tests/test_sap_cli.py + v4 checks).
 
-test "cli: help, version 4.0.0, validate-rules, and ui/gui checks" {
+test "cli: help, version 4.0.1, validate-rules, and ui/gui checks" {
     provide { std.sys.Host } {
         let root = t_repo_root()
         let sap_bin = "${root}/build/sap"
@@ -15,7 +15,7 @@ test "cli: help, version 4.0.0, validate-rules, and ui/gui checks" {
 
         let r_ver = t_run_proc(sap_bin, ["version"], .None)
         assert t_exit_code(r_ver) == 0
-        assert r_ver.stdout.contains("sap 4.0.0")
+        assert r_ver.stdout.contains("sap 4.0.1")
 
         let r_val = t_run_proc(sap_bin, ["--validate-rules", "${root}/share/rules.json", "${root}/schemas/rules.schema.json"], .None)
         assert t_exit_code(r_val) == 0
@@ -32,14 +32,14 @@ test "cli: help, version 4.0.0, validate-rules, and ui/gui checks" {
         assert t_exit_code(r_uichk) == 0
         let uc = std.json.Cursor.new(r_uichk.stdout)
         assert (uc.bool_or("ok", false)?)
-        assert (uc.str_or("version", "")?) == "4.0.0"
+        assert (uc.str_or("version", "")?) == "4.0.1"
         assert (uc.str_or("active_locale", "")?) == "en"
 
         let r_gchk = t_run_proc(gui_bin, ["--check", "--lang", "en"], .None)
         assert t_exit_code(r_gchk) == 0
         let gc = std.json.Cursor.new(r_gchk.stdout)
         assert (gc.bool_or("ok", false)?)
-        assert (gc.str_or("version", "")?) == "4.0.0"
+        assert (gc.str_or("version", "")?) == "4.0.1"
         assert (gc.str_or("backend", "")?) == "sap-blood-vulkan"
 
         let r_ht = t_run_proc(gui_bin, ["--headless-test"], .None)
@@ -250,7 +250,7 @@ test "cli: db v2 warm hit, umu, sink switch, stats, recovery, doctor --fix, clea
         let r_ds = t_run_proc(sap_bin, ["doctor", "--fix", "--json"], .Some(env_same))
         assert t_exit_code(r_ds) == 0
         let ds_c = std.json.Cursor.new(r_ds.stdout)
-        assert (ds_c.str_or("version", "")?) == "4.0.0"
+        assert (ds_c.str_or("version", "")?) == "4.0.1"
         assert (ds_c.str_or("db_integrity", "")?) == "ok"
         assert (ds_c.get_field("hdr_status")?) is .Some(_)
         assert (ds_c.get_field("lact_status")?) is .Some(_)
@@ -267,5 +267,190 @@ test "cli: db v2 warm hit, umu, sink switch, stats, recovery, doctor --fix, clea
         assert t_exit_code(r_dd) == 0
         assert r_dd.stdout.contains("has_conflict")
         assert r_dd.stdout.contains("true")
+    }
+}
+
+test "cli: real-exec sap run, steam-auto-run, sap vr, and vr-run preserve --, flags, env, stdin, exit codes, and fail-open" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let run_shim = "${root}/bin/steam-auto-run"
+        let vr_shim = "${root}/bin/vr-run"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-exec")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+
+        let slw = "${dir}/steam-launch-wrapper"
+        let reaper = "${dir}/reaper"
+        let wait_ep = "${dir}/wait-entry-point"
+        let game = "${dir}/fake-game"
+
+        // Strictly emulate Valve's steam-launch-wrapper: fail exit 1 if argv[1] != "--".
+        std.sys.write_text(slw, r#"#!/bin/sh
+if [ "${1:-}" != "--" ]; then
+    echo "steam-launch-wrapper: Unrecognised option ${1:-}" >&2
+    exit 1
+fi
+shift
+exec "$@"
+"#)?
+        t_chmod_exec(slw)
+
+        // Strictly emulate Steam reaper: require SteamLaunch AppId=<N> -- prefix.
+        std.sys.write_text(reaper, r#"#!/bin/sh
+if [ "${1:-}" != "SteamLaunch" ]; then
+    echo "reaper: expected SteamLaunch, got ${1:-}" >&2
+    exit 1
+fi
+shift
+case "${1:-}" in
+    AppId=*) shift ;;
+    *) echo "reaper: expected AppId=, got ${1:-}" >&2; exit 1 ;;
+esac
+if [ "${1:-}" != "--" ]; then
+    echo "reaper: expected --, got ${1:-}" >&2
+    exit 1
+fi
+shift
+exec "$@"
+"#)?
+        t_chmod_exec(reaper)
+
+        // Emulate SteamLinuxRuntime _v2-entry-point --verb=waitforexitandrun -- <proton> waitforexitandrun <exe> [flags]
+        std.sys.write_text(wait_ep, r#"#!/bin/sh
+if [ "${1:-}" != "--verb=waitforexitandrun" ] || [ "${2:-}" != "--" ]; then
+    echo "entry-point: malformed args: $*" >&2
+    exit 1
+fi
+shift 2
+echo "WAIT_EP_OK"
+exec "$@"
+"#)?
+        t_chmod_exec(wait_ep)
+
+        // Game fixture prints received args and key inherited Steam + SAP env vars, then exits with $GAME_RC.
+        std.sys.write_text(game, r#"#!/bin/sh
+echo "GAME_ARGS:$*"
+echo "ENV_COMPAT_DATA=${STEAM_COMPAT_DATA_PATH:-}"
+echo "ENV_COMPAT_CLIENT=${STEAM_COMPAT_CLIENT_INSTALL_PATH:-}"
+echo "ENV_APPID=${SteamAppId:-}"
+echo "ENV_WAYLAND=${WAYLAND_DISPLAY:-}"
+echo "ENV_PV=${PRESSURE_VESSEL_TEST_MARKER:-}"
+echo "ENV_MESA_CACHE=${MESA_DISK_CACHE_SINGLE_FILE:-}"
+echo "ENV_SDL_AUDIO=${SDL_AUDIO_DRIVER:-}"
+echo "ENV_DISABLE_AFMF=${DISABLE_AFMF:-}"
+exit "${GAME_RC:-0}"
+"#)?
+        t_chmod_exec(game)
+
+        let base_env = t_isolated_env(dir, [
+            ("PATH", "/usr/bin:/bin"),
+            ("SteamAppId", "1091500"),
+            ("STEAM_COMPAT_DATA_PATH", "${dir}/compatdata/1091500"),
+            ("STEAM_COMPAT_CLIENT_INSTALL_PATH", "${dir}/steam"),
+            ("WAYLAND_DISPLAY", "wayland-test-0"),
+            ("PRESSURE_VESSEL_TEST_MARKER", "pv-ok"),
+            ("GAME_RC", "0"),
+            ("VR_AUTO_MODE", "0"),
+        ])
+
+        // Shape A: sap run /bin/sh -c '...' -- arg1 -vulkan (and non-zero exit code 42)
+        let r_a = t_run_proc(sap_bin, ["run", "/bin/sh", "-c", "printf '%s|' \"$@\"; exit 42", "sh-arg0", "--", "arg1", "-vulkan"], .Some(base_env.clone()))
+        assert t_exit_code(r_a) == 42
+        assert r_a.stdout == "--|arg1|-vulkan|"
+
+        // Shape B1: Full Steam %command% chain through `sap run`
+        let steam_cmd = [
+            "run",
+            slw.clone(),
+            "--",
+            reaper.clone(),
+            "SteamLaunch",
+            "AppId=1091500",
+            "--",
+            wait_ep.clone(),
+            "--verb=waitforexitandrun",
+            "--",
+            game.clone(),
+            "-vulkan",
+            "-h",
+            "--dry-run",
+        ]
+        let r_b1 = t_run_proc(sap_bin, steam_cmd, .Some(base_env.clone()))
+        assert t_exit_code(r_b1) == 0
+        assert r_b1.stdout.contains("WAIT_EP_OK")
+        assert r_b1.stdout.contains("GAME_ARGS:-vulkan -h --dry-run")
+        assert r_b1.stdout.contains("ENV_COMPAT_DATA=${dir}/compatdata/1091500")
+        assert r_b1.stdout.contains("ENV_COMPAT_CLIENT=${dir}/steam")
+        assert r_b1.stdout.contains("ENV_APPID=1091500")
+        assert r_b1.stdout.contains("ENV_WAYLAND=wayland-test-0")
+        assert r_b1.stdout.contains("ENV_PV=pv-ok")
+        assert r_b1.stdout.contains("ENV_MESA_CACHE=1")
+        assert r_b1.stdout.contains("ENV_SDL_AUDIO=pipewire")
+        assert r_b1.stdout.contains("ENV_DISABLE_AFMF=1")
+
+        // Shape B2: Same Steam %command% chain through legacy `bin/steam-auto-run` shim with exit code 42
+        let env_42 = t_isolated_env(dir, [
+            ("PATH", "/usr/bin:/bin"),
+            ("SteamAppId", "1091500"),
+            ("STEAM_COMPAT_DATA_PATH", "${dir}/compatdata/1091500"),
+            ("STEAM_COMPAT_CLIENT_INSTALL_PATH", "${dir}/steam"),
+            ("WAYLAND_DISPLAY", "wayland-test-0"),
+            ("PRESSURE_VESSEL_TEST_MARKER", "pv-ok"),
+            ("GAME_RC", "42"),
+        ])
+        let shim_cmd: Vec<str> = []
+        for si in 1..steam_cmd.len() {
+            shim_cmd.push(steam_cmd[si].clone())
+        }
+        let r_b2 = t_run_proc(run_shim, shim_cmd.view_of(), .Some(env_42))
+        assert t_exit_code(r_b2) == 42
+        assert r_b2.stdout.contains("WAIT_EP_OK")
+        assert r_b2.stdout.contains("GAME_ARGS:-vulkan -h --dry-run")
+        assert r_b2.stdout.contains("ENV_PV=pv-ok")
+
+        // Shape C: AppID extraction fallback from SteamLaunch AppId=1091500 when env vars are absent
+        let env_no_id = t_env_drop_key(base_env.view_of(), "SteamAppId")
+        env_no_id = t_env_drop_key(env_no_id.view_of(), "STEAM_COMPAT_APP_ID")
+        env_no_id = t_env_drop_key(env_no_id.view_of(), "GAMEID")
+        let r_c = t_run_proc(sap_bin, ["run", "--dry-run", "--json", slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=1091500", "--", "true"], .Some(env_no_id))
+        assert t_exit_code(r_c) == 0
+        let cc = std.json.Cursor.new(r_c.stdout)
+        assert (cc.str_or("appid", "")?) == "1091500"
+
+        // Shape D: `sap vr` and `bin/vr-run` preserve --, -h, -vulkan and export DISABLE_AFMF=1
+        let r_d1 = t_run_proc(sap_bin, ["vr", slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=546560", "--", game.clone(), "--", "-h", "-vulkan"], .Some(base_env.clone()))
+        assert t_exit_code(r_d1) == 0
+        assert r_d1.stdout.contains("GAME_ARGS:-- -h -vulkan")
+        assert r_d1.stdout.contains("ENV_DISABLE_AFMF=1")
+
+        let r_d2 = t_run_proc(vr_shim, [slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=546560", "--", game.clone(), "--", "-h", "-vulkan"], .Some(base_env.clone()))
+        assert t_exit_code(r_d2) == 0
+        assert r_d2.stdout.contains("GAME_ARGS:-- -h -vulkan")
+        assert r_d2.stdout.contains("ENV_DISABLE_AFMF=1")
+
+        // Shape E: Real stdin inheritance through `sap run /bin/cat`
+        let r_e = t_run_proc("/bin/sh", ["-c", "printf 'STDIN_PAYLOAD\\n' | \"$1\" run /bin/cat", "sh-arg0", sap_bin.clone()], .Some(base_env))
+        assert t_exit_code(r_e) == 0
+        assert r_e.stdout.contains("STDIN_PAYLOAD")
+
+        // Shape F: Fail-open wrapper fallback when `game-performance` fails to spawn
+        let broken_bin = "${dir}/broken-bin"
+        std.sys.Fs.make_dir_all(broken_bin)?
+        let broken_gp = "${broken_bin}/game-performance"
+        std.sys.write_text(broken_gp, "#!/nonexistent/sap-test-interpreter\nexit 99\n")?
+        t_chmod_exec(broken_gp)
+        let env_fo = t_isolated_env(dir, [
+            ("PATH", broken_bin.clone()),
+            ("SteamAppId", "1091500"),
+            ("GAME_RC", "0"),
+        ])
+        let r_f = t_run_proc(sap_bin, ["run", "/bin/sh", "-c", "echo FAIL_OPEN_OK"], .Some(env_fo))
+        assert t_exit_code(r_f) == 0
+        assert r_f.stdout.contains("FAIL_OPEN_OK")
+        let err_log = "${dir}/home/.local/state/steam-auto-profiler/last-error.log"
+        assert std.sys.Fs.exists(err_log)?
+        let err_txt = std.sys.Fs.read_text(err_log)?
+        assert err_txt.contains("game-performance")
     }
 }

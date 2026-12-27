@@ -16,6 +16,168 @@ pub fn now_epoch_u64() -> u64 needs { std.sys.Clock } {
     if ts.ns <= 0 { 0 } else { (ts.ns / 1000000000).to_u64() }
 }
 
+/// Parsed arguments for `sap run` / `steam-auto-run`.
+/// Once the first non-option game command token is encountered, ALL remaining tokens
+/// (including `--`, `-vulkan`, `-h`, `--dry-run`, `--verb=...`) pass through verbatim.
+@derive(Eq, Show)
+pub struct RunArgs {
+    pub help: bool = false
+    pub dry_run: bool = false
+    pub want_json: bool = false
+    pub want_explain: bool = false
+    pub want_inspect: bool = false
+    pub want_doctor: bool = false
+    pub clean_stale: bool = false
+    pub want_fix: bool = false
+    pub want_export_diag: bool = false
+    pub want_list_profiles: bool = false
+    pub want_last_log: bool = false
+    pub want_ui: bool = false
+    pub diag_vr: bool = false
+    pub reset_appid: str = ""
+    pub diag_output: str = ""
+    pub reapply_input_appid: str = ""
+    pub explicit_appid: str = ""
+    pub cmd_args: Vec<str> = []
+}
+
+/// Parsed arguments for `sap vr` / `vr-run`.
+@derive(Eq, Show)
+pub struct VrArgs {
+    pub help: bool = false
+    pub dry_run: bool = false
+    pub cmd_args: Vec<str> = []
+}
+
+/// Parse `sap run` / `steam-auto-run` arguments using POSIX stop-at-first-command semantics.
+pub fn parse_run_args(args: [str]) -> RunArgs {
+    let out = RunArgs {}
+    let past_sep: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if past_sep {
+            out.cmd_args.push(a.clone())
+            i += 1
+            continue
+        }
+        if a == "--" {
+            // Only treat `--` as SAP's option terminator BEFORE the game command starts.
+            past_sep = true
+            i += 1
+            continue
+        }
+        match a {
+            "--help" | "-h" => { out.help = true; i += 1; continue }
+            "--dry-run" => { out.dry_run = true; i += 1; continue }
+            "--json" => { out.want_json = true; i += 1; continue }
+            "--explain" => { out.want_explain = true; i += 1; continue }
+            "--inspect" | "-i" => { out.want_inspect = true; i += 1; continue }
+            "--doctor" | "--check-system" => { out.want_doctor = true; i += 1; continue }
+            "--fix" => { out.want_fix = true; i += 1; continue }
+            "--clean-stale" => { out.clean_stale = true; i += 1; continue }
+            "--export-diag" => { out.want_export_diag = true; i += 1; continue }
+            "--vr" => { out.diag_vr = true; i += 1; continue }
+            "--list-profiles" => { out.want_list_profiles = true; i += 1; continue }
+            "--last-log" => { out.want_last_log = true; i += 1; continue }
+            "--ui" => { out.want_ui = true; i += 1; continue }
+            "--output" if i + 1 < args.len() => {
+                i += 1
+                out.diag_output = args[i].clone()
+                i += 1
+                continue
+            }
+            "--reset" if i + 1 < args.len() => {
+                i += 1
+                out.reset_appid = sap_core.normalize_appid(args[i])
+                i += 1
+                continue
+            }
+            "--reapply-input" if i + 1 < args.len() => {
+                i += 1
+                out.reapply_input_appid = args[i].clone()
+                i += 1
+                continue
+            }
+            _ => {
+                let norm = sap_core.normalize_appid(a)
+                if !norm.is_empty() && out.explicit_appid.is_empty() && (out.dry_run || out.want_explain || out.want_inspect || out.want_export_diag || out.want_last_log) {
+                    out.explicit_appid = norm
+                    i += 1
+                    continue
+                }
+                // First non-option command token starts the game command: ALL following tokens
+                // (including `--`, `-vulkan`, `-h`, `--verb=...`) pass through 100% verbatim.
+                out.cmd_args.push(a.clone())
+                past_sep = true
+            }
+        }
+        i += 1
+    }
+    out
+}
+
+/// Parse `sap vr` / `vr-run` arguments using POSIX stop-at-first-command semantics.
+pub fn parse_vr_args(args: [str]) -> VrArgs {
+    let out = VrArgs {}
+    let past_sep: bool = false
+    for i in 0..args.len() {
+        let a = args[i]
+        if past_sep {
+            out.cmd_args.push(a.clone())
+            continue
+        }
+        match a {
+            "--help" | "-h" => out.help = true
+            "--dry-run" => out.dry_run = true
+            "--" => past_sep = true
+            _ => {
+                out.cmd_args.push(a.clone())
+                past_sep = true
+            }
+        }
+    }
+    out
+}
+
+/// Extract numeric Steam AppID from `SteamLaunch AppId=<N>` style command arguments.
+pub fn extract_appid_from_cmd_args(cmd_args: [str]) -> str {
+    for i in 0..cmd_args.len() {
+        let tok = cmd_args[i]
+        let lower = sap_core.to_ascii_lower(tok)
+        if lower.starts_with("appid=") && tok.len() > 6 {
+            let aid = sap_core.normalize_appid(tok[6..tok.len()])
+            if !aid.is_empty() { return aid }
+        } else if lower.starts_with("steam_appid=") && tok.len() > 12 {
+            let aid = sap_core.normalize_appid(tok[12..tok.len()])
+            if !aid.is_empty() { return aid }
+        }
+    }
+    ""
+}
+
+priv fn resolve_run_appid(parsed: RunArgs) -> str needs { std.sys.Env } {
+    if !parsed.explicit_appid.is_empty() {
+        return parsed.explicit_appid.clone()
+    }
+    let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
+    if !env_steam_appid.is_empty() {
+        let aid = sap_core.normalize_appid(env_steam_appid)
+        if !aid.is_empty() { return aid }
+    }
+    let env_compat_appid = std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? ""
+    if !env_compat_appid.is_empty() {
+        let aid = sap_core.normalize_appid(env_compat_appid)
+        if !aid.is_empty() { return aid }
+    }
+    let env_gameid = std.sys.Env.var("GAMEID") ?? ""
+    if !env_gameid.is_empty() {
+        let aid = sap_core.normalize_appid(env_gameid)
+        if !aid.is_empty() { return aid }
+    }
+    extract_appid_from_cmd_args(parsed.cmd_args.view_of())
+}
+
 /// Fast zero-PoolTasks entry for `sap run`. Returns `.None` when cold DB sync or
 /// SAP_NO_CACHE=1 / SAP_FORCE_DB_REBUILD=1 requires `std.tasks.Tasks`.
 pub fn cmd_run_warm_opt(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
@@ -23,114 +185,22 @@ pub fn cmd_run_warm_opt(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry,
 }
 
 pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    let dry_run: bool = false
-    let want_json: bool = false
-    let want_explain: bool = false
-    let want_inspect: bool = false
-    let want_doctor: bool = false
-    let clean_stale: bool = false
-    let want_fix: bool = false
-    let want_export_diag: bool = false
-    let want_list_profiles: bool = false
-    let want_last_log: bool = false
-    let want_ui: bool = false
-    let reset_appid = ""
-    let diag_output = ""
-    let diag_vr: bool = false
-    let explicit_appid = ""
-    let cmd_args: Vec<str> = []
-    let past_sep: bool = false
-
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        if past_sep {
-            cmd_args.push(a.clone())
-            i += 1
-            continue
-        }
-        if a == "--" {
-            past_sep = true
-            i += 1
-            continue
-        }
-        if cmd_args.is_empty() {
-            match a {
-                "--help" | "-h" => {
-                    print_run_help()
-                    return 0
-                }
-                "--dry-run" => { dry_run = true; i += 1; continue }
-                "--json" => { want_json = true; i += 1; continue }
-                "--explain" => { want_explain = true; i += 1; continue }
-                "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
-                "--doctor" | "--check-system" => { want_doctor = true; i += 1; continue }
-                "--fix" => { want_fix = true; i += 1; continue }
-                "--clean-stale" => { clean_stale = true; i += 1; continue }
-                "--export-diag" => { want_export_diag = true; i += 1; continue }
-                "--vr" => { diag_vr = true; i += 1; continue }
-                "--list-profiles" => { want_list_profiles = true; i += 1; continue }
-                "--last-log" => { want_last_log = true; i += 1; continue }
-                "--ui" => { want_ui = true; i += 1; continue }
-                "--output" if i + 1 < args.len() => {
-                    i += 1
-                    diag_output = args[i].clone()
-                    i += 1
-                    continue
-                }
-                "--reset" if i + 1 < args.len() => {
-                    i += 1
-                    reset_appid = sap_core.normalize_appid(args[i])
-                    i += 1
-                    continue
-                }
-                "--reapply-input" if i + 1 < args.len() => {
-                    i += 1
-                    let aid = args[i].clone()
-                    let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${aid}"], 3)
-                    return 0
-                }
-                _ => {
-                    let norm = sap_core.normalize_appid(a)
-                    if !norm.is_empty() && explicit_appid.is_empty() && (dry_run || want_explain || want_inspect || want_export_diag || want_last_log) {
-                        explicit_appid = norm
-                        i += 1
-                        continue
-                    }
-                    cmd_args.push(a.clone())
-                }
-            }
-        } else {
-            cmd_args.push(a.clone())
-        }
-        i += 1
+    let parsed = parse_run_args(args)
+    if parsed.help {
+        print_run_help()
+        return 0
+    }
+    if !parsed.reapply_input_appid.is_empty() {
+        let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${parsed.reapply_input_appid}"], 3)
+        return 0
+    }
+    if parsed.want_doctor {
+        return run_doctor(paths, reg, parsed.want_fix || parsed.clean_stale, parsed.want_json)
     }
 
-    if want_doctor {
-        return run_doctor(paths, reg, want_fix || clean_stale, want_json)
-    }
-
-    let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
-    let env_compat_appid = std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? ""
-    let env_gameid = std.sys.Env.var("GAMEID") ?? ""
-    let appid = if !explicit_appid.is_empty() {
-        explicit_appid
-    } else {
-        sap_core.normalize_appid(
-            if !env_steam_appid.is_empty() { env_steam_appid }
-            else if !env_compat_appid.is_empty() { env_compat_appid }
-            else { env_gameid }
-        )
-    }
+    let appid = resolve_run_appid(parsed)
     let ctx = sap_probe.load_run_context_fast(paths, reg, appid)
-    let _ = want_ui
-    let _ = reset_appid
-    let _ = want_list_profiles
-    let _ = want_last_log
-    let _ = want_export_diag
-    let _ = diag_output
-    let _ = diag_vr
-    execute_run_with_context(paths, reg, args, ctx)
+    execute_run_with_context(paths, reg, parsed, ctx)
 }
 
 priv fn cmd_run_inner(
@@ -139,111 +209,23 @@ priv fn cmd_run_inner(
     args: [str],
     warm_only: bool,
 ) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
-    let dry_run: bool = false
-    let want_json: bool = false
-    let want_explain: bool = false
-    let want_inspect: bool = false
-    let want_doctor: bool = false
-    let want_export_diag: bool = false
-    let want_list_profiles: bool = false
-    let want_last_log: bool = false
-    let want_ui: bool = false
-    let reset_appid = ""
-    let diag_output = ""
-    let explicit_appid = ""
-    let cmd_args: Vec<str> = []
-    let past_sep: bool = false
-
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        if past_sep {
-            cmd_args.push(a.clone())
-            i += 1
-            continue
-        }
-        if a == "--" {
-            past_sep = true
-            i += 1
-            continue
-        }
-        if cmd_args.is_empty() {
-            match a {
-                "--help" | "-h" => {
-                    print_run_help()
-                    return .Some(0)
-                }
-                "--dry-run" => { dry_run = true; i += 1; continue }
-                "--json" => { want_json = true; i += 1; continue }
-                "--explain" => { want_explain = true; i += 1; continue }
-                "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
-                "--doctor" | "--check-system" => { want_doctor = true; i += 1; continue }
-                "--fix" | "--clean-stale" => { i += 1; continue }
-                "--export-diag" => { want_export_diag = true; i += 1; continue }
-                "--vr" => { i += 1; continue }
-                "--list-profiles" => { want_list_profiles = true; i += 1; continue }
-                "--last-log" => { want_last_log = true; i += 1; continue }
-                "--ui" => { want_ui = true; i += 1; continue }
-                "--output" if i + 1 < args.len() => {
-                    i += 1
-                    diag_output = args[i].clone()
-                    i += 1
-                    continue
-                }
-                "--reset" if i + 1 < args.len() => {
-                    i += 1
-                    reset_appid = sap_core.normalize_appid(args[i])
-                    i += 1
-                    continue
-                }
-                "--reapply-input" if i + 1 < args.len() => {
-                    i += 1
-                    let aid = args[i].clone()
-                    let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${aid}"], 3)
-                    return .Some(0)
-                }
-                _ => {
-                    let norm = sap_core.normalize_appid(a)
-                    if !norm.is_empty() && explicit_appid.is_empty() && (dry_run || want_explain || want_inspect || want_export_diag || want_last_log) {
-                        explicit_appid = norm
-                        i += 1
-                        continue
-                    }
-                    cmd_args.push(a.clone())
-                }
-            }
-        } else {
-            cmd_args.push(a.clone())
-        }
-        i += 1
+    let parsed = parse_run_args(args)
+    if parsed.help {
+        print_run_help()
+        return .Some(0)
     }
-    let _ = want_json
-    let _ = want_ui
-    let _ = reset_appid
-    let _ = want_list_profiles
-    let _ = want_last_log
-    let _ = want_export_diag
-    let _ = diag_output
-
-    if want_doctor {
+    if !parsed.reapply_input_appid.is_empty() {
+        let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${parsed.reapply_input_appid}"], 3)
+        return .Some(0)
+    }
+    if parsed.want_doctor {
         return .None
     }
-    let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
-    let env_compat_appid = std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? ""
-    let env_gameid = std.sys.Env.var("GAMEID") ?? ""
-    let appid = if !explicit_appid.is_empty() {
-        explicit_appid
-    } else {
-        sap_core.normalize_appid(
-            if !env_steam_appid.is_empty() { env_steam_appid }
-            else if !env_compat_appid.is_empty() { env_compat_appid }
-            else { env_gameid }
-        )
-    }
+    let appid = resolve_run_appid(parsed)
     if warm_only {
         let warm_opt = sap_probe.load_run_context_warm(paths, reg, appid)
         let .Some(ctx) = warm_opt else { return .None }
-        return .Some(execute_run_with_context(paths, reg, args, ctx))
+        return .Some(execute_run_with_context(paths, reg, parsed, ctx))
     }
     .None
 }
@@ -251,88 +233,10 @@ priv fn cmd_run_inner(
 priv fn execute_run_with_context(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
-    args: [str],
+    parsed: RunArgs,
     ctx: (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str),
 ) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
-    let dry_run: bool = false
-    let want_json: bool = false
-    let want_explain: bool = false
-    let want_inspect: bool = false
-    let want_export_diag: bool = false
-    let want_list_profiles: bool = false
-    let want_last_log: bool = false
-    let want_ui: bool = false
-    let reset_appid = ""
-    let diag_output = ""
-    let diag_vr: bool = false
-    let explicit_appid = ""
-    let cmd_args: Vec<str> = []
-    let past_sep: bool = false
-
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i]
-        if past_sep {
-            cmd_args.push(a.clone())
-            i += 1
-            continue
-        }
-        if a == "--" {
-            past_sep = true
-            i += 1
-            continue
-        }
-        if cmd_args.is_empty() {
-            match a {
-                "--help" | "-h" => {
-                    print_run_help()
-                    return 0
-                }
-                "--dry-run" => { dry_run = true; i += 1; continue }
-                "--json" => { want_json = true; i += 1; continue }
-                "--explain" => { want_explain = true; i += 1; continue }
-                "--inspect" | "-i" => { want_inspect = true; i += 1; continue }
-                "--doctor" | "--check-system" | "--fix" | "--clean-stale" => { i += 1; continue }
-                "--export-diag" => { want_export_diag = true; i += 1; continue }
-                "--vr" => { diag_vr = true; i += 1; continue }
-                "--list-profiles" => { want_list_profiles = true; i += 1; continue }
-                "--last-log" => { want_last_log = true; i += 1; continue }
-                "--ui" => { want_ui = true; i += 1; continue }
-                "--output" if i + 1 < args.len() => {
-                    i += 1
-                    diag_output = args[i].clone()
-                    i += 1
-                    continue
-                }
-                "--reset" if i + 1 < args.len() => {
-                    i += 1
-                    reset_appid = sap_core.normalize_appid(args[i])
-                    i += 1
-                    continue
-                }
-                "--reapply-input" if i + 1 < args.len() => {
-                    i += 1
-                    let aid = args[i].clone()
-                    let _ = sap_probe.run_cmd_capture("steam", ["steam://forceinputappid/${aid}"], 3)
-                    return 0
-                }
-                _ => {
-                    let norm = sap_core.normalize_appid(a)
-                    if !norm.is_empty() && explicit_appid.is_empty() && (dry_run || want_explain || want_inspect || want_export_diag || want_last_log) {
-                        explicit_appid = norm
-                        i += 1
-                        continue
-                    }
-                    cmd_args.push(a.clone())
-                }
-            }
-        } else {
-            cmd_args.push(a.clone())
-        }
-        i += 1
-    }
-
-    if want_ui {
+    if parsed.want_ui {
         let sap_self = (try std.sys.Process.self_path()).ok() ?? "sap"
         let cmd = std.sys.command(sap_self)
         std.sys.arg(mut cmd, "ui")
@@ -347,19 +251,19 @@ priv fn execute_run_with_context(
         return exit_code_u8(out.status)
     }
 
-    if !reset_appid.is_empty() {
-        let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${reset_appid}.env"
+    if !parsed.reset_appid.is_empty() {
+        let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${parsed.reset_appid}.env"
         let _ = try std.sys.Fs.remove(pfile)
         let _ = try {
             provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
-                sap_db.delete_recovery_state(reset_appid)?
+                sap_db.delete_recovery_state(parsed.reset_appid)?
             }
         }
-        write_stdout("Reset profile and recovery state for AppID ${reset_appid}\n")
+        write_stdout("Reset profile and recovery state for AppID ${parsed.reset_appid}\n")
         return 0
     }
 
-    if want_list_profiles {
+    if parsed.want_list_profiles {
         let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
         let entries = std.sys.Fs.list(pdir) catch { _ => [] }
         for ei in 0..entries.len() {
@@ -370,9 +274,9 @@ priv fn execute_run_with_context(
         return 0
     }
 
-    if want_last_log {
-        let log_path = if !explicit_appid.is_empty() {
-            "${paths.state_home}/steam-auto-profiler/last-${explicit_appid}.log"
+    if parsed.want_last_log {
+        let log_path = if !parsed.explicit_appid.is_empty() {
+            "${paths.state_home}/steam-auto-profiler/last-${parsed.explicit_appid}.log"
         } else {
             "${paths.state_home}/steam-auto-profiler/last-launch.log"
         }
@@ -389,7 +293,7 @@ priv fn execute_run_with_context(
     let env_steam_appid = std.sys.Env.var("SteamAppId") ?? ""
     let env_gameid = std.sys.Env.var("GAMEID") ?? ""
     let is_umu_ctx = env_steam_appid.is_empty()
-        && (!env_gameid.is_empty() || (!cmd_args.is_empty() && cmd_args[0].contains("umu-run")))
+        && (!env_gameid.is_empty() || (!parsed.cmd_args.is_empty() && parsed.cmd_args[0].contains("umu-run")))
     let (mf, gf, rec, cache_status) = ctx
     if is_umu_ctx {
         gf.launcher_client = "umu"
@@ -397,8 +301,8 @@ priv fn execute_run_with_context(
     let ov = sap_probe.load_profile_overrides(paths, gf.appid)
     let plan = sap_core.resolve_launch_plan(reg, mf, gf, ov, rec, now_epoch_u64(), cache_status)
 
-    if want_export_diag {
-        let _ = diag_vr
+    if parsed.want_export_diag {
+        let _ = parsed.diag_vr
         let raw = sap_core.format_plan_explain(plan, mf)
         let user = std.sys.Env.var("USER") ?? ""
         let host = std.sys.Env.var("HOSTNAME") ?? sap_probe.read_trimmed("/etc/hostname")
@@ -406,22 +310,22 @@ priv fn execute_run_with_context(
         if !paths.home.is_empty() && paths.home != "/home/user" {
             redacted = redacted.replace(paths.home, "~")
         }
-        if !diag_output.is_empty() {
-            write_text_atomic(diag_output, redacted) catch {
+        if !parsed.diag_output.is_empty() {
+            write_text_atomic(parsed.diag_output, redacted) catch {
                 e => {
                     write_stderr("Failed to write diagnostics: $e")
                     return 1
                 }
             }
-            write_stdout("Exported sanitized diagnostics to ${diag_output}\n")
+            write_stdout("Exported sanitized diagnostics to ${parsed.diag_output}\n")
         } else {
             write_stdout(redacted)
         }
         return 0
     }
 
-    if want_explain || want_inspect {
-        if want_json {
+    if parsed.want_explain || parsed.want_inspect {
+        if parsed.want_json {
             write_stdout(sap_core.format_plan_json(plan))
         } else {
             write_stdout(sap_core.format_plan_explain(plan, mf))
@@ -429,11 +333,11 @@ priv fn execute_run_with_context(
         return 0
     }
 
-    if dry_run {
-        if want_json {
+    if parsed.dry_run {
+        if parsed.want_json {
             write_stdout(sap_core.format_plan_json(plan))
         } else {
-            write_stdout("SAP v4.0.0 — Steam Auto-Profiler (Pure Blood) dry run\n")
+            write_stdout("SAP v${sap_core.VERSION} — Steam Auto-Profiler (Pure Blood) dry run\n")
             write_stdout("AppID: ${plan.appid} (${plan.game_name}) | Class: ${plan.game_class} | Runtime: ${plan.runtime_target}\n")
             write_stdout("Exported variables:\n")
             for ei in 0..plan.env_set.len() {
@@ -443,39 +347,47 @@ priv fn execute_run_with_context(
         return 0
     }
 
-    if cmd_args.is_empty() {
+    if parsed.cmd_args.is_empty() {
         write_stderr("steam-auto-run: missing game command (try --help or --dry-run <APPID>)")
         return 2
     }
 
     // Bypass SteamVR (250820) immediately with DISABLE_AFMF=1 (fail-open).
     if gf.appid == "250820" {
-        let bypass_env = build_child_envp([sap_core.EnvPair { key: "DISABLE_AFMF", value: "1" }], ["AFMF_ENABLE"])
-        return exec_inherited(cmd_args.view_of(), move bypass_env)
+        return exec_game_fail_open(
+            paths,
+            parsed.cmd_args.view_of(),
+            parsed.cmd_args.view_of(),
+            [sap_core.EnvPair { key: "DISABLE_AFMF", value: "1" }],
+            ["AFMF_ENABLE"],
+        )
     }
 
     // Ensure cached OpenAL Soft config exists (fail-open; never fails game launch).
     write_openal_cache_if_needed(paths, plan.openal_mode)
 
-    // Build merged child environment strictly preserving caller env except planned overrides/unsets.
-    let child_envp = build_child_envp(plan.env_set.view_of(), plan.env_unset.view_of())
-
     // Optional scheduler wrapper without double-wrapping.
     let final_cmd: Vec<str> = []
-    if plan.game_performance == 1 && !cmd_args[0].ends_with("game-performance") {
+    if plan.game_performance == 1 && !parsed.cmd_args[0].ends_with("game-performance") {
         final_cmd.push("game-performance")
     }
-    if plan.use_prime && !cmd_args[0].ends_with("prime-run") {
+    if plan.use_prime && !parsed.cmd_args[0].ends_with("prime-run") {
         final_cmd.push("prime-run")
     }
-    for ci in 0..cmd_args.len() {
-        final_cmd.push(cmd_args[ci].clone())
+    for ci in 0..parsed.cmd_args.len() {
+        final_cmd.push(parsed.cmd_args[ci].clone())
     }
 
-    // Run game command with inherited stdio — strictly fail-open!
+    // Run game command with fully inherited stdio & fail-open wrapper/env fallback.
     let start_epoch = now_epoch_u64()
     let t_start = std.perf.now_ns()
-    let exit_code = exec_inherited(final_cmd.view_of(), move child_envp)
+    let exit_code = exec_game_fail_open(
+        paths,
+        final_cmd.view_of(),
+        parsed.cmd_args.view_of(),
+        plan.env_set.view_of(),
+        plan.env_unset.view_of(),
+    )
     let elapsed_secs = (std.perf.now_ns() - t_start) / 1000000000
 
     // Best-effort post-launch telemetry + kernel GPU ring-reset check + self-healing recovery.
@@ -527,30 +439,16 @@ priv fn execute_run_with_context(
 }
 
 pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
-    let dry_run: bool = false
-    let cmd_args: Vec<str> = []
-    let past_sep: bool = false
-    for i in 0..args.len() {
-        let a = args[i]
-        if past_sep {
-            cmd_args.push(a.clone())
-            continue
-        }
-        match a {
-            "--help" | "-h" => {
-                write_stdout("Usage:\n  vr-run %command% [args...]\n  vr-run [--dry-run] [--] <command> [args...]\n")
-                return 0
-            }
-            "--dry-run" => dry_run = true
-            "--" => past_sep = true
-            _ => cmd_args.push(a.clone())
-        }
+    let vr_parsed = parse_vr_args(args)
+    if vr_parsed.help {
+        write_stdout("Usage:\n  vr-run %command% [args...]\n  vr-run [--dry-run] [--] <command> [args...]\n")
+        return 0
     }
     let (mf, _, _) = load_facts_for_appid(paths, reg, "")
     let keep_video = (std.sys.Env.var("VR_KEEP_RADV_VIDEO_FLAGS") ?? "0") == "1"
     let plan = sap_core.resolve_vr_plan(mf, keep_video)
-    if dry_run {
-        write_stdout("SAP v4.0.0 — Steam Auto-Profiler (Pure Blood) VR dry run\n")
+    if vr_parsed.dry_run {
+        write_stdout("SAP v${sap_core.VERSION} — Steam Auto-Profiler (Pure Blood) VR dry run\n")
         write_stdout("GPU: ${plan.gpu}\n")
         write_stdout("VR backend: ${mf.vr_backend}\n")
         write_stdout("VR service active: ${mf.vr_service_active}\n")
@@ -562,23 +460,28 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
         }
         return 0
     }
-    if cmd_args.is_empty() {
+    if vr_parsed.cmd_args.is_empty() {
         write_stderr("vr-run: missing command")
         return 2
     }
-    let envp = build_child_envp(plan.env_set.view_of(), plan.env_unset.view_of())
     let vr_auto_mode = (std.sys.Env.var("VR_AUTO_MODE") ?? "1") != "0"
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["on"], 5)
     }
     let final_cmd: Vec<str> = []
-    if mf.game_performance_available {
+    if mf.game_performance_available && !vr_parsed.cmd_args[0].ends_with("game-performance") {
         final_cmd.push("game-performance")
     }
-    for ci in 0..cmd_args.len() {
-        final_cmd.push(cmd_args[ci].clone())
+    for ci in 0..vr_parsed.cmd_args.len() {
+        final_cmd.push(vr_parsed.cmd_args[ci].clone())
     }
-    let rc = exec_inherited(final_cmd.view_of(), move envp)
+    let rc = exec_game_fail_open(
+        paths,
+        final_cmd.view_of(),
+        vr_parsed.cmd_args.view_of(),
+        plan.env_set.view_of(),
+        plan.env_unset.view_of(),
+    )
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["off"], 5)
     }
@@ -685,7 +588,7 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
     }
 
     if !want_json {
-        write_stdout("=== SAP v4.0.0 — Steam Auto-Profiler (Pure Blood): System Doctor ===\n")
+        write_stdout("=== SAP v${sap_core.VERSION} — Steam Auto-Profiler (Pure Blood): System Doctor ===\n")
         write_stdout("[INFO] DB status: ${paths.db_path} (${cs})\n")
         write_stdout("[INFO] Kernel: ${mf.kernel}\n")
         if mf.ntsync_available {
@@ -878,36 +781,138 @@ priv fn write_openal_cache_if_needed(paths: sap_probe.HostPaths, mode: str) need
     }
 }
 
-priv fn build_child_envp(sets: [sap_core.EnvPair], unsets: [str]) -> Vec<str> needs { std.sys.Env } {
-    let entries: Vec<sap_core.EnvPair> = []
-    let ambient = std.sys.Env.vars()
-    for i in 0..ambient.len() {
-        let k = ambient[i].0
-        let v = ambient[i].1
-        if !sap_core.vec_has_str(unsets, k) {
-            sap_core.env_set_kv(mut entries, k, v)
-        }
+priv fn has_nul_byte(s: str) -> bool {
+    let b: [u8] = s
+    for i in 0..b.len() {
+        if b[i] == 0u8 { return true }
     }
-    for i in 0..sets.len() {
-        sap_core.env_set_kv(mut entries, sets[i].key, sets[i].value)
-    }
-    let out: Vec<str> = Vec.with_capacity(entries.len())
-    for i in 0..entries.len() {
-        out.push("${entries[i].key}=${entries[i].value}")
-    }
-    out
+    false
 }
 
-priv fn exec_inherited(argv: [str], move envp: Vec<str>) -> u8 needs { std.sys.Process } {
-    let cmd = std.sys.command(argv[0])
-    for i in 1..argv.len() {
-        std.sys.arg(mut cmd, argv[i])
+priv fn build_child_env_map(sets: [sap_core.EnvPair], unsets: [str]) -> Option<std.sys.EnvMap> needs { std.sys.Env } {
+    let base = std.sys.Env.snapshot()
+    let patch = std.sys.EnvPatch.new()
+    for i in 0..unsets.len() {
+        patch = patch.unset(unsets[i])
     }
-    cmd.env = .Some(envp)
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
-    let out = std.sys.Process.run_status(cmd) catch { _ => return 127 }
-    exit_code_u8(out.status)
+    let res = try {
+        for i in 0..sets.len() {
+            let k = sets[i].key
+            let v = sets[i].value
+            if k.is_empty() || k.contains("=") || has_nul_byte(k) || has_nul_byte(v) {
+                continue
+            }
+            patch = patch.set(k, v)?
+        }
+        base.apply(patch)
+    }
+    res.ok()
+}
+
+priv fn make_raw_command(argv: [str], move env_opt: Option<std.sys.EnvMap>) -> std.sys.RawCommand {
+    let raw_argv: Vec<std.bytes.Bytes> = Vec.with_capacity(argv.len())
+    for i in 0..argv.len() {
+        let b = std.bytes.Bytes.with_capacity(argv[i].len())
+        b.push_str(argv[i])
+        raw_argv.push(move b)
+    }
+    let cmd = std.sys.RawCommand.new(move raw_argv)
+    cmd.env = env_opt
+    cmd
+}
+
+priv fn log_launch_error(paths: sap_probe.HostPaths, msg: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    write_stderr("sap: ${msg}")
+    if paths.state_home.is_empty() {
+        return
+    }
+    let err_path = "${paths.state_home}/steam-auto-profiler/last-error.log"
+    let entry = "ts=${now_epoch_u64()} ${msg}\n"
+    let existing = std.sys.Fs.read_text(err_path) catch { _ => "" }
+    let payload = if !existing.is_empty() && existing.len() < 65536 {
+        "${existing}${entry}"
+    } else {
+        entry
+    }
+    let _ = try write_text_atomic(err_path, payload)
+}
+
+priv fn spawn_inherit_once(argv: [str], move env_opt: Option<std.sys.EnvMap>) -> Result<u8, std.sys.IoError> needs { std.sys.Process } {
+    let cmd = make_raw_command(argv, move env_opt)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit
+        stdout: .Inherit
+        stderr: .Inherit
+        own_group: false
+        reset_sigpipe: true
+        detached: false
+    }
+    try {
+        let st = std.sys.run_raw_inherit(cmd, opts)?
+        exit_code_u8(st)
+    }
+}
+
+priv fn exec_game_fail_open(
+    paths: sap_probe.HostPaths,
+    final_cmd: [str],
+    raw_cmd: [str],
+    sets: [sap_core.EnvPair],
+    unsets: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if raw_cmd.is_empty() {
+        log_launch_error(paths, "missing game command")
+        return 2u8
+    }
+    let had_env = false
+    let first_env = build_child_env_map(sets, unsets)
+    if first_env is .Some(_) {
+        had_env = true
+    } else {
+        log_launch_error(paths, "failed to construct child environment; falling back to unmodified host environment")
+    }
+    let r1 = spawn_inherit_once(final_cmd, move first_env)
+    match r1 {
+        .Ok(rc) => return rc
+        .Err(err1) => {
+            if final_cmd.len() > raw_cmd.len() {
+                log_launch_error(paths, "wrapper launch '${final_cmd[0]}' failed ($err1); retrying '${raw_cmd[0]}' directly")
+                let retry_env: Option<std.sys.EnvMap> = if had_env { build_child_env_map(sets, unsets) } else { .None }
+                let r2 = spawn_inherit_once(raw_cmd, move retry_env)
+                match r2 {
+                    .Ok(rc) => return rc
+                    .Err(err2) => {
+                        if had_env {
+                            log_launch_error(paths, "computed-env launch failed ($err2); retrying '${raw_cmd[0]}' with unmodified host environment")
+                            let r3 = spawn_inherit_once(raw_cmd, .None)
+                            match r3 {
+                                .Ok(rc) => return rc
+                                .Err(err3) => {
+                                    log_launch_error(paths, "launch failed for '${raw_cmd[0]}': $err3")
+                                    return 127u8
+                                }
+                            }
+                        }
+                        log_launch_error(paths, "launch failed for '${raw_cmd[0]}': $err2")
+                        return 127u8
+                    }
+                }
+            }
+            if had_env {
+                log_launch_error(paths, "computed-env launch failed ($err1); retrying '${raw_cmd[0]}' with unmodified host environment")
+                let r3 = spawn_inherit_once(raw_cmd, .None)
+                match r3 {
+                    .Ok(rc) => return rc
+                    .Err(err3) => {
+                        log_launch_error(paths, "launch failed for '${raw_cmd[0]}': $err3")
+                        return 127u8
+                    }
+                }
+            }
+            log_launch_error(paths, "launch failed for '${raw_cmd[0]}': $err1")
+            127u8
+        }
+    }
 }
 
 priv fn exit_code_u8(st: std.sys.Exit) -> u8 {

@@ -18,7 +18,7 @@ _steam_auto_run() {
         '--check-system[Alias for --doctor]' \
         '--clean-stale[Clean stale user-space files with --doctor]' \
         '--reapply-input[Re-apply Steam Input layout via steam://forceinputappid]:appid or 0:(0)' \
-        '--ui[Launch the unified Qt6 GUI / curses TUI control center]' \
+        '--ui[Launch the EN/RU Qt6 GUI / native Blood TUI control center]' \
         '*:appid or command:'
 }
 

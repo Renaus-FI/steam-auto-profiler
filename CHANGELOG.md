@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-27
+
+### Added
+- Re-architected the entire orchestrator in **Blood** (`blood/`, pinned to toolchain `0.0.24`), compiling into a single multi-call native binary (`sap`) with drop-in `argv[0]` symlink dispatch for `steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, and `steam-auto-proton-update`.
+- Self-updating 9-table pure-Blood SQLite knowledge base (`machine.db` via `pkg/bsqlite` + `@derive(sql.Row, std.Json, Show)`) with `sap db sync|inspect|diff`, parallel `scope`/`fork` fingerprint-gated probing, `std.simd.u8x32` ELF64/ELF32 RADV token extraction, direct `/var/lib/pacman/local/*/desc` reads, changelog diffs, and user systemd refresh units (`sap-db-sync.{service,path,timer}`).
+- Formal verification (`pkg/verify`): `PolicySafetyModel`, `RecoveryModel`, and `verify.breaks` mutation gate proving anti-cheat isolation, FG vs VKD3D low-latency mutual exclusion, RDNA 4 hang protection, native-vs-Proton isolation, headphones-only spatial audio, and crash-recovery termination.
+- Property-based testing (`std.Tape`) covering `.env` injection rejection, `DXVK_CONFIG` merging, VDF span preservation, and PII redaction, plus `@budget` checks and `blood profile` hot-path tracking.
+- Native Blood terminal UI (`sap tui`, `pkg/tui`, EN + RU) with 4 tabs (Games, Machine DB, Doctor, Telemetry), live EN/RU toggle (`L`), and DB Diff view (`D`).
+- `schemas/rules.schema.json` and root `Makefile` (`build`, `check`, `test`, `verify`, `profile`, `db-sync`, `install`, `bench`).
+
+### Changed
+- Replaced monolithic Bash/Python `bin/*` launchers with thin dispatch shims to `sap` (keeping `bin/steam-net-boost` minimal and auditable).
+- Refactored `bin/steam-auto-ui` into a lean **EN + RU only** PyQt6/PySide6 frontend backed 100% by `sap` and `machine.db`, removing duplicated policy logic and 24 unused UI languages.
+- Pruned 24 non-EN/RU guides under `docs/i18n/`, retaining canonical `docs/USER_GUIDE.md` (EN) and `docs/i18n/cis/USER_GUIDE.ru.md` (RU).
+- Enforced strict fail-open game launches with formatted CLI error boundary (`sap.main`) and host-tool security boundary (`curl`/`gh` + `sha512sum`, never Blood `pkg/tls` or `std.crypto`).
+
 ## [2.7.2] - 2026-12-24
 
 ### Security

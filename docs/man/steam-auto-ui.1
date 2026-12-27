@@ -1,55 +1,52 @@
 .TH STEAM\-AUTO\-UI 1 "December 2026" "steam-auto-profiler" "User Commands"
 .SH NAME
-steam-auto-ui \- unified Qt6 GUI and curses TUI control center
+steam-auto-ui \- lean EN/RU Qt6 GUI and native Blood TUI control center
 .SH SYNOPSIS
 .B steam-auto-ui
 .RB [ \-\-gui " | " \-\-tui " | " \-\-check ]
 .RB [ \-\-lang
-.IR LANG ]
+.IR en | ru ]
 .SH DESCRIPTION
 .B steam-auto-ui
-provides the unified graphical (PySide6/PyQt6) and terminal (curses)
-control center for Steam Auto-Profiler.
-It exposes per-game profile management, system telemetry, library sync,
-logs and recovery, and benchmark inspection.
+provides the lean EN/RU graphical (PyQt6/PySide6) frontend backed by
+.BR sap
+and
+.IR machine.db ,
+and dispatches terminal mode to the native Blood
+.B sap tui
+interface.
+It exposes games and profiles, machine database inspection, doctor and
+library sync views, and telemetry logs.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
 Show the help message and exit.
 .TP
 .B \-\-gui
-Launch the native Qt6 GUI (PySide6 or PyQt6).
+Launch the native Qt6 GUI (PyQt6 or PySide6).
 .TP
 .B \-\-tui
-Launch the terminal curses TUI.
+Launch the native Blood terminal UI (\fBsap tui\fR).
 .TP
 .B \-\-check
-Run a headless CI self-check and exit.
+Run a headless self-check and exit with JSON diagnostics.
 .TP
 .BI \-\-lang " LANG"
-Select the UI language code (auto-detected from the locale by default).
-Supported codes:
-.IR en ", " fi ", " ru ", " uk ", " be ", " kk ", " uz ", " hy ", "
-.IR az ", " ky ", " tg ", " pl ", " cs ", " sk ", " bg ", " sr ", "
-.IR hr ", " sl ", " de ", " fr ", " es ", " pt ", " it ", " ja ", "
-.IR ko ", " zh\-CN ", " tr .
+Select the UI language code (\fBen\fR or \fBru\fR, auto-detected from the locale by default).
 .SH ENVIRONMENT
 .TP
-.B XDG_CACHE_HOME
-Base directory for cached telemetry and UI state.
+.B XDG_STATE_HOME
+Base directory containing
+.IR steam\-auto\-profiler/machine.db .
 .TP
 .B LANG ", " LC_ALL
-Used for automatic UI language selection when
+Used for automatic EN/RU language selection when
 .B \-\-lang
 is not specified.
 .SH FILES
 .TP
 .I $XDG_DATA_HOME/applications/steam\-auto\-profiler.desktop
 Desktop launcher installed by
-.IR install.sh .
-.TP
-.I $XDG_DATA_HOME/steam\-auto\-profiler/venv/
-Optional isolated PyQt6 runtime created by
 .IR install.sh .
 .SH EXAMPLES
 .PP
@@ -61,7 +58,7 @@ steam\-auto\-ui \-\-check
 .fi
 .RE
 .PP
-Launch the terminal interface in English:
+Launch the native Blood terminal UI:
 .PP
 .RS
 .nf

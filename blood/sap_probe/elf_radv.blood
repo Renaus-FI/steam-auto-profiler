@@ -113,7 +113,27 @@ priv fn intersect_vecs(a: [str], b: [str]) -> Vec<str> {
     out
 }
 
-/// Read both 64-bit and 32-bit libvulkan_radeon.so and compute their verified intersection.
+/// Zero-copy ELF scan via `std.sys.Fs.mmap_ro_os`, falling back seamlessly to `std.sys.Fs.read`.
+pub fn scan_radv_elf_file(path: str) -> Option<(Vec<str>, Vec<str>, Vec<str>, bool)> needs { std.sys.Fs } {
+    if (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))) is .Ok(rm) {
+        let len = rm.len()
+        if len > 0 {
+            let res = scan_radv_elf_bytes(rm.view_of())
+            let _ = try std.ReadMap.close(move rm)
+            return .Some(res)
+        }
+        let _ = try std.ReadMap.close(move rm)
+        return .None
+    }
+    let data = std.sys.Fs.read(path) catch { _ => return .None }
+    if data.len() > 0 {
+        .Some(scan_radv_elf_bytes(data.view_of()))
+    } else {
+        .None
+    }
+}
+
+/// Read both 64-bit and 32-bit libvulkan_radeon.so (zero-copy mmap_ro_os) and compute their verified intersection.
 pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.Fs } {
     let caps = RadvElfCaps {}
     let exp64: Vec<str> = []
@@ -121,9 +141,8 @@ pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.F
     let dbg64: Vec<str> = []
     let tq64: bool = false
 
-    let data64 = std.sys.Fs.read(path64) catch { _ => [] }
-    if data64.len() > 0 {
-        let (e64, p64, d64, t64) = scan_radv_elf_bytes(data64.view_of())
+    if scan_radv_elf_file(path64) is .Some(r64) {
+        let (e64, p64, d64, t64) = r64
         exp64 = e64
         perf64 = p64
         dbg64 = d64
@@ -136,9 +155,8 @@ pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.F
     let dbg32: Vec<str> = []
     let tq32: bool = false
 
-    let data32 = std.sys.Fs.read(path32) catch { _ => [] }
-    if data32.len() > 0 {
-        let (e32, p32, d32, t32) = scan_radv_elf_bytes(data32.view_of())
+    if scan_radv_elf_file(path32) is .Some(r32) {
+        let (e32, p32, d32, t32) = r32
         exp32 = e32
         perf32 = p32
         dbg32 = d32

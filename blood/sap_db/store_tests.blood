@@ -241,3 +241,39 @@ test "load_warm_bundle_ro enriches game_intel, AWACY external anti-cheat, and Pr
             && g.protondb_tier == "gold"
     }
 }
+
+test "load_warm_bundle_ro warm sidecar caches, invalidates on DB write, and survives corruption" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-db-wcache")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "machine.db")
+        let cache_file = std.path.join(td.path(), ".warm-cache/1091500.json")
+        provide { sql.sqlite.Open(db_path, local_open_options()) } {
+            init_schema()?
+            save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 144 }, 1000)?
+            upsert_game(sap_core.GameFacts { appid: "1091500", name: "Sample Cache", runtime_target: .Proton, game_class: .NativeFsr4 }, 1000)?
+            save_recovery_state(sap_core.RecoveryState { appid: "1091500", stage: 0, mode: .None, consecutive_crashes: 0, recorded_epoch: 1000 }, 1000)?
+        }
+        // First read populates sidecar cache.
+        let b1 = load_warm_bundle_ro(db_path, "1091500")
+        assert b1 is .Some(x1) && x1.machine.display_hz == 144 && x1.recovery.stage == 0
+        assert std.sys.Fs.exists(cache_file)?
+
+        // Second read hits warm sidecar cache cleanly.
+        let b2 = load_warm_bundle_ro(db_path, "1091500")
+        assert b2 is .Some(x2) && x2.machine.display_hz == 144 && x2.recovery.stage == 0
+
+        // Corrupt sidecar fails open back to bsqlite and rewrites clean cache.
+        std.sys.write_text(cache_file, "{corrupt json")?
+        let b3 = load_warm_bundle_ro(db_path, "1091500")
+        assert b3 is .Some(x3) && x3.machine.display_hz == 144
+
+        // Updating machine.db invalidates sidecar via (mtime_ns, size) fingerprint immediately.
+        provide { sql.sqlite.Open(db_path, local_open_options()) } {
+            save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }, 2000)?
+            save_recovery_state(sap_core.RecoveryState { appid: "1091500", stage: 2, mode: .ConservativeXWayland, consecutive_crashes: 2, recorded_epoch: 2000 }, 2000)?
+        }
+        let b4 = load_warm_bundle_ro(db_path, "1091500")
+        assert b4 is .Some(x4) && x4.machine.display_hz == 240 && x4.recovery.stage == 2 && x4.recovery.mode == .ConservativeXWayland
+    }
+}

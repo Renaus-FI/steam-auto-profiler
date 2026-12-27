@@ -1,0 +1,39 @@
+namespace sap
+
+// Rules registry schema validation (and Phase 3 hot-updatable overlay).
+
+/// Pure Blood validator for share/rules.json against schemas/rules.schema.json.
+pub fn cmd_validate_rules(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let rules_p = if args.len() >= 1 { args[0].clone() } else { "share/rules.json" }
+    let schema_p = if args.len() >= 2 { args[1].clone() } else { "schemas/rules.schema.json" }
+    let rules_txt = std.sys.Fs.read_text(rules_p) catch {
+        std.sys.IoError { kind, .. } => {
+            write_stderr("sap --validate-rules: cannot read '${rules_p}': $kind")
+            return 1
+        }
+        std.Malformed { .. } => {
+            write_stderr("sap --validate-rules: invalid UTF-8 in '${rules_p}'")
+            return 1
+        }
+    }
+    let schema_txt = std.sys.Fs.read_text(schema_p) catch {
+        std.sys.IoError { kind, .. } => {
+            write_stderr("sap --validate-rules: cannot read '${schema_p}': $kind")
+            return 1
+        }
+        std.Malformed { .. } => {
+            write_stderr("sap --validate-rules: invalid UTF-8 in '${schema_p}'")
+            return 1
+        }
+    }
+    let errs = sap_core.validate_rules_json_strict(rules_txt, schema_txt)
+    if errs.is_empty() {
+        write_stdout("OK: ${rules_p} valid against ${schema_p}\n")
+        0
+    } else {
+        for i in 0..errs.len() {
+            write_stderr("INVALID: ${errs[i]}")
+        }
+        1
+    }
+}

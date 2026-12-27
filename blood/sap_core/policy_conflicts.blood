@@ -1,0 +1,79 @@
+namespace sap_core
+
+// Feature conflict resolution helpers, trace recording, and isolated VR plan resolver.
+
+/// Resolve an isolated VR launch plan for `vr-run`.
+/// Scrubs flatscreen HDR/Wayland/VRR/Anti-Lag/vkBasalt/MLFG/AFMF/MAKO/RADV video flags.
+pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
+    let plan = ResolvedPlan {
+        schema_version: 1
+        runtime_target: "vr"
+        game_class: "vr"
+        gpu: m.gpu_vendor.as_str()
+        rdna3: m.gpu_is_rdna3
+        rdna4: m.gpu_is_rdna4
+        sched_ext: m.sched_ext_ops.clone()
+        game_performance: if m.game_performance_available { 1u8 } else { 0u8 }
+    }
+    let env: Vec<EnvPair> = []
+    let unset: Vec<str> = [
+        "DXVK_FRAME_RATE", "VKD3D_FRAME_RATE", "DXVK_FRAME_PACE", "DXVK_HDR",
+        "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND", "WAYLANDDRV_RAWINPUT",
+        "ENABLE_LAYER_MESA_ANTI_LAG", "ENABLE_VKBASALT",
+        "PROTON_MLFG_UPGRADE", "MLFG_UPGRADE",
+        "AFMF_ENABLE", "AFMF_GAMESCOPE", "AFMF_PACING", "AFMF_PRESENT_MODE",
+        "LOW_LATENCY_LAYER", "LOW_LATENCY_LAYER_REFLEX",
+        "PROTON_VKD3D_LOWLATENCY", "PROTON_DXVK_LOWLATENCY",
+    ]
+    if !keep_radv_video {
+        vec_push_unique(mut unset, "RADV_EXPERIMENTAL")
+        vec_push_unique(mut unset, "RADV_PERFTEST")
+        vec_push_unique(mut unset, "radv_enable_transfer_queue")
+    }
+    env_set_kv(mut env, "DISABLE_AFMF", "1")
+    env_set_kv(mut env, "DISABLE_MAKO", "1")
+    if m.gpu_vendor == .Amd {
+        env_set_kv(mut env, "AMD_VULKAN_ICD", "RADV")
+        if !m.gpu_select_token.is_empty() {
+            env_set_kv(mut env, "MESA_VK_DEVICE_SELECT", m.gpu_select_token)
+        }
+    }
+    let ro_paths: Vec<str> = []
+    let slr_dir = if !m.data_home.is_empty() { "${m.data_home}/wivrn-slr" } else { "" }
+    if !slr_dir.is_empty() {
+        env_set_kv(mut env, "LD_LIBRARY_PATH", slr_dir)
+        vec_push_unique(mut ro_paths, slr_dir)
+    }
+    if !m.vr_openvr_compat.is_empty() {
+        env_set_kv(mut env, "VR_OVERRIDE", m.vr_openvr_compat)
+        vec_push_unique(mut ro_paths, m.vr_openvr_compat)
+    }
+    if !m.config_home.is_empty() {
+        vec_push_unique(mut ro_paths, "${m.config_home}/openvr")
+    }
+    if ro_paths.len() > 0 {
+        env_set_kv(mut env, "PRESSURE_VESSEL_FILESYSTEMS_RO", std.text.join(ro_paths, ":"))
+    }
+    if !m.runtime_dir.is_empty() {
+        env_set_kv(mut env, "PRESSURE_VESSEL_FILESYSTEMS_RW", "${m.runtime_dir}/wivrn")
+    }
+    if !m.vr_openxr_runtime.is_empty() {
+        env_set_kv(mut env, "XR_RUNTIME_JSON", m.vr_openxr_runtime)
+    }
+    env_sort(mut env)
+    plan.env_set = env
+    plan.env_unset = unset
+    plan
+}
+
+priv fn resolve_tri(tb: TriBool, auto_val: bool) -> bool {
+    match tb {
+        .On => true
+        .Off => false
+        .Auto => auto_val
+    }
+}
+
+priv fn add_trace(mut plan: ResolvedPlan, phase: str, key: str, value: str, source: str, note: str) {
+    plan.trace.push(TraceEntry { phase: phase.clone(), key: key.clone(), value: value.clone(), source: source.clone(), note: note.clone() })
+}

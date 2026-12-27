@@ -1,0 +1,106 @@
+namespace sap
+
+// Read-only storage prefix audit and safe Mesa/RADV shader cache cleanup.
+
+/// Strictly read-only compatdata/shadercache disk usage & orphan report (`sap clean-prefixes --report`).
+pub fn cmd_clean_prefixes(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap clean-prefixes [--report] [--json]\n\nStrictly read-only by default. Never deletes compatdata, saves, or protected/non-Steam prefixes.\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--report" => ()
+            _ => ()
+        }
+    }
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if roots.len() > 0 { roots[0].clone() } else { "" }
+    let installed = if !steam_root.is_empty() { sap_probe.probe_all_games(reg, steam_root) } else { [] }
+    let now_s = sap_db.now_unix_s()
+    let rows = sap_probe.probe_storage_prefixes(paths, reg, steam_root, installed.view_of(), now_s)
+    ensure_parent_dir(paths.db_path)
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            sap_db.replace_storage_prefixes(rows.view_of())?
+            true
+        }
+    }
+    if want_json {
+        write_stdout("${std.json.encode(rows)}\n")
+    } else {
+        write_stdout("=== Storage Prefix Audit (${rows.len()} entries — READ-ONLY) ===\n")
+        for i in 0..rows.len() {
+            let r = rows[i]
+            let tag = if r.is_protected != 0 { "PROTECTED" } else if r.is_orphan != 0 { "ORPHAN" } else { "INSTALLED" }
+            let c_mib = r.compatdata_bytes / (1024 * 1024)
+            let s_mib = r.shadercache_bytes / (1024 * 1024)
+            write_stdout("  [${tag}] ${r.appid} ${if r.game_name.is_empty() { "(uninstalled)" } else { r.game_name }} | compatdata=${c_mib} MiB | shadercache=${s_mib} MiB\n")
+        }
+    }
+    0
+}
+
+
+pub fn cmd_clean_shaders(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let dry_run: bool = false
+    let report_only: bool = false
+    let want_json: bool = false
+    let hook_mode: bool = false
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: steam-auto-clean-shaders [--dry-run] [--report] [--json] [--user USER] [--hook]\n")
+                return 0
+            }
+            "--dry-run" => dry_run = true
+            "--report" => report_only = true
+            "--json" => want_json = true
+            "--hook" => hook_mode = true
+            _ => ()
+        }
+    }
+    let targets: Vec<str> = [
+        "${paths.cache_home}/mesa_shader_cache",
+        "${paths.cache_home}/mesa_shader_cache_sf",
+        "${paths.cache_home}/radv_builtin_shaders",
+        "${paths.cache_home}/radv_builtin_shaders64",
+    ]
+    let steam_running = sap_probe.is_steam_running()
+    let found: Vec<str> = []
+    let cleaned: Vec<str> = []
+    for i in 0..targets.len() {
+        let p = targets[i]
+        // Protect PrismLauncher and shaderpacks unconditionally.
+        if p.contains("PrismLauncher") || p.contains("shaderpacks") {
+            continue
+        }
+        if std.sys.Fs.exists(p) catch { _ => false } {
+            let st = std.sys.Fs.lstat(p) catch { _ => continue }
+            if st.kind == .Symlink {
+                continue
+            }
+            found.push(p.clone())
+            if !dry_run && !report_only {
+                let _ = try std.sys.Fs.remove_tree(p)
+                cleaned.push(p.clone())
+            }
+        }
+    }
+    if hook_mode && steam_running && !dry_run && !report_only {
+        let flag = "${paths.state_home}/steam-auto-profiler/pending-shader-cleanup"
+        let _ = try write_text_atomic(flag, "1\n")
+    }
+    if want_json {
+        write_stdout("{\"steam_running\": ${if steam_running { "true" } else { "false" }}, \"dry_run\": ${if dry_run || report_only { "true" } else { "false" }}, \"found\": ${std.json.encode(found)}, \"cleaned\": ${std.json.encode(cleaned)}}\n")
+    } else {
+        write_stdout("Shader cache scan: found=${found.len()} cleaned=${cleaned.len()} steam_running=${steam_running}\n")
+        for i in 0..found.len() {
+            write_stdout("  ${found[i]}\n")
+        }
+    }
+    0
+}

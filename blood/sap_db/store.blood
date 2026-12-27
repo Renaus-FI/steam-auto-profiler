@@ -24,11 +24,102 @@ priv fn cell_str(rows: bsqlite.RowSet, col: u64) -> str {
     }
 }
 
+priv fn cell_str_opt(rows: bsqlite.RowSet, col: u64) -> Option<str> {
+    if rows.cell(0, col) is .Some(v) {
+        v.as_str()
+    } else {
+        .None
+    }
+}
+
 priv fn cell_i64(rows: bsqlite.RowSet, col: u64) -> i64 {
     if rows.cell(0, col) is .Some(v) {
         v.as_i64() ?? 0
     } else {
         0
+    }
+}
+
+priv fn decode_warm_game_row(rows: bsqlite.RowSet, base: u64) -> sap_core.GameFacts {
+    sap_core.GameFacts {
+        appid: cell_str(rows, base)
+        name: cell_str(rows, base + 1)
+        install_dir: cell_str(rows, base + 2)
+        is_non_steam: cell_i64(rows, base + 3) != 0
+        runtime_target: if cell_str(rows, base + 4) == "native" { .Native } else { .Proton }
+        game_class: sap_core.parse_game_class(cell_str(rows, base + 5))
+        has_anticheat_files: cell_i64(rows, base + 6) != 0
+        anticheat_detail: cell_str(rows, base + 7)
+        is_vr: cell_i64(rows, base + 8) != 0
+        has_fsr31_or_4: cell_i64(rows, base + 9) != 0
+        has_legacy_upscaler: cell_i64(rows, base + 10) != 0
+        has_dlss: cell_i64(rows, base + 11) != 0
+        has_xess: cell_i64(rows, base + 12) != 0
+        has_reflex: cell_i64(rows, base + 13) != 0
+        has_native_fg: cell_i64(rows, base + 14) != 0
+        engine_ue: cell_i64(rows, base + 15) != 0
+        engine_godot: cell_i64(rows, base + 16) != 0
+        is_tool_or_2d: cell_i64(rows, base + 17) != 0
+        builtin_binaural: cell_i64(rows, base + 18) != 0
+        upscaler_info: cell_str(rows, base + 19)
+        compat_tool_override: cell_str(rows, base + 20)
+    }
+}
+
+@derive(std.Json)
+priv struct WarmCacheRecord {
+    pub db_fp: str
+    pub schema_ver: i64
+    pub machine: sap_core.MachineFacts
+    pub game: Option<sap_core.GameFacts>
+    pub recovery: sap_core.RecoveryState
+}
+
+priv fn stat_fp(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { _ => return "missing" }
+    "${st.modified.ns}:${st.len}"
+}
+
+/// Exact nanosecond (mtime_ns, size) fingerprint across main DB, WAL, and rollback journal.
+pub fn db_state_fingerprint(db_path: str) -> str needs { std.sys.Fs } {
+    let db_fp = stat_fp(db_path)
+    let wal_fp = stat_fp("${db_path}-wal")
+    let jrn_fp = stat_fp("${db_path}-journal")
+    "${db_fp}|${wal_fp}|${jrn_fp}"
+}
+
+priv fn is_safe_cache_key(k: str) -> bool {
+    if k.is_empty() || k.len() > 64 { return false }
+    let b: [u8] = k
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn warm_cache_dir(db_path: str) -> Option<str> {
+    if (try std.path.parent(db_path)) is .Ok(dir) {
+        .Some("${dir}/.warm-cache")
+    } else {
+        .None
+    }
+}
+
+priv fn warm_cache_path(db_path: str, appid: str) -> Option<str> {
+    let key = if appid.is_empty() { "_global" } else { appid }
+    if !is_safe_cache_key(key) { return .None }
+    let .Some(dir) = warm_cache_dir(db_path) else { return .None }
+    .Some("${dir}/${key}.json")
+}
+
+/// Best-effort invalidation of the fingerprinted warm sidecar cache directory.
+pub fn invalidate_warm_cache(db_path: str) needs { std.sys.Fs } {
+    if warm_cache_dir(db_path) is .Some(dir) {
+        if std.sys.Fs.exists(dir) catch { _ => false } {
+            let _ = try std.sys.Fs.remove_tree(dir)
+        }
     }
 }
 
@@ -55,29 +146,7 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
             aid_param,
         ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery }) }
         if !g_rows.is_empty() {
-            game = .Some(sap_core.GameFacts {
-                appid: cell_str(g_rows, 0)
-                name: cell_str(g_rows, 1)
-                install_dir: cell_str(g_rows, 2)
-                is_non_steam: cell_i64(g_rows, 3) != 0
-                runtime_target: if cell_str(g_rows, 4) == "native" { .Native } else { .Proton }
-                game_class: sap_core.parse_game_class(cell_str(g_rows, 5))
-                has_anticheat_files: cell_i64(g_rows, 6) != 0
-                anticheat_detail: cell_str(g_rows, 7)
-                is_vr: cell_i64(g_rows, 8) != 0
-                has_fsr31_or_4: cell_i64(g_rows, 9) != 0
-                has_legacy_upscaler: cell_i64(g_rows, 10) != 0
-                has_dlss: cell_i64(g_rows, 11) != 0
-                has_xess: cell_i64(g_rows, 12) != 0
-                has_reflex: cell_i64(g_rows, 13) != 0
-                has_native_fg: cell_i64(g_rows, 14) != 0
-                engine_ue: cell_i64(g_rows, 15) != 0
-                engine_godot: cell_i64(g_rows, 16) != 0
-                is_tool_or_2d: cell_i64(g_rows, 17) != 0
-                builtin_binaural: cell_i64(g_rows, 18) != 0
-                upscaler_info: cell_str(g_rows, 19)
-                compat_tool_override: cell_str(g_rows, 20)
-            })
+            game = .Some(decode_warm_game_row(g_rows, 0))
         }
         // Enrich from v2 Game Intelligence & External Catalog tables (fail-open on v1 DBs).
         if (try db.query_params(
@@ -139,6 +208,18 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
                 }
             }
         }
+        if (try db.query_params(
+            "SELECT has_manifest FROM save_coverage WHERE appid = ?1",
+            aid_param,
+        )) is .Ok(sc_rows) {
+            if !sc_rows.is_empty() && cell_i64(sc_rows, 0) != 0 {
+                if game is .Some(gf_in) {
+                    let gf = gf_in.clone()
+                    gf.save_has_manifest = true
+                    game = .Some(gf)
+                }
+            }
+        }
         let r_rows = db.query_params(
             "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch FROM recovery_states WHERE appid = ?1",
             aid_param,
@@ -159,14 +240,53 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
     .Some(WarmRunBundle { machine, game, recovery })
 }
 
-/// Open machine.db strictly read-only via bsqlite (no writer pool, no WAL recovery, no stmt cache).
+/// Open machine.db via fingerprinted read-through warm sidecar cache (falling back
+/// transparently to read-only bsqlite on miss, stale mtime/size, or corrupt sidecar).
 pub fn load_warm_bundle_ro(db_path: str, appid: str) -> Option<WarmRunBundle> needs { std.sys.Fs } {
     if !(std.sys.Fs.exists(db_path) catch { _ => false }) {
         return .None
     }
+    let fp = db_state_fingerprint(db_path)
+    let cpath_opt = warm_cache_path(db_path, appid)
+    if cpath_opt is .Some(cp) {
+        let raw_opt: Option<str> = try std.sys.Fs.read_text(cp)
+        if raw_opt is .Some(raw) {
+            let rec_opt: Option<WarmCacheRecord> = try std.json.decode<WarmCacheRecord>(raw)
+            if rec_opt is .Some(rec) {
+                if rec.db_fp == fp && rec.schema_ver == SCHEMA_VERSION {
+                    return .Some(WarmRunBundle {
+                        machine: rec.machine
+                        game: rec.game
+                        recovery: rec.recovery
+                    })
+                }
+            }
+        }
+    }
     let db = bsqlite.Database.open(db_path) catch { _ => return .None }
     let res = read_warm_bundle_from_db(mut db, appid)
     bsqlite.Database.close(move db)
+    if res is .Some(bundle) {
+        if cpath_opt is .Some(cp) {
+            if warm_cache_dir(db_path) is .Some(cdir) {
+                let rec = WarmCacheRecord {
+                    db_fp: fp
+                    schema_ver: SCHEMA_VERSION
+                    machine: bundle.machine.clone()
+                    game: bundle.game.clone()
+                    recovery: bundle.recovery.clone()
+                }
+                let encoded = std.json.encode(rec)
+                let tmp = "${cp}.tmp"
+                let _ = try {
+                    std.sys.Fs.make_dir_all(cdir)?
+                    std.sys.write_text(tmp, encoded)?
+                    std.sys.Fs.rename(tmp, cp)?
+                    true
+                }
+            }
+        }
+    }
     res
 }
 

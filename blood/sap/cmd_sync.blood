@@ -1,0 +1,218 @@
+namespace sap
+
+// Game detection and span-accurate Steam VDF LaunchOptions synchronization.
+
+
+pub fn cmd_detect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let want_inspect: bool = false
+    let want_json: bool = false
+    let want_audio: bool = false
+    let appid = ""
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: steam-auto-detect [--inspect] [--json] [--audio-info] [APPID]\n")
+                return 0
+            }
+            "--inspect" | "-i" => want_inspect = true
+            "--json" => want_json = true
+            "--audio-info" => want_audio = true
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+    }
+    if want_audio {
+        let a = sap_probe.probe_pipewire()
+        if want_json {
+            write_stdout("${std.json.encode(a)}\n")
+        } else {
+            write_stdout("sink=${a.default_sink}\nparent=${a.parent_sink}\nform_factor=${a.form_factor.as_str()}\nreason=${a.reason}\nrate=${a.clock_rate}\nquantum=${a.clock_quantum}\n")
+        }
+        return 0
+    }
+    if appid.is_empty() {
+        appid = sap_core.normalize_appid(std.sys.Env.var("SteamAppId") ?? (std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? (std.sys.Env.var("GAMEID") ?? "")))
+    }
+    let (mf, gf, _) = load_facts_for_appid(paths, reg, appid)
+    let ov = sap_probe.load_profile_overrides(paths, appid)
+    let rec = sap_core.RecoveryState { appid: appid.clone() }
+    let plan = sap_core.resolve_launch_plan(reg, mf, gf, ov, rec, now_epoch_u64(), "db")
+    if want_json {
+        write_stdout(sap_core.format_plan_json(plan))
+    } else if want_inspect {
+        write_stdout(sap_core.format_plan_explain(plan, mf))
+    } else {
+        write_stdout("AUTO_APPID=${gf.appid}\n")
+        write_stdout("AUTO_NAME=${gf.name}\n")
+        write_stdout("AUTO_CLASS=${gf.game_class.as_str()}\n")
+        write_stdout("AUTO_NATIVE_LINUX=${if gf.runtime_target == .Native { 1u8 } else { 0u8 }}\n")
+        write_stdout("AUTO_IS_VR=${if gf.is_vr { 1u8 } else { 0u8 }}\n")
+        write_stdout("AUTO_ENGINE_UE=${if gf.engine_ue { 1u8 } else { 0u8 }}\n")
+        write_stdout("AUTO_ENGINE_GODOT=${if gf.engine_godot { 1u8 } else { 0u8 }}\n")
+        write_stdout("AUTO_HAS_REFLEX=${if gf.has_reflex { 1u8 } else { 0u8 }}\n")
+        write_stdout("AUTO_HAS_NATIVE_FG=${if gf.has_native_fg { 1u8 } else { 0u8 }}\n")
+        write_stdout("AUTO_UPSCALER_INFO=${gf.upscaler_info}\n")
+        write_stdout("AUTO_VRR_CAP=${plan.vrr_cap}\n")
+        write_stdout("AUTO_PROTON_ADD_CONFIG=${std.text.join(plan.compat_tokens, ",")}\n")
+        write_stdout("AUTO_SPATIAL_SOUND=${plan.spatial_enabled}\n")
+        write_stdout("AUTO_SPATIAL_REASON=${plan.spatial_reason}\n")
+    }
+    0
+}
+
+pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let report_only: bool = false
+    let dry_run: bool = false
+    let sanitize: bool = false
+    let remove_mode: bool = false
+    let migrate_cachy: bool = false
+    let migrate_to_sap: bool = false
+    let print_libs: bool = false
+    let wait_exit: bool = false
+    let install_systemd: bool = false
+    let wait_timeout: u64 = 300
+    let keep_backups: u64 = 10
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap sync [--report] [--dry-run] [--sanitize|--clean] [--remove] [--migrate-cachy-run] [--migrate-to-sap] [--print-library-paths] [--install-systemd] [--keep-backups N] [--wait-for-steam-exit] [--steam-exit-timeout SEC]\n")
+                return 0
+            }
+            "--report" => report_only = true
+            "--dry-run" => dry_run = true
+            "--sanitize" | "--clean" => sanitize = true
+            "--remove" => remove_mode = true
+            "--migrate-cachy-run" => migrate_cachy = true
+            "--migrate-to-sap" => migrate_to_sap = true
+            "--print-library-paths" => print_libs = true
+            "--install-systemd" => install_systemd = true
+            "--wait-for-steam-exit" => wait_exit = true
+            "--keep-backups" if i + 1 < args.len() => {
+                i += 1
+                keep_backups = std.num.parse_u64(args[i]) catch { _ => 10 }
+            }
+            "--steam-exit-timeout" if i + 1 < args.len() => {
+                i += 1
+                wait_timeout = std.num.parse_u64(args[i]) catch { _ => 300 }
+            }
+            _ => ()
+        }
+        i += 1
+    }
+    let _ = keep_backups
+
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    if roots.is_empty() {
+        write_stderr("steam-auto-sync: no Steam root found")
+        return 1
+    }
+    let root = roots[0].clone()
+    if print_libs {
+        let libs = sap_probe.discover_library_paths(root)
+        for li in 0..libs.len() {
+            write_stdout("${libs[li]}\n")
+        }
+        return 0
+    }
+
+    if install_systemd {
+        let unit_dir = "${paths.config_home}/systemd/user"
+        let libs = sap_probe.discover_library_paths(root)
+        let svc = "[Unit]\nDescription=Synchronize Steam launch options with Steam Auto-Profiler\n\n[Service]\nType=oneshot\nExecStart=${paths.home}/.local/bin/steam-auto-sync --sanitize --wait-for-steam-exit --steam-exit-timeout 300\n"
+        let punit = "[Unit]\nDescription=Watch Steam app manifests for new games\n\n[Path]\n"
+        for li in 0..libs.len() {
+            punit.push("PathChanged=${libs[li]}/steamapps\n")
+        }
+        punit.push("Unit=steam-auto-profiler-sync.service\n\n[Install]\nWantedBy=default.target\n")
+        let _ = try write_text_atomic("${unit_dir}/steam-auto-profiler-sync.service", svc)
+        let _ = try write_text_atomic("${unit_dir}/steam-auto-profiler-sync.path", punit)
+        write_stdout("Installed systemd user units in ${unit_dir}\n")
+        return 0
+    }
+    let steam_running = sap_probe.is_steam_running()
+    if !report_only && !dry_run && steam_running {
+        if wait_exit {
+            let waited: u64 = 0
+            while waited < wait_timeout && sap_probe.is_steam_running() {
+                std.sys.Clock.sleep(std.time.seconds(2))
+                waited += 2
+            }
+            steam_running = sap_probe.is_steam_running()
+        }
+        if steam_running {
+            write_stderr("steam-auto-sync: REFUSED — Steam is currently running. Close Steam before modifying localconfig.vdf.")
+            return 1
+        }
+    }
+
+    // Load user ignore_appids.txt.
+    let ignored: Vec<str> = []
+    for ii in 0..reg.ignored_appids.len() {
+        sap_core.vec_push_unique(mut ignored, reg.ignored_appids[ii].clone())
+    }
+    let ign_txt = std.sys.Fs.read_text("${paths.config_home}/steam-auto-profiler/ignore_appids.txt") catch { _ => "" }
+    let ign_lines = ign_txt.split("\n")
+    for raw in move ign_lines {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let aid = sap_core.normalize_appid(line)
+        if !aid.is_empty() { sap_core.vec_push_unique(mut ignored, aid) }
+    }
+
+    let games = sap_probe.probe_all_games(reg, root)
+    let ud_dir = "${root}/userdata"
+    let users = std.sys.Fs.list(ud_dir) catch { _ => [] }
+    let total_edits: u64 = 0
+    for ui in 0..users.len() {
+        let lc_path = "${ud_dir}/${users[ui].name}/config/localconfig.vdf"
+        if !(std.sys.Fs.exists(lc_path) catch { _ => false }) { continue }
+        let txt = std.sys.Fs.read_text(lc_path) catch { _ => continue }
+        let spans = sap_core.find_launch_option_spans(txt)
+        let edits: Vec<(u64, u64, str)> = []
+        if report_only {
+            write_stdout("=== Steam User ${users[ui].name} (steam_running=${steam_running}, spans=${spans.len()}) ===\n")
+        }
+        for si in 0..spans.len() {
+            let sp = spans[si]
+            let is_ign = sap_core.vec_has_str(ignored.view_of(), sp.appid)
+            let is_vr: bool = for gi in 0..games.len() {
+                if games[gi].appid == sp.appid && games[gi].is_vr {
+                    break true
+                }
+            } else {
+                false
+            }
+            let target = sap_core.compute_synced_launch_options_v4(sp.current_value, is_vr, is_ign, remove_mode, migrate_cachy, migrate_to_sap, sanitize)
+            if report_only {
+                let status = if sp.current_value.contains("sap run") || sp.current_value.contains("sap vr") || sp.current_value.contains("steam-auto-run") || sp.current_value.contains("vr-run") { "synced" } else { "unmanaged" }
+                write_stdout("  ${sp.appid} [${status}] ${sp.current_value}\n")
+            } else if target != sp.current_value {
+                edits.push((sp.value_start, sp.value_end, target.clone()))
+                total_edits += 1
+                if dry_run {
+                    write_stdout("[DRY-RUN] ${sp.appid}: '${sp.current_value}' -> '${target}'\n")
+                }
+            }
+        }
+        if !report_only && !dry_run && edits.len() > 0 {
+            let bak = "${lc_path}.bak.${now_epoch_u64()}"
+            let _ = try write_text_atomic(bak, txt)
+            let updated = sap_core.apply_vdf_span_edits(txt, edits.view_of())
+            write_text_atomic(lc_path, updated) catch {
+                e => {
+                    write_stderr("steam-auto-sync: write failed for ${lc_path}: $e")
+                    return 1
+                }
+            }
+            write_stdout("Updated ${lc_path} (${edits.len()} entries, backup=${bak})\n")
+        }
+    }
+    if !report_only {
+        write_stdout("steam-auto-sync: ${if dry_run { "would update" } else { "updated" }} ${total_edits} LaunchOptions entry(s).\n")
+    }
+    0
+}

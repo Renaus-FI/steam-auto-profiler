@@ -1,0 +1,59 @@
+namespace sap_gui
+
+test "EN and RU i18n key parity holds and all values are non-empty" {
+    let keys = all_i18n_keys()
+    assert keys.len() >= 30
+    for i in 0..keys.len() {
+        let k = keys[i]
+        let en = tr(.En, k)
+        let ru = tr(.Ru, k)
+        assert !en.trim().is_empty()
+        assert !ru.trim().is_empty()
+        assert en != k || k == "app_title"
+    }
+}
+
+test "headless Vulkan GUI renders all 4 tabs and toggles EN/RU cleanly" {
+    let s = build_demo_state(.En)
+    let scene = ui.Scene.open<GuiMsg>(128, 1280.0, 820.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 20
+
+    let _ = on_msg(mut s, .PickTab(1), ui.Cmds.new<GuiMsg>())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.tab == .Games
+
+    // Verify toggles update state cleanly.
+    let _ = on_msg(mut s, .ToggleFsr4, ui.Cmds.new<GuiMsg>())
+    assert s.games[0].toggles.fsr4 == .On
+    assert s.games[0].has_custom
+
+    let _ = on_msg(mut s, .PickTab(2), ui.Cmds.new<GuiMsg>())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.tab == .Benchmarks
+
+    let _ = on_msg(mut s, .PickTab(3), ui.Cmds.new<GuiMsg>())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.tab == .RulesStorage
+
+    let _ = on_msg(mut s, .ToggleLang, ui.Cmds.new<GuiMsg>())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.lang == .Ru
+}
+
+test "GUI profile toggle persistence works atomically in MemFs" {
+    provide { std.sys.MemFs } {
+        let tog = sap_core.ProfileToggleState { xwayland: .Off, fsr4: .On, low_latency: .On }
+        let p = persist_gui_profile("/cfg", "1091500", tog)?
+        let txt = std.sys.Fs.read_text(p)?
+        let back = sap_core.profile_toggles_from_env(txt)
+        assert back == tog
+        let _ = persist_gui_profile("/cfg", "1091500", sap_core.ProfileToggleState {})?
+        assert !(std.sys.Fs.exists(p)?)
+    }
+}

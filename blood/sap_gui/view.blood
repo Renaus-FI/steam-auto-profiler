@@ -1,0 +1,429 @@
+namespace sap_gui
+
+// Native Vulkan GPU view built on Blood `pkg/ui` + `ui.kit` (dark mode, EN + RU).
+
+pub fn tab_index(tab: GuiTab) -> u64 {
+    match tab {
+        .Dashboard => 0
+        .Games => 1
+        .Benchmarks => 2
+        .RulesStorage => 3
+    }
+}
+
+pub fn tab_from_index(ix: u64) -> GuiTab {
+    match ix {
+        1 => .Games
+        2 => .Benchmarks
+        3 => .RulesStorage
+        _ => .Dashboard
+    }
+}
+
+priv fn kv_row(mut v: ui.View<GuiMsg>, key: str, k_label: str, val: str, k_st: ui.StyleId, v_st: ui.StyleId) {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text("k", k_label, k_st)
+        v.space()
+        v.text("v", val, v_st)
+    }
+}
+
+priv fn protondb_tone(tier: str) -> ui.kit.BadgeTone {
+    match sap_core.to_ascii_lower(tier) {
+        "platinum" | "native" => .Ok
+        "gold" => .Warn
+        "silver" | "bronze" => .Accent
+        "borked" => .Danger
+        _ => .Neutral
+    }
+}
+
+priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
+    let m = s.machine
+    let cf = s.catalog_freshness
+    v.scroll("dash_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("dash_inner", ui.Box { gap: 14.0 }) { mut v =>
+            v.row("cards_top", ui.Box { gap: 14.0 }) { mut v =>
+                v.col("card_left", ui.Box { w: .Fill }) { mut v =>
+                    ui.kit.card_titled(mut v, "ws_card", tr(s.lang, "lbl_workstation"), m.kernel, .Default, .Dark) { mut v =>
+                        kv_row(mut v, "cpu", "CPU", "${m.cpu_model} (${m.cpu_threads}T)", k_st, v_st)
+                        kv_row(mut v, "epp", "EPP / sched_ext", "${m.cpu_epp} / ${m.sched_ext_ops}", k_st, v_st)
+                        kv_row(mut v, "gpu", "GPU", "${m.gpu_name}", k_st, v_st)
+                        kv_row(mut v, "mesa", "Mesa / Vulkan", "${m.mesa_version} (VK ${m.vulkan_api_major}.${m.vulkan_api_minor})", k_st, v_st)
+                        kv_row(mut v, "proton", "Proton", "${m.proton_flavor} [${m.proton_toolchain}]", k_st, v_st)
+                        kv_row(mut v, "ntsync", "NTSync / Blood", "${if m.ntsync_available { "active" } else { "off" }} / ${s.blood_version}", k_st, v_st)
+                    }
+                }
+                v.col("card_right", ui.Box { w: .Fill }) { mut v =>
+                    ui.kit.card_titled(mut v, "da_card", tr(s.lang, "lbl_display_audio"), "${m.display_output} ${m.display_width}x${m.display_height}@${m.display_hz}Hz", .Default, .Dark) { mut v =>
+                        kv_row(mut v, "hdr", "HDR / WCG", "${format_hdr_headroom(m)} | WCG=${m.display_wcg_enabled}", k_st, v_st)
+                        kv_row(mut v, "vrr", "VRR / Session", "${m.vrr_state} / ${m.session}", k_st, v_st)
+                        kv_row(mut v, "pw", "PipeWire", "${m.pipewire_rate}Hz/${m.pipewire_quantum} (${m.audio_form_factor.as_str()})", k_st, v_st)
+                        kv_row(mut v, "sink", "Active Sink", m.audio_sink_name, k_st, v_st)
+                        kv_row(mut v, "vr", "VR Stack", "${m.vr_backend} | ${m.vr_encoder_summary}", k_st, v_st)
+                        kv_row(mut v, "lact", "LACT VR Profile", if m.lact_has_vr_profile { "configured" } else if m.lact_config_present { "no VR profile" } else { "absent" }, k_st, v_st)
+                    }
+                }
+            }
+
+            ui.kit.card_titled(mut v, "cat_card", tr(s.lang, "lbl_catalogs"), "ETag-cached offline-first via host curl (--proto =https)", .Default, .Dark) { mut v =>
+                v.row("cat_badges", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    ui.kit.badge(mut v, "b_awacy", "AWACY: ${cf.awacy_count} entries", if cf.awacy_count > 0 { .Ok } else { .Neutral }, .Dark)
+                    ui.kit.badge(mut v, "b_umu", "UMU: ${cf.umu_count} entries", if cf.umu_count > 0 { .Link } else { .Neutral }, .Dark)
+                    ui.kit.badge(mut v, "b_pdb", "ProtonDB: ${cf.protondb_count} rated", if cf.protondb_count > 0 { .Warn } else { .Neutral }, .Dark)
+                    ui.kit.badge(mut v, "b_lud", "Ludusavi: ${cf.save_backed_up_count}/${cf.save_coverage_count} backed up", if cf.save_coverage_count > 0 { .Ok } else { .Neutral }, .Dark)
+                }
+                kv_row(mut v, "stats_line", "Telemetry", if s.stats_summary.is_empty() { "No launches recorded yet" } else { s.stats_summary }, k_st, v_st)
+                kv_row(mut v, "radv_exp", "RADV ELF common", std.text.join(m.radv_experimental_common, ", "), k_st, mono_st)
+            }
+
+            ui.kit.card_titled(mut v, "act_card", tr(s.lang, "lbl_actions"), s.db_path, .Subtle, .Dark) { mut v =>
+                v.row("act_row", ui.Box { gap: 8.0 }) { mut v =>
+                    let dis = s.worker_busy || s.demo_mode
+                    ui.kit.button(mut v, "b_sync", tr(s.lang, "btn_sync_db"), ui.kit.ButtonStyle { kind: .Primary, disabled: dis }, .Dark, .RunSyncDb)
+                    ui.kit.button(mut v, "b_online", tr(s.lang, "btn_sync_online"), ui.kit.ButtonStyle { kind: .Secondary, disabled: dis }, .Dark, .RunSyncOnline)
+                    ui.kit.button(mut v, "b_fix", tr(s.lang, "btn_doctor_fix"), ui.kit.ButtonStyle { kind: .Secondary, disabled: dis }, .Dark, .RunDoctorFix)
+                    ui.kit.button(mut v, "b_diff", tr(s.lang, "btn_db_diff"), ui.kit.ButtonStyle { kind: .Ghost, disabled: dis }, .Dark, .RunDbDiff)
+                }
+                let out_bg = v.style(ui.Style {
+                    bg: .Some(t.bg)
+                    border: .Some(t.border)
+                    border_w: 1.0
+                    radius: 6.0
+                    pad: ui.Insets.all(10.0)
+                })
+                v.col("act_out_box", ui.Box { style: out_bg }) { mut v =>
+                    v.text("act_out", if s.action_output.is_empty() { s.status_line } else { s.action_output }, mono_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
+    v.col("games_root", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+        ui.kit.field(mut v, "search_box", tr(s.lang, "lbl_search"), s.search_field, .Dark, |move c| GuiMsg.SearchEdit(move c))
+
+        v.row("games_split", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
+            // Left list column
+            let list_st = v.style(ui.Style {
+                bg: .Some(t.surface)
+                border: .Some(t.subtle.with_alpha(0.22))
+                border_w: 1.0
+                radius: 8.0
+                pad: ui.Insets.all(8.0)
+            })
+            v.col("list_panel", ui.Box { w: .Fixed(500.0), h: .Fill, style: list_st }) { mut v =>
+                v.scroll("games_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    if s.filtered_indices.is_empty() {
+                        v.text("empty_g", tr(s.lang, "lbl_no_games"), k_st)
+                    } else {
+                        v.col("game_rows", ui.Box { gap: 6.0 }) { mut v =>
+                            let limit = std.num.min(s.filtered_indices.len(), 120u64)
+                            for fi in 0..limit {
+                                let gi = s.filtered_indices[fi]
+                                let item = s.games[gi]
+                                let is_sel = fi == s.selected_filtered
+                                let row_bg = if is_sel { t.accent.with_alpha(0.18) } else { t.bg.with_alpha(0.55) }
+                                let row_b = if is_sel { t.accent } else { t.border.with_alpha(0.6) }
+                                let r_st = v.style(ui.Style {
+                                    bg: .Some(row_bg)
+                                    border: .Some(row_b)
+                                    border_w: 1.0
+                                    radius: 6.0
+                                    pad: ui.Insets.xy(10.0, 8.0)
+                                    hover_bg: .Some(t.accent.with_alpha(0.12))
+                                })
+                                v.col("g_${item.row.appid}", ui.Box { style: r_st, gap: 4.0 }) { mut v =>
+                                    v.on_click(.SelectGame(fi))
+                                    v.row("title_r", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                                        v.text("nm", item.row.name, v_st)
+                                        v.space()
+                                        v.text("id", item.row.appid, k_st)
+                                    }
+                                    v.row("badge_r", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                        ui.kit.badge(mut v, "cls", item.row.game_class, if item.row.has_anticheat != 0 { .Danger } else { .Link }, .Dark)
+                                        if !item.engine_name.is_empty() || !item.graphics_api.is_empty() {
+                                            ui.kit.badge(mut v, "eng", "${item.engine_name} ${item.graphics_api}", .Neutral, .Dark)
+                                        }
+                                        if !item.protondb_tier.is_empty() {
+                                            ui.kit.badge(mut v, "pdb", "PDB:${item.protondb_tier}", protondb_tone(item.protondb_tier), .Dark)
+                                        }
+                                        if item.save_has_manifest {
+                                            ui.kit.badge(mut v, "sav", if item.save_has_backup { tr(s.lang, "lbl_save_ok") } else { tr(s.lang, "lbl_save_miss") }, if item.save_has_backup { .Ok } else { .Warn }, .Dark)
+                                        }
+                                        if item.recovery_stage > 0 {
+                                            ui.kit.badge(mut v, "rec", "REC:S${item.recovery_stage}", .Danger, .Dark)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Right inspector + toggles column
+            v.col("inspector_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
+                if selected_game_index(s) is .Some(gi) {
+                    let item = s.games[gi]
+                    let tog = item.toggles
+                    ui.kit.card_titled(mut v, "tog_card", "${item.row.name} (${item.row.appid})", tr(s.lang, "lbl_toggles"), .Default, .Dark) { mut v =>
+                        v.row("t_row1", ui.Box { gap: 6.0 }) { mut v =>
+                            ui.kit.button(mut v, "tw", "Wayland: ${sap_core.wayland_label(tog.xwayland)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.xwayland != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleWayland)
+                            ui.kit.button(mut v, "th", "HDR: ${sap_core.tri_label(tog.hdr)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.hdr != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleHdr)
+                            ui.kit.button(mut v, "tu", "FSR4: ${sap_core.tri_label(tog.fsr4)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4 != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleFsr4)
+                            ui.kit.button(mut v, "tm", "MLFG: ${sap_core.tri_label(tog.mlfg)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.mlfg != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleMlfg)
+                        }
+                        v.row("t_row2", ui.Box { gap: 6.0 }) { mut v =>
+                            ui.kit.button(mut v, "tl", "LL: ${sap_core.tri_label(tog.low_latency)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.low_latency != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleLowLatency)
+                            ui.kit.button(mut v, "ta", "Spatial: ${sap_core.tri_label(tog.spatial_audio)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.spatial_audio != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleSpatialAudio)
+                            ui.kit.button(mut v, "tb", "Safe: ${sap_core.tri_label(tog.safe_baseline)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.safe_baseline != .Auto { .Danger } else { .Secondary } }, .Dark, .ToggleSafeBaseline)
+                            ui.kit.button(mut v, "trr", tr(s.lang, "btn_reset_recovery"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost, disabled: s.demo_mode }, .Dark, .ResetRecovery)
+                            ui.kit.button(mut v, "trp", tr(s.lang, "btn_reset_profile"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ResetProfile)
+                        }
+                    }
+
+                    let exp_bg = v.style(ui.Style {
+                        bg: .Some(t.bg)
+                        border: .Some(t.border)
+                        border_w: 1.0
+                        radius: 8.0
+                        pad: ui.Insets.all(10.0)
+                    })
+                    v.col("exp_card", ui.Box { w: .Fill, h: .Fill, style: exp_bg }) { mut v =>
+                        v.text("exp_hdr", tr(s.lang, "lbl_explain"), k_st)
+                        v.scroll("exp_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                            v.text("exp_txt", build_explain_for_selected(s), mono_st)
+                        }
+                    }
+                } else {
+                    v.text("no_sel", tr(s.lang, "lbl_no_games"), k_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_benchmarks(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
+    v.scroll("bench_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("bench_col", ui.Box { gap: 14.0 }) { mut v =>
+            ui.kit.card_titled(mut v, "tel_card", tr(s.lang, "lbl_telemetry"), "machine.db launch_telemetry", .Default, .Dark) { mut v =>
+                v.text("stats_t", if s.stats_summary.is_empty() { "No launch telemetry recorded yet." } else { s.stats_summary }, v_st)
+            }
+            ui.kit.card_titled(mut v, "br_card", tr(s.lang, "lbl_bench_history"), "Stamped with Kernel, Mesa, Proton toolchain & sched_ext ops", .Default, .Dark) { mut v =>
+                if s.bench_rows.is_empty() {
+                    v.text("no_br", tr(s.lang, "lbl_no_bench"), k_st)
+                } else {
+                    let lim = std.num.min(s.bench_rows.len(), 20u64)
+                    for i in 0..lim {
+                        let r = s.bench_rows[i]
+                        let delta_s = if i + 1 < s.bench_rows.len() && s.bench_rows[i + 1].appid == r.appid && s.bench_rows[i + 1].avg_fps > 0.0 {
+                            let d = ((r.avg_fps - s.bench_rows[i + 1].avg_fps) / s.bench_rows[i + 1].avg_fps) * 100.0
+                            let sign = if d > 0.0 { "+" } else { "" }
+                            " (${sign}${sap_core.fmt_1dp(d)}%)"
+                        } else {
+                            ""
+                        }
+                        let line = "${r.appid} ${r.label} [${r.proton_toolchain}]  avg=${sap_core.fmt_1dp(r.avg_fps)} FPS${delta_s} | 1%=${sap_core.fmt_1dp(r.low_1_fps)} | 0.1%=${sap_core.fmt_1dp(r.low_01_fps)} | p99=${sap_core.fmt_1dp(r.p99_ms)}ms | ${r.mesa_version}"
+                        v.text("br_${i}", line, mono_st)
+                    }
+                }
+            }
+            ui.kit.card_titled(mut v, "chg_card", tr(s.lang, "lbl_changelog"), "machine.db changelog", .Subtle, .Dark) { mut v =>
+                let lim = std.num.min(s.changelog_rows.len(), 15u64)
+                for i in 0..lim {
+                    let c = s.changelog_rows[i]
+                    v.text("ch_${i}", "[${c.change_kind}] ${c.category}/${c.item_key}: ${c.old_value} -> ${c.new_value}", mono_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_rules_storage(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
+    v.scroll("rs_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("rs_col", ui.Box { gap: 14.0 }) { mut v =>
+            ui.kit.card_titled(mut v, "rules_card", tr(s.lang, "lbl_rules"), "share/rules.json + optional rules.local.json", .Default, .Dark) { mut v =>
+                for i in 0..s.rules_audit_lines.len() {
+                    v.text("ra_${i}", s.rules_audit_lines[i], mono_st)
+                }
+                v.row("diag_row", ui.Box { gap: 8.0 }) { mut v =>
+                    ui.kit.button(mut v, "b_exp_diag", tr(s.lang, "btn_export_diag"), ui.kit.ButtonStyle { kind: .Primary, disabled: s.demo_mode }, .Dark, .ExportDiag)
+                }
+            }
+            ui.kit.card_titled(mut v, "stor_card", tr(s.lang, "lbl_storage"), "Non-Steam & SAP_PROTECTED_PREFIXES are never flagged as orphan", .Default, .Dark) { mut v =>
+                if s.storage_rows.is_empty() {
+                    v.text("no_st", tr(s.lang, "lbl_no_storage"), k_st)
+                } else {
+                    let lim = std.num.min(s.storage_rows.len(), 30u64)
+                    for i in 0..lim {
+                        let r = s.storage_rows[i]
+                        let tone: ui.kit.BadgeTone = if r.is_protected != 0 { .Link } else if r.is_orphan != 0 { .Warn } else { .Ok }
+                        let tag = if r.is_protected != 0 { tr(s.lang, "lbl_protected") } else if r.is_orphan != 0 { tr(s.lang, "lbl_orphan") } else { tr(s.lang, "lbl_installed") }
+                        v.row("sp_${i}", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "tag", tag, tone, .Dark)
+                            v.text("lbl", "${r.appid} ${if r.game_name.is_empty() { "(uninstalled)" } else { r.game_name }}", v_st)
+                            v.space()
+                            v.text("sz", "pfx ${format_bytes_human(r.compatdata_bytes)} | shader ${format_bytes_human(r.shadercache_bytes)}", mono_st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: GuiState, mut v: ui.View<GuiMsg>) {
+    let t = ui.Theme.dark()
+    let root_st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(18.0) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(t.text) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let k_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let v_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(t.text) })
+    let mono_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(t.text) })
+
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 12.0, style: root_st }) { mut v =>
+        // Top header bar
+        v.row("header", ui.Box { w: .Fill, align: .Center, gap: 12.0 }) { mut v =>
+            v.col("brand", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                v.row("b_top", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                    v.text("app_title", tr(s.lang, "app_title"), title_st)
+                    ui.kit.badge(mut v, "ver_badge", "PURE BLOOD", .Ok, .Dark)
+                }
+                v.text("app_sub", tr(s.lang, "app_subtitle"), sub_st)
+            }
+            v.space()
+            ui.kit.button(mut v, "btn_lang", tr(s.lang, "btn_lang"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ToggleLang)
+            ui.kit.button(mut v, "btn_ref", tr(s.lang, "btn_refresh"), ui.kit.ButtonStyle { size: .Sm, kind: .Secondary, disabled: s.demo_mode || s.worker_busy }, .Dark, .RefreshAll)
+        }
+
+        // Navigation tabs
+        let labels = [
+            tr(s.lang, "tab_dashboard"),
+            tr(s.lang, "tab_games"),
+            tr(s.lang, "tab_benchmarks"),
+            tr(s.lang, "tab_rules"),
+        ]
+        ui.kit.tabs(mut v, "main_tabs", labels, tab_index(s.tab), .Underline, .Dark, |ix| GuiMsg.PickTab(ix))
+
+        // Main content area
+        v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            match s.tab {
+                .Dashboard => draw_dashboard(s, mut v, t, k_st, v_st, mono_st)
+                .Games => draw_games(s, mut v, t, k_st, v_st, mono_st)
+                .Benchmarks => draw_benchmarks(s, mut v, t, k_st, v_st, mono_st)
+                .RulesStorage => draw_rules_storage(s, mut v, t, k_st, v_st, mono_st)
+            }
+        }
+
+        ui.kit.divider_h(mut v, "foot_div", .Dark)
+        v.row("footer", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            v.text("status", if s.worker_busy { tr(s.lang, "lbl_busy") } else { s.status_line }, sub_st)
+            v.space()
+            ui.kit.kbd(mut v, "k_ver", "wgpu v29 · Vulkan", .Dark)
+        }
+    }
+}
+
+priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
+    let .Some(idx) = selected_game_index(s) else { return }
+    match which {
+        "wayland" => s.games[idx].toggles.xwayland = sap_core.cycle_tri(s.games[idx].toggles.xwayland)
+        "hdr" => s.games[idx].toggles.hdr = sap_core.cycle_tri(s.games[idx].toggles.hdr)
+        "fsr4" => s.games[idx].toggles.fsr4 = sap_core.cycle_tri(s.games[idx].toggles.fsr4)
+        "mlfg" => s.games[idx].toggles.mlfg = sap_core.cycle_tri(s.games[idx].toggles.mlfg)
+        "ll" => s.games[idx].toggles.low_latency = sap_core.cycle_tri(s.games[idx].toggles.low_latency)
+        "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
+        "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
+        _ => ()
+    }
+    s.games[idx].has_custom = !sap_core.is_all_auto(s.games[idx].toggles)
+    let aid = s.games[idx].row.appid.clone()
+    s.status_line = "Updated overrides for AppID ${aid}"
+    if !s.demo_mode {
+        s.pending_cmd = .Some(.SaveProfile { appid: aid, toggles: s.games[idx].toggles })
+    }
+}
+
+pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> {
+    match move msg {
+        .PickTab(ix) => s.tab = tab_from_index(ix)
+        .ToggleLang => {
+            s.lang = match s.lang { .En => .Ru, .Ru => .En }
+            s.status_line = tr(s.lang, "lbl_ready")
+        }
+        .RefreshAll => {
+            if !s.demo_mode {
+                s.pending_cmd = .Some(.ReloadSnapshot)
+                s.worker_busy = true
+            }
+        }
+        .SelectGame(fi) => {
+            if fi < s.filtered_indices.len() {
+                s.selected_filtered = fi
+            }
+        }
+        .SearchEdit(change) => {
+            let _ = s.search_field.apply_change(change)
+            rebuild_filter(mut s)
+        }
+        .ToggleWayland => apply_toggle_and_queue(mut s, "wayland")
+        .ToggleHdr => apply_toggle_and_queue(mut s, "hdr")
+        .ToggleFsr4 => apply_toggle_and_queue(mut s, "fsr4")
+        .ToggleMlfg => apply_toggle_and_queue(mut s, "mlfg")
+        .ToggleLowLatency => apply_toggle_and_queue(mut s, "ll")
+        .ToggleSpatialAudio => apply_toggle_and_queue(mut s, "spatial")
+        .ToggleSafeBaseline => apply_toggle_and_queue(mut s, "safe")
+        .ResetRecovery => {
+            if selected_game_index(s) is .Some(idx) {
+                let aid = s.games[idx].row.appid.clone()
+                s.games[idx].recovery_stage = 0
+                s.games[idx].recovery_mode = .None
+                s.games[idx].recovery_crashes = 0
+                s.status_line = "Cleared recovery for AppID ${aid}"
+                if !s.demo_mode {
+                    s.pending_cmd = .Some(.ClearRecovery { appid: aid })
+                }
+            }
+        }
+        .ResetProfile => {
+            if selected_game_index(s) is .Some(idx) {
+                s.games[idx].toggles = sap_core.ProfileToggleState {}
+                s.games[idx].has_custom = false
+                let aid = s.games[idx].row.appid.clone()
+                s.status_line = "Reset profile to AUTO for AppID ${aid}"
+                if !s.demo_mode {
+                    s.pending_cmd = .Some(.SaveProfile { appid: aid, toggles: sap_core.ProfileToggleState {} })
+                }
+            }
+        }
+        .RunSyncDb => {
+            s.worker_busy = true
+            s.pending_cmd = .Some(.SyncDb)
+        }
+        .RunSyncOnline => {
+            s.worker_busy = true
+            s.pending_cmd = .Some(.SyncOnline)
+        }
+        .RunDoctorFix => {
+            s.worker_busy = true
+            s.pending_cmd = .Some(.DoctorFix)
+        }
+        .RunDbDiff => {
+            s.worker_busy = true
+            s.pending_cmd = .Some(.DbDiff)
+        }
+        .ExportDiag => {
+            let aid = if selected_game_index(s) is .Some(idx) { s.games[idx].row.appid.clone() } else { "system" }
+            let raw = if aid != "system" { build_explain_for_selected(s) } else { s.stats_summary.clone() }
+            s.worker_busy = true
+            s.pending_cmd = .Some(.ExportDiag { out_path: "/tmp/sap-diag-${aid}.txt", raw })
+        }
+        .PollWorker => ()
+    }
+    if s.worker_busy {
+        cmds.after(std.time.millis(80), .PollWorker)
+    }
+    move cmds
+}

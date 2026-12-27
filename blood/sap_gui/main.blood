@@ -1,0 +1,311 @@
+namespace sap_gui
+
+// Dedicated native Vulkan GPU GUI binary (`sap-gui`) using Blood `pkg/ui` + `wgpu-native v29`.
+// Kept strictly separate from the <2ms core `sap` binary.
+
+priv fn find_sap_bin(paths: sap_probe.HostPaths) -> str needs { std.sys.Fs, std.sys.Process } {
+    if (try std.sys.Process.self_path()) is .Ok(sp) {
+        if (try std.path.parent(sp)) is .Ok(dir) {
+            let sibling = std.path.join(dir, "sap")
+            if std.sys.Fs.exists(sibling) catch { _ => false } {
+                return sibling
+            }
+        }
+    }
+    let candidates = [
+        "./build/sap",
+        "${paths.home}/.local/bin/sap",
+        "/usr/local/bin/sap",
+    ]
+    for c in candidates {
+        if std.sys.Fs.exists(c) catch { _ => false } {
+            return c.clone()
+        }
+    }
+    sap_probe.find_in_path("sap", paths.path_env) ?? "sap"
+}
+
+priv fn count_ro_tables(db_path: str) -> (u64, u64) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(db_path) catch { _ => false }) {
+        return (0, 0)
+    }
+    let db = bsqlite.Database.open(db_path) catch { _ => return (0, 0) }
+    defer bsqlite.Database.close(move db)
+    let games_n: u64 = 0
+    let pkgs_n: u64 = 0
+    if (try db.query_params("SELECT COUNT(*) FROM games", [])) is .Ok(gr) {
+        if !gr.is_empty() {
+            if gr.cell(0, 0) is .Some(v) { games_n = std.num.max(v.as_i64() ?? 0i64, 0i64).to_u64() }
+        }
+    }
+    if (try db.query_params("SELECT COUNT(*) FROM packages", [])) is .Ok(pr) {
+        if !pr.is_empty() {
+            if pr.cell(0, 0) is .Some(v) { pkgs_n = std.num.max(v.as_i64() ?? 0i64, 0i64).to_u64() }
+        }
+    }
+    (games_n, pkgs_n)
+}
+
+priv fn run_check_json(paths: sap_probe.HostPaths, lang: GuiLang) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let sap_bin = find_sap_bin(paths)
+    let (games_n, pkgs_n) = count_ro_tables(paths.db_path)
+    let lang_s = if lang == .Ru { "ru" } else { "en" }
+    let ok = std.sys.Fs.exists(sap_bin) catch { _ => false }
+    let body = "{\n  \"ok\": ${if ok { "true" } else { "false" }},\n  \"version\": \"${sap_core.VERSION}\",\n  \"backend\": \"sap-blood-vulkan\",\n  \"gui_toolkit\": \"blood-pkg-ui-wgpu\",\n  \"sap_binary\": ${std.json.encode(sap_bin)},\n  \"locales\": [\"en\", \"ru\"],\n  \"active_locale\": \"${lang_s}\",\n  \"games_indexed\": ${games_n},\n  \"packages_indexed\": ${pkgs_n}\n}\n"
+    let _ = try std.sys.Stdio.write_out(body)
+    if ok { 0u8 } else { 1u8 }
+}
+
+priv fn print_gui_help() needs { std.sys.Stdio } {
+    let msg = """
+Usage: sap-gui [OPTIONS]
+
+Native Vulkan GPU Control Center for SAP v4.0.0 — Steam Auto-Profiler (Blood pkg/ui + wgpu-native v29).
+
+Options:
+  --help, -h                Show this help message
+  --check                   Emit headless JSON health report and exit
+  --lang {en,ru}            Initial UI language (en or ru)
+  --demo                    Run with synthetic zero-PII demo data
+  --headless-test           Verify all 4 views & EN/RU parity headlessly and exit
+  --headless-render PATH    Render native Vulkan frames offscreen to PNG
+  --frames N                Frame count for --headless-render
+"""
+    let _ = try std.sys.Stdio.write_out(msg)
+}
+
+priv fn run_headless_smoke(lang: GuiLang) -> u8 {
+    let keys = all_i18n_keys()
+    for ki in 0..keys.len() {
+        let k = keys[ki]
+        if tr(.En, k).trim().is_empty() || tr(.Ru, k).trim().is_empty() {
+            return 1u8
+        }
+    }
+    let s = build_demo_state(lang)
+    let scene = ui.Scene.open<GuiMsg>(128, 1280.0, 820.0)
+    let sh = ui.FakeShell {}
+    for ix in 0..4u64 {
+        let _ = on_msg(mut s, .PickTab(ix), ui.Cmds.new<GuiMsg>())
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let _ = on_msg(mut s, .ToggleLang, ui.Cmds.new<GuiMsg>())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    0u8
+}
+
+priv fn run_gui_worker(
+    cmd_ch: std.sync.Channel<GuiCmd>,
+    move res_tx: std.sync.Sink<GuiWorkerResult>,
+    sap_bin: str,
+    paths: sap_probe.HostPaths,
+    user_name: str,
+    host_name: str,
+    sinks: Vec<str>,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    while true {
+        let cmd = cmd_ch.recv() catch { _ => break }
+        match cmd {
+            .SyncDb => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["db", "sync"], 60)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: if out.is_empty() { "sap db sync failed" } else { "DB sync complete" }
+                    output: if out.is_empty() { "sap db sync failed" } else { out.trim() }
+                    reload_needed: true
+                })
+            }
+            .SyncOnline => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["db", "sync", "--online"], 180)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: if out.is_empty() { "Online catalog sync failed" } else { "Online sync complete" }
+                    output: if out.is_empty() { "Online catalog sync failed (offline or curl error)" } else { out.trim() }
+                    reload_needed: true
+                })
+            }
+            .DoctorFix => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["doctor", "--fix"], 45)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: if out.is_empty() { "doctor --fix failed" } else { "doctor --fix complete" }
+                    output: if out.is_empty() { "sap doctor --fix failed" } else { out.trim() }
+                    reload_needed: true
+                })
+            }
+            .DbDiff => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["db", "diff", "--limit", "30"], 20)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: "Loaded machine.db diff"
+                    output: if out.is_empty() { "No changelog entries." } else { out.trim() }
+                })
+            }
+            .SaveProfile { appid, toggles } => {
+                let txt = try {
+                    let p = persist_gui_profile(paths.config_home, appid, toggles)?
+                    "Saved ${p}"
+                } catch { _ => "Failed saving profile for ${appid}" }
+                let _ = res_tx.try_send(GuiWorkerResult { status: txt.clone(), output: txt })
+            }
+            .ClearRecovery { appid } => {
+                let txt = try {
+                    provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+                        let n = sap_db.delete_recovery_state_count(appid)?
+                        if n > 0 { "Cleared recovery state for AppID ${appid}" } else { "No recovery state for AppID ${appid}" }
+                    }
+                } catch { _ => "Failed clearing recovery for AppID ${appid}" }
+                let _ = res_tx.try_send(GuiWorkerResult { status: txt.clone(), output: txt, cleared_appid: appid })
+            }
+            .ExportDiag { out_path, raw } => {
+                let txt = try {
+                    let clean = sap_core.redact_pii(raw, user_name, host_name, sinks.view_of())
+                    let tmp = "${out_path}.sap.tmp"
+                    std.sys.write_text(tmp, clean)?
+                    std.sys.Fs.rename(tmp, out_path)?
+                    "Exported sanitized diagnostics to ${out_path}"
+                } catch { _ => "Failed exporting diagnostics to ${out_path}" }
+                let _ = res_tx.try_send(GuiWorkerResult { status: txt.clone(), output: txt })
+            }
+            .ReloadSnapshot => {
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: "Refreshed"
+                    output: "Snapshot refreshed from machine.db"
+                    reload_needed: true
+                })
+            }
+        }
+    }
+    std.sync.Sink.release(move res_tx)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let paths = sap_probe.resolve_host_paths()
+        let loc = std.sys.Env.var("LC_ALL") ?? (std.sys.Env.var("LANG") ?? "en")
+        let lang = detect_gui_lang(loc)
+        let want_check: bool = false
+        let want_demo: bool = false
+        let want_headless_test: bool = false
+        let i: u64 = 0
+        while i < args.len() {
+            match args[i] {
+                "--help" | "-h" => {
+                    print_gui_help()
+                    return 0u8
+                }
+                "--check" => want_check = true
+                "--demo" => want_demo = true
+                "--headless-test" => want_headless_test = true
+                "--gui" => ()
+                "--lang" if i + 1 < args.len() => {
+                    i += 1
+                    let v = sap_core.to_ascii_lower(args[i].trim())
+                    if v != "en" && v != "ru" {
+                        std.sys.Stdio.eprintln("sap-gui: invalid --lang '${args[i]}' (expected en or ru)")
+                        return 2u8
+                    }
+                    lang = if v == "ru" { .Ru } else { .En }
+                }
+                "--lang" => {
+                    std.sys.Stdio.eprintln("sap-gui: missing value for --lang (expected en or ru)")
+                    return 2u8
+                }
+                "--headless-render" | "--frames" if i + 1 < args.len() => {
+                    // Consumed directly by pkg/ui/linux/shell_linux.c via /proc/self/cmdline.
+                    i += 1
+                }
+                _ => ()
+            }
+            i += 1
+        }
+
+        if want_check {
+            return run_check_json(paths, lang)
+        }
+        if want_headless_test {
+            return run_headless_smoke(lang)
+        }
+
+        let reg = sap_probe.load_rules_merged(paths, "")
+        let state = if want_demo {
+            build_demo_state(lang)
+        } else {
+            load_live_state(paths, reg, lang)
+        }
+        let sap_bin = find_sap_bin(paths)
+        let user_name = std.sys.Env.var("USER") ?? ""
+        let host_name = std.sys.Env.var("HOSTNAME") ?? sap_probe.read_trimmed("/etc/hostname")
+        let sink_names: Vec<str> = [state.machine.audio_sink_name.clone(), state.machine.audio_parent_sink.clone()]
+
+        let cmd_ch = std.sync.Channel.new<GuiCmd>(16)
+        let cmd_tx = cmd_ch.sink()
+        let res_ch = std.sync.Channel.new<GuiWorkerResult>(16)
+        let res_tx = res_ch.sink()
+        defer std.sync.Channel.release(cmd_ch)
+        defer std.sync.Channel.release(res_ch)
+
+        let rc: u8 = 0
+        scope {
+            let worker = fork {
+                let w_res_tx = res_tx.share()
+                run_gui_worker(cmd_ch, move w_res_tx, sap_bin.clone(), paths.clone(), user_name.clone(), host_name.clone(), sink_names.clone())
+            }
+            let sh = ui.Window.open(1280.0, 820.0, tr(state.lang, "app_title"), ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+            if !sh.is_open() {
+                cmd_tx.close()
+                std.sync.Sink.release(move cmd_tx)
+                let _ = std.tasks.Task.join_ok(move worker)
+                std.sync.Sink.release(move res_tx)
+                return 2u8
+            }
+            defer sh.close()
+            let scene = ui.Scene.new<GuiMsg>(1280.0, 820.0)
+            ui.Window.run_with(
+                mut sh,
+                mut scene,
+                mut state,
+                16u64,
+                { s, mut v => draw(s, mut v) },
+                { mut s, move msg, move cmds =>
+                    let next_cmds = on_msg(mut s, move msg, move cmds)
+                    if s.pending_cmd is .Some(pc) {
+                        let owned_pc = pc.clone()
+                        s.pending_cmd = .None
+                        let _ = cmd_tx.try_send(move owned_pc)
+                    }
+                    // Drain any finished worker results without blocking the UI thread.
+                    while true {
+                        let got = res_ch.try_recv()
+                        let .Ok(wr) = got else { break }
+                        s.worker_busy = false
+                        s.status_line = wr.status
+                        if !wr.output.is_empty() {
+                            s.action_output = wr.output
+                        }
+                        if wr.reload_needed && !s.demo_mode {
+                            let reloaded = load_live_state(paths, reg, s.lang)
+                            s.machine = reloaded.machine
+                            s.catalog_freshness = reloaded.catalog_freshness
+                            s.games = reloaded.games
+                            s.stats_summary = reloaded.stats_summary
+                            s.bench_rows = reloaded.bench_rows
+                            s.changelog_rows = reloaded.changelog_rows
+                            s.storage_rows = reloaded.storage_rows
+                            s.rules_audit_lines = reloaded.rules_audit_lines
+                            rebuild_filter(mut s)
+                        }
+                    }
+                    if s.worker_busy {
+                        next_cmds.after(std.time.millis(80), .PollWorker)
+                    }
+                    move next_cmds
+                },
+            )
+            cmd_tx.close()
+            std.sync.Sink.release(move cmd_tx)
+            let _ = std.tasks.Task.join_ok(move worker)
+        }
+        std.sync.Sink.release(move res_tx)
+        rc
+    }
+}

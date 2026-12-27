@@ -25,15 +25,28 @@ test "headless Vulkan GUI renders all 4 tabs and toggles EN/RU cleanly" {
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.tab == .Games
 
-    // Verify toggles update state cleanly.
+    // Verify experimental toggles update state cleanly.
     let _ = on_msg(mut s, .ToggleFsr4, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .CycleFsr4Model, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .ToggleLsfg, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .CycleLsfgModel, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .CycleLsfgMult, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .CycleLactProfile, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .ToggleAutoBackup, ui.Cmds.new<GuiMsg>())
     assert s.games[0].toggles.fsr4 == .On
+    assert s.games[0].toggles.fsr4_model == .Fp8
+    assert s.games[0].toggles.lsfg == .On
+    assert s.games[0].toggles.lsfg_model == .V31
+    assert s.games[0].toggles.lsfg_mult == 2
+    assert s.games[0].toggles.auto_save_backup == .On
+    assert !s.games[0].lact_profile.is_empty()
     assert s.games[0].has_custom
 
     let _ = on_msg(mut s, .PickTab(2), ui.Cmds.new<GuiMsg>())
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.tab == .Benchmarks
+    assert compute_latest_bench_pair(s) is .Some((_, _, w)) && w.significant
 
     let _ = on_msg(mut s, .PickTab(3), ui.Cmds.new<GuiMsg>())
     scene.invalidate()
@@ -46,14 +59,28 @@ test "headless Vulkan GUI renders all 4 tabs and toggles EN/RU cleanly" {
     assert s.lang == .Ru
 }
 
-test "GUI profile toggle persistence works atomically in MemFs" {
+test "local rules merger validates strictly and GUI profile+LACT persists in MemFs" {
+    let existing = "{\n  \"schema_version\": 1,\n  \"per_appid_rules\": {\n    \"1091500\": { \"no_bleeding_edge\": true }\n  }\n}\n"
+    let merged = build_merged_local_rules_json(existing, "548430", true, true, false, true, true)
+    assert sap_core.validate_local_rules_json(merged).is_empty()
+    assert merged.contains("\"1091500\"")
+    assert merged.contains("\"548430\"")
+    assert merged.contains("\"force_xwayland\": true")
+    assert merged.contains("\"spatial_audio_source\": \"user-local-override\"")
+
     provide { std.sys.MemFs } {
-        let tog = sap_core.ProfileToggleState { xwayland: .Off, fsr4: .On, low_latency: .On }
-        let p = persist_gui_profile("/cfg", "1091500", tog)?
+        let tog = sap_core.ProfileToggleState {
+            xwayland: .Off, fsr4: .On, fsr4_model: .Int8,
+            lsfg: .On, lsfg_model: .V40, lsfg_mult: 3,
+            auto_save_backup: .On, low_latency: .On,
+        }
+        let p = persist_gui_profile_with_lact("/cfg", "1091500", tog, "Gaming")?
         let txt = std.sys.Fs.read_text(p)?
         let back = sap_core.profile_toggles_from_env(txt)
+        let lact = sap_core.parse_profile_lact_from_env(txt)
         assert back == tog
-        let _ = persist_gui_profile("/cfg", "1091500", sap_core.ProfileToggleState {})?
+        assert lact == "Gaming"
+        let _ = persist_gui_profile_with_lact("/cfg", "1091500", sap_core.ProfileToggleState {}, "")?
         assert !(std.sys.Fs.exists(p)?)
     }
 }

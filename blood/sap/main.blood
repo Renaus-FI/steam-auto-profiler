@@ -270,6 +270,18 @@ priv fn run_tui_worker(
                 let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
                 let _ = w_waker.wake()
             }
+            .UpdateRules => {
+                let out = sap_probe.run_cmd_capture(w_sap_bin, ["rules", "update", "--json"], 30)
+                let msg_txt = if !out.is_empty() {
+                    let cur = std.json.Cursor.new(out)
+                    let st = cur.str_or("status", "ok") catch { _ => "ok" }
+                    "rules update: ${st}"
+                } else {
+                    "sap rules update failed"
+                }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
+                let _ = w_waker.wake()
+            }
             .SaveProfile { appid, toggles } => {
                 let msg_txt = try {
                     let p = sap_tui.persist_profile_toggles(w_paths.config_home, appid, toggles)?
@@ -313,6 +325,8 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
     let recs: Vec<sap_db.RecoveryRow> = []
     let tel: Vec<sap_db.TelemetryRow> = []
     let benches: Vec<sap_db.BenchRunRow> = []
+    let bench_stats: Vec<sap_db.BenchRunStatsRow> = []
+    let armed_sessions: Vec<sap_db.BenchSessionRow> = []
     let chg: Vec<sap_db.ChangelogRow> = []
     let prefixes: Vec<sap_db.StoragePrefixRow> = []
     let cf = sap_db.CatalogFreshness {}
@@ -328,6 +342,8 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
             recs = (try sap_db.list_recovery_states()).ok() ?? []
             tel = (try sap_db.list_telemetry(25)).ok() ?? []
             benches = (try sap_db.list_bench_runs("", 15)).ok() ?? []
+            bench_stats = (try sap_db.list_bench_run_stats()).ok() ?? []
+            armed_sessions = (try sap_db.list_bench_sessions()).ok() ?? []
             chg = (try sap_db.list_changelog(25)).ok() ?? []
             prefixes = (try sap_db.list_storage_prefixes()).ok() ?? []
             cf = (try sap_db.get_catalog_freshness()).ok() ?? sap_db.CatalogFreshness {}
@@ -339,6 +355,7 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
     }
 
     let saved_profiles: Vec<(str, sap_core.ProfileToggleState)> = []
+    let lact_profiles: Vec<(str, str)> = []
     let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
     let pentries = std.sys.Fs.list(pdir) catch { _ => [] }
     for pi in 0..pentries.len() {
@@ -348,7 +365,9 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
             if !aid.is_empty() {
                 let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
                 if !txt.is_empty() {
-                    saved_profiles.push((aid, sap_core.profile_toggles_from_env(txt)))
+                    saved_profiles.push((aid.clone(), sap_core.profile_toggles_from_env(txt)))
+                    let lp = sap_core.parse_profile_lact_from_env(txt)
+                    if !lp.is_empty() { lact_profiles.push((aid, lp)) }
                 }
             }
         }
@@ -393,6 +412,7 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
         covs.view_of(), recs.view_of(), tel.view_of(), benches.view_of(), chg.view_of(),
         summary.view_of(), rules_audit.view_of(), saved_profiles.view_of(), blood_ver, stats_line,
     )
+    sap_tui.apply_tui_v41_extras(mut st, armed_sessions.view_of(), bench_stats.view_of(), benches.view_of(), lact_profiles.view_of())
 
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()

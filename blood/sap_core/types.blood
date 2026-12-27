@@ -780,15 +780,91 @@ pub struct LudusaviEntry {
     pub has_manifest: bool
 }
 
+@derive(Copy, Eq, Show)
+pub enum LsfgModelOpt {
+    Auto
+    V31
+    V40
+}
+
+pub fn cycle_lsfg_model(m: LsfgModelOpt) -> LsfgModelOpt {
+    match m {
+        .Auto => .V31
+        .V31 => .V40
+        .V40 => .Auto
+    }
+}
+
+pub fn lsfg_model_label(m: LsfgModelOpt) -> str {
+    match m {
+        .Auto => "AUTO"
+        .V31 => "3.1"
+        .V40 => "4.0"
+    }
+}
+
+pub fn cycle_lsfg_mult(mult: u8) -> u8 {
+    match mult {
+        0 => 2
+        2 => 3
+        3 => 4
+        _ => 0
+    }
+}
+
+pub fn lsfg_mult_label(mult: u8) -> str {
+    match mult {
+        2 => "2x"
+        3 => "3x"
+        4 => "4x"
+        _ => "AUTO"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fsr4ModelOpt {
+    Auto
+    Fp8
+    Int8
+    Int8Lite
+    Int8Rdna2
+}
+
+pub fn cycle_fsr4_model(m: Fsr4ModelOpt) -> Fsr4ModelOpt {
+    match m {
+        .Auto => .Fp8
+        .Fp8 => .Int8
+        .Int8 => .Int8Lite
+        .Int8Lite => .Int8Rdna2
+        .Int8Rdna2 => .Auto
+    }
+}
+
+pub fn fsr4_model_label(m: Fsr4ModelOpt) -> str {
+    match m {
+        .Auto => "AUTO"
+        .Fp8 => "fp8"
+        .Int8 => "int8"
+        .Int8Lite => "int8_lite"
+        .Int8Rdna2 => "int8_rdna2"
+    }
+}
+
 /// Interactive per-game quick-toggle state shared by sap_tui, sap_gui, and formal tests.
 @derive(Copy, Eq, Show)
 pub struct ProfileToggleState {
     pub xwayland: TriBool = .Auto
     pub hdr: TriBool = .Auto
     pub fsr4: TriBool = .Auto
+    pub fsr4_model: Fsr4ModelOpt = .Auto
     pub mlfg: TriBool = .Auto
+    pub lsfg: TriBool = .Auto
+    pub lsfg_model: LsfgModelOpt = .Auto
+    pub lsfg_mult: u8 = 0
     pub low_latency: TriBool = .Auto
     pub spatial_audio: TriBool = .Auto
+    pub auto_save_backup: TriBool = .Auto
+    pub optiscaler_preset: TriBool = .Auto
     pub safe_baseline: TriBool = .Auto
 }
 
@@ -820,28 +896,66 @@ pub fn is_all_auto(t: ProfileToggleState) -> bool {
     t.xwayland == .Auto
         && t.hdr == .Auto
         && t.fsr4 == .Auto
+        && t.fsr4_model == .Auto
         && t.mlfg == .Auto
+        && t.lsfg == .Auto
+        && t.lsfg_model == .Auto
+        && t.lsfg_mult == 0
         && t.low_latency == .Auto
         && t.spatial_audio == .Auto
+        && t.auto_save_backup == .Auto
+        && t.optiscaler_preset == .Auto
         && t.safe_baseline == .Auto
+}
+
+pub fn parse_profile_lact_from_env(text: str) -> str {
+    let pairs = parse_env_text_allowlisted(text, false)
+    if env_get(pairs.view_of(), "LACT_PROFILE") is .Some(v) {
+        sanitize_lact_profile_name(v)
+    } else {
+        ""
+    }
 }
 
 pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
     let ov = ProfileOverrides {}
     let pairs = parse_env_text_allowlisted(text, false)
     apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "profile")
+    let has_lsfg_mult = env_get(pairs.view_of(), "LSFG_MULTIPLIER") is .Some(_)
+    let lsfg_model = match ov.lsfg_model {
+        "3.1" => LsfgModelOpt.V31
+        "4.0" => LsfgModelOpt.V40
+        _ => LsfgModelOpt.Auto
+    }
+    let fsr4_model = match ov.fsr4_model {
+        "fp8" => Fsr4ModelOpt.Fp8
+        "int8" => Fsr4ModelOpt.Int8
+        "int8_lite" => Fsr4ModelOpt.Int8Lite
+        "int8_rdna2" => Fsr4ModelOpt.Int8Rdna2
+        _ => Fsr4ModelOpt.Auto
+    }
     ProfileToggleState {
         xwayland: ov.xwayland
         hdr: ov.auto_hdr_switch
         fsr4: ov.fsr4
+        fsr4_model
         mlfg: ov.mlfg
+        lsfg: ov.lsfg
+        lsfg_model
+        lsfg_mult: if has_lsfg_mult { ov.lsfg_multiplier } else { 0 }
         low_latency: ov.native_antilag
         spatial_audio: ov.spatial_sound
+        auto_save_backup: ov.auto_save_backup
+        optiscaler_preset: ov.optiscaler
         safe_baseline: ov.safe_baseline
     }
 }
 
 pub fn format_profile_toggles_env(t: ProfileToggleState) -> str {
+    format_profile_toggles_env_with_lact(t, "")
+}
+
+pub fn format_profile_toggles_env_with_lact(t: ProfileToggleState, lact_profile: str) -> str {
     let lines: Vec<str> = []
     if t.xwayland == .On { lines.push("USE_XWAYLAND=1") }
     else if t.xwayland == .Off { lines.push("USE_XWAYLAND=0") }
@@ -849,14 +963,39 @@ pub fn format_profile_toggles_env(t: ProfileToggleState) -> str {
     else if t.hdr == .Off { lines.push("AUTO_HDR_SWITCH=0") }
     if t.fsr4 == .On { lines.push("USE_FSR4=1") }
     else if t.fsr4 == .Off { lines.push("USE_FSR4=0") }
+    match t.fsr4_model {
+        .Fp8 => lines.push("PROTON_FSR4_MODEL=fp8")
+        .Int8 => lines.push("PROTON_FSR4_MODEL=int8")
+        .Int8Lite => lines.push("PROTON_FSR4_MODEL=int8_lite")
+        .Int8Rdna2 => lines.push("PROTON_FSR4_MODEL=int8_rdna2")
+        .Auto => ()
+    }
     if t.mlfg == .On { lines.push("USE_MLFG=1") }
     else if t.mlfg == .Off { lines.push("USE_MLFG=0") }
+    if t.lsfg == .On { lines.push("USE_LSFG=1") }
+    else if t.lsfg == .Off { lines.push("USE_LSFG=0") }
+    match t.lsfg_model {
+        .V31 => lines.push("LSFG_MODEL=3.1")
+        .V40 => lines.push("LSFG_MODEL=4.0")
+        .Auto => ()
+    }
+    if t.lsfg_mult >= 2 && t.lsfg_mult <= 4 {
+        lines.push("LSFG_MULTIPLIER=${t.lsfg_mult}")
+    }
     if t.low_latency == .On { lines.push("USE_NATIVE_ANTILAG=1") }
     else if t.low_latency == .Off { lines.push("USE_NATIVE_ANTILAG=0") }
     if t.spatial_audio == .On { lines.push("USE_SPATIAL_SOUND=1") }
     else if t.spatial_audio == .Off { lines.push("USE_SPATIAL_SOUND=0") }
+    if t.auto_save_backup == .On { lines.push("AUTO_SAVE_BACKUP=1") }
+    else if t.auto_save_backup == .Off { lines.push("AUTO_SAVE_BACKUP=0") }
+    if t.optiscaler_preset == .On { lines.push("USE_OPTISCALER=1") }
+    else if t.optiscaler_preset == .Off { lines.push("USE_OPTISCALER=0") }
     if t.safe_baseline == .On { lines.push("USE_SAFE_BASELINE=1") }
     else if t.safe_baseline == .Off { lines.push("USE_SAFE_BASELINE=0") }
+    let clean_lact = sanitize_lact_profile_name(lact_profile)
+    if !clean_lact.is_empty() {
+        lines.push("LACT_PROFILE=${clean_lact}")
+    }
     if lines.is_empty() {
         ""
     } else {
@@ -866,13 +1005,31 @@ pub fn format_profile_toggles_env(t: ProfileToggleState) -> str {
 
 pub fn toggles_to_overrides(t: ProfileToggleState) -> ProfileOverrides {
     let any_set = !is_all_auto(t)
+    let fsr4_m = match t.fsr4_model {
+        .Fp8 => "fp8"
+        .Int8 => "int8"
+        .Int8Lite => "int8_lite"
+        .Int8Rdna2 => "int8_rdna2"
+        .Auto => ""
+    }
+    let lsfg_m = match t.lsfg_model {
+        .V31 => "3.1"
+        .V40 => "4.0"
+        .Auto => "auto"
+    }
     ProfileOverrides {
         xwayland: t.xwayland
         auto_hdr_switch: t.hdr
         fsr4: t.fsr4
+        fsr4_model: fsr4_m
         mlfg: t.mlfg
+        lsfg: t.lsfg
+        lsfg_model: lsfg_m
+        lsfg_multiplier: if t.lsfg_mult >= 2 && t.lsfg_mult <= 4 { t.lsfg_mult } else { 2 }
         native_antilag: t.low_latency
         spatial_sound: t.spatial_audio
+        auto_save_backup: t.auto_save_backup
+        optiscaler: t.optiscaler_preset
         safe_baseline: t.safe_baseline
         profile_source: if any_set { "profile" } else { "auto" }
     }

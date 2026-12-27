@@ -596,7 +596,7 @@ priv fn cmd_bench_history(paths: sap_probe.HostPaths, args: [str]) -> u8 needs {
                 write_stdout("=== Benchmark History (${rows.len()} runs) ===\n")
                 let st_map: Map<i64, sap_db.BenchRunStatsRow> = Map.new<i64, sap_db.BenchRunStatsRow>()
                 for si in 0..stats.len() {
-                    st_map.insert(stats[si].run_id, stats[si].clone())
+                    st_map.insert(stats[si].run_id, stats[si])
                 }
                 for ri in 0..rows.len() {
                     let r = rows[ri]

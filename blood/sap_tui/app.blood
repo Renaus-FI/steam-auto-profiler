@@ -58,6 +58,7 @@ pub struct TuiGameItem {
     pub save_has_manifest: bool = false
     pub save_has_backup: bool = false
     pub toggles: sap_core.ProfileToggleState = sap_core.ProfileToggleState {}
+    pub lact_profile: str = ""
     pub has_custom: bool = false
     pub recovery_stage: u8 = 0
     pub recovery_mode: sap_core.RecoveryMode = .None
@@ -70,6 +71,7 @@ pub enum TuiCommand {
     SyncDb
     SyncOnline
     DoctorFix
+    UpdateRules
     SaveProfile { appid: str, toggles: sap_core.ProfileToggleState }
     ClearRecovery { appid: str }
     ExportDiag { out_path: str, raw: str }
@@ -96,6 +98,7 @@ pub enum Msg {
     RequestSync
     RequestOnlineSync
     RequestDoctorFix
+    RequestRulesUpdate
     RequestDiff
     RequestExportDiag
     CmdDone { status: str, cleared_appid: str }
@@ -115,6 +118,8 @@ pub struct TuiState {
     pub filtered_indices: Vec<u64> = []
     pub system_lines: Vec<str> = []
     pub telemetry_lines: Vec<str> = []
+    pub armed_sessions: Vec<sap_db.BenchSessionRow> = []
+    pub bench_stats: Vec<sap_db.BenchRunStatsRow> = []
     pub diff_lines: Vec<str> = []
     pub rules_lines: Vec<str> = []
     pub show_diff: bool = false
@@ -153,9 +158,68 @@ pub fn format_game_badges(item: TuiGameItem) -> str {
     }
     if item.row.is_vr != 0 { tags.push("[VR]") }
     if item.row.is_non_steam != 0 { tags.push("[NON-STEAM]") }
+    if item.toggles.lsfg == .On {
+        tags.push("[LSFG:${sap_core.lsfg_model_label(item.toggles.lsfg_model)}]")
+    }
+    if !item.lact_profile.is_empty() {
+        tags.push("[LACT:${item.lact_profile}]")
+    }
+    if item.toggles.auto_save_backup == .On {
+        tags.push("[AUTO-BKP]")
+    }
     if item.recovery_stage > 0 { tags.push("[REC:S${item.recovery_stage}]") }
     if item.has_custom { tags.push("[CUSTOM]") }
     std.text.join(tags, " ")
+}
+
+/// Apply v4.1 extras (armed A/B bench sessions, Welch stats, and per-game LACT_PROFILE) cleanly.
+pub fn apply_tui_v41_extras(
+    mut s: TuiState,
+    armed: [sap_db.BenchSessionRow],
+    stats: [sap_db.BenchRunStatsRow],
+    benches: [sap_db.BenchRunRow],
+    lact_profiles: [(str, str)],
+) {
+    s.armed_sessions.clear()
+    for i in 0..armed.len() { s.armed_sessions.push(armed[i].clone()) }
+    s.bench_stats.clear()
+    for i in 0..stats.len() { s.bench_stats.push(stats[i]) }
+    for li in 0..lact_profiles.len() {
+        let aid = lact_profiles[li].0
+        let lp = lact_profiles[li].1
+        if lp.is_empty() { continue }
+        for gi in 0..s.games.len() {
+            if s.games[gi].row.appid == aid {
+                s.games[gi].lact_profile = lp.clone()
+                s.games[gi].has_custom = true
+            }
+        }
+    }
+    if !armed.is_empty() {
+        s.telemetry_lines.push("--- Armed A/B Bench Sessions (${armed.len()}) ---")
+        for ai in 0..armed.len() {
+            let a = armed[ai]
+            s.telemetry_lines.push("ARMED ${a.appid} [${a.stage}]: A='${a.label_a}' vs B='${a.label_b}'")
+        }
+    }
+    let st_map: Map<i64, sap_db.BenchRunStatsRow> = Map.new<i64, sap_db.BenchRunStatsRow>()
+    for si in 0..stats.len() { st_map.insert(stats[si].run_id, stats[si]) }
+    for bi in 0..benches.len() {
+        if bi + 1 >= benches.len() { break }
+        let cand = benches[bi]
+        let base = benches[bi + 1]
+        if cand.appid != base.appid { continue }
+        if st_map.lookup(base.id) is .Some(sb) {
+            if st_map.lookup(cand.id) is .Some(sc) {
+                let wt = sap_core.welch_test_summary(
+                    sb.avg_ms, sb.var_ms, std.num.max(base.samples, 0i64).to_u64(),
+                    sc.avg_ms, sc.var_ms, std.num.max(cand.samples, 0i64).to_u64(),
+                )
+                s.telemetry_lines.push("Welch ${cand.appid}: ${base.label} vs ${cand.label} -> ${wt.badge}")
+                break
+            }
+        }
+    }
 }
 
 pub fn build_tui_state(
@@ -467,7 +531,9 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                             if selected_game_pos(s) is .Some(gi) {
                                 let item = s.games[gi]
                                 let t = item.toggles
+                                let sel_badges = format_game_badges(item)
                                 v.divider()
+                                v.text("Badges: ${sel_badges}", .{ dim: true })
                                 v.text("Toggles: [w]${sap_core.wayland_label(t.xwayland)} [h]HDR:${sap_core.tri_label(t.hdr)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.tri_label(t.mlfg)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
                                 let explain = build_selected_explain_text(s)
                                 let elines = explain.split("\n")
@@ -496,15 +562,18 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                         for i in 0..rlim {
                             v.text(s.rules_lines[i], .{})
                         }
-                        v.button("btn_export", tr(s.lang, "E Export Sanitized Diag", "E Экспорт диагностики"), .RequestExportDiag)
+                        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+                            v.button("btn_upd_rules", tr(s.lang, "U Update Rules", "U Обновить правила"), .RequestRulesUpdate)
+                            v.button("btn_export", tr(s.lang, "E Export Sanitized Diag", "E Экспорт диагностики"), .RequestExportDiag)
+                        }
                     }
                 }
             }
         }
         let footer = tr(
             s.lang,
-            "1-4: Tabs | /: Fuzzy | j/k: Move | w/h/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
-            "1-4: Вкладки | /: Поиск | j/k: Выбор | w/h/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
+            "1-4: Tabs | /: Fuzzy | j/k: Move | w/h/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
+            "1-4: Вкладки | /: Поиск | j/k: Выбор | w/h/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
         )
         v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
     }
@@ -629,6 +698,11 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
             s.status_msg = tr(s.lang, "Running sap doctor --fix...", "Выполняется sap doctor --fix...")
             .Redraw
         }
+        .RequestRulesUpdate => {
+            s.pending_cmd = .UpdateRules
+            s.status_msg = tr(s.lang, "Running sap rules update (ETag + schema check)...", "Выполняется sap rules update...")
+            .Redraw
+        }
         .RequestDiff => {
             s.show_diff = !s.show_diff
             .Redraw
@@ -729,6 +803,8 @@ pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
         if tui.matches_chord(tui.chord('a', 0), ev) || tui.matches_chord(tui.chord('A', 0), ev) { return update(mut s, .ToggleSpatialAudio) }
         if tui.matches_chord(tui.chord('b', 0), ev) || tui.matches_chord(tui.chord('B', 0), ev) { return update(mut s, .ToggleSafeBaseline) }
         if tui.matches_chord(tui.chord('r', 0), ev) || tui.matches_chord(tui.chord('R', 0), ev) { return update(mut s, .ClearSelectedRecovery) }
+    } else if tui.matches_chord(tui.chord('u', 0), ev) || tui.matches_chord(tui.chord('U', 0), ev) {
+        return update(mut s, .RequestRulesUpdate)
     }
     .None
 }

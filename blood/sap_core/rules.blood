@@ -17,6 +17,12 @@ pub const DEFAULT_RULES_SCHEMA_JSON: str = """
 }
 """
 
+pub const LOCAL_RULES_SCHEMA_JSON: str = r#"{"required": ["schema_version", "per_appid_rules"]}"#
+
+pub fn validate_local_rules_json(rules_json: str) -> Vec<str> {
+    validate_rules_json_strict(rules_json, LOCAL_RULES_SCHEMA_JSON)
+}
+
 /// Default built-in rules registry mirroring share/rules.json (fail-open fallback).
 pub fn default_rules() -> RulesRegistry {
     RulesRegistry {

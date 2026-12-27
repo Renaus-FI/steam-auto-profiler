@@ -38,11 +38,122 @@ priv fn protondb_tone(tier: str) -> ui.kit.BadgeTone {
     }
 }
 
+priv fn draw_rect_tris(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, ink: ui.Color) {
+    let p00 = ui.canvas.Pt.new(x0, y0)
+    let p10 = ui.canvas.Pt.new(x1, y0)
+    let p11 = ui.canvas.Pt.new(x1, y1)
+    let p01 = ui.canvas.Pt.new(x0, y1)
+    c.tri_solid(p00, p10, p11, ink, 0u32)
+    c.tri_solid(p00, p11, p01, ink, 0u32)
+}
+
+priv fn fmt_signed_1dp_pct(base: f64, cand: f64) -> str {
+    if !(base > 0.0) { return "N/A" }
+    let d = ((cand - base) / base) * 100.0
+    let sign = if d > 0.0 { "+" } else { "" }
+    "${sign}${sap_core.fmt_1dp(d)}%"
+}
+
+priv fn draw_bench_chart_card(
+    s: GuiState,
+    mut v: ui.View<GuiMsg>,
+    t: ui.Theme,
+    k_st: ui.StyleId,
+    _v_st: ui.StyleId,
+    mono_st: ui.StyleId,
+    compact: bool,
+) {
+    let pair_opt = compute_latest_bench_pair(s)
+    let .Some((base, cand, welch)) = pair_opt else {
+        if !compact {
+            ui.kit.card_titled(mut v, "bchart_empty", tr(s.lang, "lbl_bench_chart"), "GPU Canvas", .Default, .Dark) { mut v =>
+                v.text("no_bc", tr(s.lang, "lbl_no_bench"), k_st)
+            }
+        }
+        return
+    }
+    let w_tone: ui.kit.BadgeTone = if welch.significant { .Ok } else { .Neutral }
+    let sub_hdr = "${base.appid} · ${base.label} vs ${cand.label}"
+    let card_key = if compact { "bchart_mini" } else { "bchart_full" }
+    let canvas_key = if compact { "bc_canvas_mini" } else { "bc_canvas_full" }
+    let ch_h: f32 = if compact { 82.0 } else { 188.0 }
+    let ch_w: f32 = if compact { 1140.0 } else { 1140.0 }
+
+    let b_avg = base.avg_fps
+    let c_avg = cand.avg_fps
+    let b_l1 = base.low_1_fps
+    let c_l1 = cand.low_1_fps
+    let b_l01 = base.low_01_fps
+    let c_l01 = cand.low_01_fps
+    let b_p99 = base.p99_ms
+    let c_p99 = cand.p99_ms
+    let max_fps = std.num.max(std.num.max(b_avg, c_avg), std.num.max(b_l1, c_l1))
+    let max_fps_s = if max_fps > 1.0 { max_fps * 1.12 } else { 100.0 }
+    let max_p99 = std.num.max(b_p99, c_p99)
+    let max_p99_s = if max_p99 > 0.1 { max_p99 * 1.18 } else { 20.0 }
+
+    let base_col = ui.Color.from_rgb(0x60a5fa, 0.90)
+    let cand_col = ui.Color.from_rgb(0x34d399, 0.95)
+    let grid_col = t.border.with_alpha(0.45)
+    let axis_col = t.muted.with_alpha(0.75)
+
+    ui.kit.card_titled(mut v, card_key, tr(s.lang, "lbl_bench_chart"), sub_hdr, .Default, .Dark) { mut v =>
+        v.row("bc_legend", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            ui.kit.badge(mut v, "leg_a", "A: ${base.label}", .Link, .Dark)
+            ui.kit.badge(mut v, "leg_b", "B: ${cand.label}", .Ok, .Dark)
+            ui.kit.badge(mut v, "leg_w", "Welch: ${welch.badge}", w_tone, .Dark)
+            v.space()
+            v.text("leg_d", "Avg ${fmt_signed_1dp_pct(b_avg, c_avg)} | 1% ${fmt_signed_1dp_pct(b_l1, c_l1)} | P99 ${fmt_signed_1dp_pct(b_p99, c_p99)}", mono_st)
+        }
+        v.canvas(canvas_key, ui.Size { w: ch_w, h: ch_h }) { mut c, _ =>
+            let pad_x: f32 = 24.0
+            let pad_t: f32 = 12.0
+            let pad_b: f32 = 16.0
+            let plot_w = ch_w - pad_x * 2.0
+            let plot_h = ch_h - pad_t - pad_b
+            let y_base = pad_t + plot_h
+
+            // Subtle horizontal gridlines
+            for gi in 0..=3u64 {
+                let fy = pad_t + plot_h * (gi.to_f32() / 3.0)
+                let col = if gi == 3 { axis_col } else { grid_col }
+                let st = ui.canvas.StrokeStyle { width: 1.0, ink: col }
+                c.line(ui.canvas.Pt.new(pad_x, fy), ui.canvas.Pt.new(ch_w - pad_x, fy), st)
+            }
+
+            // 4 grouped pairs: Avg FPS, 1% Low, 0.1% Low, P99 ms
+            let group_w = plot_w / 4.0
+            let bar_w = group_w * 0.28
+            let gap = group_w * 0.08
+            let vals_a: [f64] = [b_avg / max_fps_s, b_l1 / max_fps_s, b_l01 / max_fps_s, b_p99 / max_p99_s]
+            let vals_b: [f64] = [c_avg / max_fps_s, c_l1 / max_fps_s, c_l01 / max_fps_s, c_p99 / max_p99_s]
+            for gi in 0..4u64 {
+                let gx = pad_x + gi.to_f32() * group_w + (group_w - (bar_w * 2.0 + gap)) * 0.5
+                let ha = std.num.clamp(vals_a[gi].to_f32(), 0.04, 1.0) * plot_h
+                let hb = std.num.clamp(vals_b[gi].to_f32(), 0.04, 1.0) * plot_h
+                let p99_base = if gi == 3 { ui.Color.from_rgb(0xf59e0b, 0.72) } else { base_col }
+                let p99_cand = if gi == 3 { ui.Color.from_rgb(0xfbbf24, 0.95) } else { cand_col }
+                draw_rect_tris(mut c, gx, y_base - ha, gx + bar_w, y_base, p99_base)
+                draw_rect_tris(mut c, gx + bar_w + gap, y_base - hb, gx + bar_w * 2.0 + gap, y_base, p99_cand)
+            }
+        }
+        v.row("bc_labels", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            v.text("gl0", "Avg FPS: ${sap_core.fmt_1dp(b_avg)} -> ${sap_core.fmt_1dp(c_avg)}", mono_st)
+            v.space()
+            v.text("gl1", "1% Low: ${sap_core.fmt_1dp(b_l1)} -> ${sap_core.fmt_1dp(c_l1)}", mono_st)
+            v.space()
+            v.text("gl2", "0.1%: ${sap_core.fmt_1dp(b_l01)} -> ${sap_core.fmt_1dp(c_l01)}", mono_st)
+            v.space()
+            v.text("gl3", "P99 ms: ${sap_core.fmt_1dp(b_p99)} -> ${sap_core.fmt_1dp(c_p99)}", mono_st)
+        }
+    }
+}
+
 priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
     let m = s.machine
     let cf = s.catalog_freshness
     v.scroll("dash_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-        v.col("dash_inner", ui.Box { gap: 14.0 }) { mut v =>
+        v.col("dash_inner", ui.Box { gap: 10.0 }) { mut v =>
             v.row("cards_top", ui.Box { gap: 14.0 }) { mut v =>
                 v.col("card_left", ui.Box { w: .Fill }) { mut v =>
                     ui.kit.card_titled(mut v, "ws_card", tr(s.lang, "lbl_workstation"), m.kernel, .Default, .Dark) { mut v =>
@@ -76,6 +187,8 @@ priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: u
                 kv_row(mut v, "stats_line", "Telemetry", if s.stats_summary.is_empty() { "No launches recorded yet" } else { s.stats_summary }, k_st, v_st)
                 kv_row(mut v, "radv_exp", "RADV ELF common", std.text.join(m.radv_experimental_common, ", "), k_st, mono_st)
             }
+
+            draw_bench_chart_card(s, mut v, t, k_st, v_st, mono_st, true)
 
             ui.kit.card_titled(mut v, "act_card", tr(s.lang, "lbl_actions"), s.db_path, .Subtle, .Dark) { mut v =>
                 v.row("act_row", ui.Box { gap: 8.0 }) { mut v =>
@@ -163,21 +276,85 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
                 }
             }
 
-            // Right inspector + toggles column
+            // Right inspector + banner + direct launch + toggles column
             v.col("inspector_col", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
                 if selected_game_index(s) is .Some(gi) {
                     let item = s.games[gi]
                     let tog = item.toggles
-                    ui.kit.card_titled(mut v, "tog_card", "${item.row.name} (${item.row.appid})", tr(s.lang, "lbl_toggles"), .Default, .Dark) { mut v =>
+                    let show_opti = (item.row.has_dlss != 0 || item.row.has_xess != 0) && item.row.has_fsr31_or_4 == 0
+                    let lact_lbl = if item.lact_profile.is_empty() { "AUTO" } else { item.lact_profile }
+                    let banner_bg = v.style(ui.Style {
+                        bg: .Some(t.surface)
+                        border: .Some(t.border)
+                        border_w: 1.0
+                        radius: 8.0
+                        pad: ui.Insets.all(10.0)
+                    })
+                    v.row("hero_row", ui.Box { w: .Fill, gap: 12.0, align: .Center, style: banner_bg }) { mut v =>
+                        if item.banner_image is .Some(img_id) {
+                            v.image("game_banner", ui.Size { w: 220.0, h: 103.0 }, img_id)
+                        } else {
+                            let accent_c = if item.row.has_anticheat != 0 {
+                                ui.Color.from_rgb(0xef4444, 0.28)
+                            } else if item.row.is_vr != 0 {
+                                ui.Color.from_rgb(0xa78bfa, 0.30)
+                            } else {
+                                ui.Color.from_rgb(0x38bdf8, 0.26)
+                            }
+                            let stripe_c = if item.row.has_anticheat != 0 {
+                                ui.Color.from_rgb(0xf87171, 0.90)
+                            } else if item.row.is_vr != 0 {
+                                ui.Color.from_rgb(0xc084fc, 0.90)
+                            } else {
+                                ui.Color.from_rgb(0x34d399, 0.90)
+                            }
+                            v.canvas("banner_fallback", ui.Size { w: 220.0, h: 103.0 }) { mut c, _ =>
+                                draw_rect_tris(mut c, 0.0, 0.0, 220.0, 103.0, ui.Color.from_rgb(0x111827, 0.95))
+                                draw_rect_tris(mut c, 0.0, 0.0, 220.0, 56.0, accent_c)
+                                draw_rect_tris(mut c, 0.0, 96.0, 220.0, 103.0, stripe_c)
+                                c.line(ui.canvas.Pt.new(12.0, 74.0), ui.canvas.Pt.new(140.0, 74.0), ui.canvas.StrokeStyle { width: 2.0, ink: stripe_c.with_alpha(0.6) })
+                                c.line(ui.canvas.Pt.new(12.0, 84.0), ui.canvas.Pt.new(96.0, 84.0), ui.canvas.StrokeStyle { width: 1.5, ink: t.muted.with_alpha(0.5) })
+                            }
+                        }
+                        v.col("hero_meta", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                            v.text("h_title", "${item.row.name} (${item.row.appid})", v_st)
+                            v.row("h_badges", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                ui.kit.badge(mut v, "h_cls", item.row.game_class, if item.row.has_anticheat != 0 { .Danger } else { .Link }, .Dark)
+                                if !item.engine_name.is_empty() || !item.graphics_api.is_empty() {
+                                    ui.kit.badge(mut v, "h_eng", "${item.engine_name} ${item.graphics_api}", .Neutral, .Dark)
+                                }
+                                if !item.protondb_tier.is_empty() {
+                                    ui.kit.badge(mut v, "h_pdb", "PDB:${item.protondb_tier}", protondb_tone(item.protondb_tier), .Dark)
+                                }
+                            }
+                            v.row("h_launch", ui.Box { gap: 8.0 }) { mut v =>
+                                ui.kit.button(mut v, "b_lg", tr(s.lang, "btn_launch_game"), ui.kit.ButtonStyle { size: .Sm, kind: .Primary, disabled: s.demo_mode }, .Dark, .LaunchSelectedGame)
+                                ui.kit.button(mut v, "b_lvr", tr(s.lang, "btn_launch_vr"), ui.kit.ButtonStyle { size: .Sm, kind: .Secondary, disabled: s.demo_mode }, .Dark, .LaunchSelectedVr)
+                            }
+                        }
+                    }
+
+                    ui.kit.card_titled(mut v, "tog_card", tr(s.lang, "lbl_experimental"), tr(s.lang, "lbl_toggles"), .Default, .Dark) { mut v =>
                         v.row("t_row1", ui.Box { gap: 6.0 }) { mut v =>
                             ui.kit.button(mut v, "tw", "Wayland: ${sap_core.wayland_label(tog.xwayland)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.xwayland != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleWayland)
                             ui.kit.button(mut v, "th", "HDR: ${sap_core.tri_label(tog.hdr)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.hdr != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleHdr)
                             ui.kit.button(mut v, "tu", "FSR4: ${sap_core.tri_label(tog.fsr4)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4 != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleFsr4)
+                            ui.kit.button(mut v, "tfm", "FSR4M: ${sap_core.fsr4_model_label(tog.fsr4_model)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4_model != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleFsr4Model)
                             ui.kit.button(mut v, "tm", "MLFG: ${sap_core.tri_label(tog.mlfg)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.mlfg != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleMlfg)
                         }
                         v.row("t_row2", ui.Box { gap: 6.0 }) { mut v =>
                             ui.kit.button(mut v, "tl", "LL: ${sap_core.tri_label(tog.low_latency)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.low_latency != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleLowLatency)
                             ui.kit.button(mut v, "ta", "Spatial: ${sap_core.tri_label(tog.spatial_audio)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.spatial_audio != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleSpatialAudio)
+                            ui.kit.button(mut v, "tls", "LSFG: ${sap_core.tri_label(tog.lsfg)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.lsfg != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleLsfg)
+                            ui.kit.button(mut v, "tlm", "LSFGM: ${sap_core.lsfg_model_label(tog.lsfg_model)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.lsfg_model != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleLsfgModel)
+                            ui.kit.button(mut v, "tlx", "LSFGx: ${sap_core.lsfg_mult_label(tog.lsfg_mult)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.lsfg_mult != 0 { .Primary } else { .Secondary } }, .Dark, .CycleLsfgMult)
+                        }
+                        v.row("t_row3", ui.Box { gap: 6.0 }) { mut v =>
+                            ui.kit.button(mut v, "tlc", "LACT: ${lact_lbl}", ui.kit.ButtonStyle { size: .Sm, kind: if !item.lact_profile.is_empty() { .Primary } else { .Secondary } }, .Dark, .CycleLactProfile)
+                            ui.kit.button(mut v, "tab", "Backup: ${sap_core.tri_label(tog.auto_save_backup)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.auto_save_backup != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleAutoBackup)
+                            if show_opti {
+                                ui.kit.button(mut v, "top", "OptiScaler: ${sap_core.tri_label(tog.optiscaler_preset)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.optiscaler_preset != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleOptiScaler)
+                            }
                             ui.kit.button(mut v, "tb", "Safe: ${sap_core.tri_label(tog.safe_baseline)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.safe_baseline != .Auto { .Danger } else { .Secondary } }, .Dark, .ToggleSafeBaseline)
                             ui.kit.button(mut v, "trr", tr(s.lang, "btn_reset_recovery"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost, disabled: s.demo_mode }, .Dark, .ResetRecovery)
                             ui.kit.button(mut v, "trp", tr(s.lang, "btn_reset_profile"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ResetProfile)
@@ -205,13 +382,33 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
     }
 }
 
-priv fn draw_benchmarks(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
+priv fn draw_benchmarks(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
+    let st_map: Map<i64, sap_db.BenchRunStatsRow> = Map.new<i64, sap_db.BenchRunStatsRow>()
+    for si in 0..s.bench_stats.len() {
+        st_map.insert(s.bench_stats[si].run_id, s.bench_stats[si])
+    }
     v.scroll("bench_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
         v.col("bench_col", ui.Box { gap: 14.0 }) { mut v =>
             ui.kit.card_titled(mut v, "tel_card", tr(s.lang, "lbl_telemetry"), "machine.db launch_telemetry", .Default, .Dark) { mut v =>
                 v.text("stats_t", if s.stats_summary.is_empty() { "No launch telemetry recorded yet." } else { s.stats_summary }, v_st)
             }
-            ui.kit.card_titled(mut v, "br_card", tr(s.lang, "lbl_bench_history"), "Stamped with Kernel, Mesa, Proton toolchain & sched_ext ops", .Default, .Dark) { mut v =>
+            ui.kit.card_titled(mut v, "arm_card", tr(s.lang, "lbl_armed_bench"), "Steam-native 2-launch capture", .Subtle, .Dark) { mut v =>
+                if s.armed_sessions.is_empty() {
+                    v.text("no_arm", tr(s.lang, "lbl_no_armed"), k_st)
+                } else {
+                    for ai in 0..s.armed_sessions.len() {
+                        let ses = s.armed_sessions[ai]
+                        v.row("arm_${ai}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "as_st", ses.stage, .Warn, .Dark)
+                            v.text("as_tx", "AppID ${ses.appid}: A='${ses.label_a}' (${ses.env_a}) vs B='${ses.label_b}' (${ses.env_b})", mono_st)
+                            v.space()
+                            ui.kit.button(mut v, "as_cn", tr(s.lang, "btn_cancel_bench"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost, disabled: s.demo_mode }, .Dark, .CancelArmedBench(ses.appid.clone()))
+                        }
+                    }
+                }
+            }
+            draw_bench_chart_card(s, mut v, t, k_st, v_st, mono_st, false)
+            ui.kit.card_titled(mut v, "br_card", tr(s.lang, "lbl_bench_history"), "Stamped with Kernel, Mesa, Proton toolchain, sched_ext & Welch's t-test", .Default, .Dark) { mut v =>
                 if s.bench_rows.is_empty() {
                     v.text("no_br", tr(s.lang, "lbl_no_bench"), k_st)
                 } else {
@@ -219,9 +416,20 @@ priv fn draw_benchmarks(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_st:
                     for i in 0..lim {
                         let r = s.bench_rows[i]
                         let delta_s = if i + 1 < s.bench_rows.len() && s.bench_rows[i + 1].appid == r.appid && s.bench_rows[i + 1].avg_fps > 0.0 {
-                            let d = ((r.avg_fps - s.bench_rows[i + 1].avg_fps) / s.bench_rows[i + 1].avg_fps) * 100.0
+                            let prev = s.bench_rows[i + 1]
+                            let d = ((r.avg_fps - prev.avg_fps) / prev.avg_fps) * 100.0
                             let sign = if d > 0.0 { "+" } else { "" }
-                            " (${sign}${sap_core.fmt_1dp(d)}%)"
+                            let wb = match (st_map.lookup(prev.id), st_map.lookup(r.id)) {
+                                (.Some(sp), .Some(sr)) => {
+                                    let wt = sap_core.welch_test_summary(
+                                        sp.avg_ms, sp.var_ms, std.num.max(prev.samples, 0i64).to_u64(),
+                                        sr.avg_ms, sr.var_ms, std.num.max(r.samples, 0i64).to_u64(),
+                                    )
+                                    " [${wt.badge}]"
+                                }
+                                _ => ""
+                            }
+                            " (${sign}${sap_core.fmt_1dp(d)}%)${wb}"
                         } else {
                             ""
                         }
@@ -249,8 +457,26 @@ priv fn draw_rules_storage(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_
                     v.text("ra_${i}", s.rules_audit_lines[i], mono_st)
                 }
                 v.row("diag_row", ui.Box { gap: 8.0 }) { mut v =>
-                    ui.kit.button(mut v, "b_exp_diag", tr(s.lang, "btn_export_diag"), ui.kit.ButtonStyle { kind: .Primary, disabled: s.demo_mode }, .Dark, .ExportDiag)
+                    let dis = s.worker_busy || s.demo_mode
+                    ui.kit.button(mut v, "b_upd_rules", tr(s.lang, "btn_update_rules"), ui.kit.ButtonStyle { kind: .Primary, disabled: dis }, .Dark, .RunUpdateRules)
+                    ui.kit.button(mut v, "b_exp_diag", tr(s.lang, "btn_export_diag"), ui.kit.ButtonStyle { kind: .Secondary, disabled: s.demo_mode }, .Dark, .ExportDiag)
                 }
+            }
+            ui.kit.card_titled(mut v, "lrules_card", tr(s.lang, "lbl_local_rules"), s.local_rules_path, .Subtle, .Dark) { mut v =>
+                ui.kit.field(mut v, "lr_appid", "AppID (numeric)...", s.local_rule_appid, .Dark, |move c| GuiMsg.LocalRuleAppIdEdit(move c))
+                v.row("lr_flags", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    ui.kit.button(mut v, "lrf_xw", "XWayland: ${if s.local_rule_xwayland { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_xwayland { .Primary } else { .Secondary } }, .Dark, .ToggleRuleXwayland)
+                    ui.kit.button(mut v, "lrf_sd", "SafeDX12: ${if s.local_rule_safedx12 { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_safedx12 { .Primary } else { .Secondary } }, .Dark, .ToggleRuleSafeDx12)
+                    ui.kit.button(mut v, "lrf_nb", "No-BE: ${if s.local_rule_no_be { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_no_be { .Primary } else { .Secondary } }, .Dark, .ToggleRuleNoBe)
+                    ui.kit.button(mut v, "lrf_af", "Lock-AFMF: ${if s.local_rule_lock_afmf { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_lock_afmf { .Primary } else { .Secondary } }, .Dark, .ToggleRuleLockAfmf)
+                    ui.kit.button(mut v, "lrf_bi", "Binaural: ${if s.local_rule_binaural { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_binaural { .Primary } else { .Secondary } }, .Dark, .ToggleRuleBinaural)
+                    ui.kit.button(mut v, "lrf_sv", tr(s.lang, "btn_save_local_rule"), ui.kit.ButtonStyle { size: .Sm, kind: .Primary, disabled: s.worker_busy || s.demo_mode }, .Dark, .SaveLocalRule)
+                }
+                if !s.local_rules_validation_msg.is_empty() {
+                    let v_tone: ui.kit.BadgeTone = if s.local_rules_validation_msg.starts_with("[OK]") { .Ok } else if s.local_rules_validation_msg.starts_with("[ERR]") { .Danger } else { .Neutral }
+                    ui.kit.badge(mut v, "lr_vbadge", s.local_rules_validation_msg, v_tone, .Dark)
+                }
+                v.text("lr_prev", s.local_rules_preview, mono_st)
             }
             ui.kit.card_titled(mut v, "stor_card", tr(s.lang, "lbl_storage"), "Non-Steam & SAP_PROTECTED_PREFIXES are never flagged as orphan", .Default, .Dark) { mut v =>
                 if s.storage_rows.is_empty() {
@@ -326,24 +552,64 @@ pub fn draw(s: GuiState, mut v: ui.View<GuiMsg>) {
     }
 }
 
+priv fn cycle_lact_value(cur: str, available: [str]) -> str {
+    let opts: Vec<str> = [""]
+    for i in 0..available.len() {
+        let p = sap_core.sanitize_lact_profile_name(available[i])
+        if !p.is_empty() && !sap_core.vec_has_str(opts.view_of(), p) {
+            opts.push(p)
+        }
+    }
+    if opts.len() == 1 {
+        opts.push("Gaming")
+        opts.push("VR")
+    }
+    let idx: u64 = 0
+    for i in 0..opts.len() {
+        if opts[i] == cur {
+            idx = i
+            break
+        }
+    }
+    opts[(idx + 1) % opts.len()].clone()
+}
+
 priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
     let .Some(idx) = selected_game_index(s) else { return }
     match which {
         "wayland" => s.games[idx].toggles.xwayland = sap_core.cycle_tri(s.games[idx].toggles.xwayland)
         "hdr" => s.games[idx].toggles.hdr = sap_core.cycle_tri(s.games[idx].toggles.hdr)
         "fsr4" => s.games[idx].toggles.fsr4 = sap_core.cycle_tri(s.games[idx].toggles.fsr4)
+        "fsr4_model" => s.games[idx].toggles.fsr4_model = sap_core.cycle_fsr4_model(s.games[idx].toggles.fsr4_model)
         "mlfg" => s.games[idx].toggles.mlfg = sap_core.cycle_tri(s.games[idx].toggles.mlfg)
+        "lsfg" => s.games[idx].toggles.lsfg = sap_core.cycle_tri(s.games[idx].toggles.lsfg)
+        "lsfg_model" => s.games[idx].toggles.lsfg_model = sap_core.cycle_lsfg_model(s.games[idx].toggles.lsfg_model)
+        "lsfg_mult" => s.games[idx].toggles.lsfg_mult = sap_core.cycle_lsfg_mult(s.games[idx].toggles.lsfg_mult)
+        "lact" => s.games[idx].lact_profile = cycle_lact_value(s.games[idx].lact_profile, s.machine.lact_profiles.view_of())
+        "backup" => s.games[idx].toggles.auto_save_backup = sap_core.cycle_tri(s.games[idx].toggles.auto_save_backup)
+        "optiscaler" => s.games[idx].toggles.optiscaler_preset = sap_core.cycle_tri(s.games[idx].toggles.optiscaler_preset)
         "ll" => s.games[idx].toggles.low_latency = sap_core.cycle_tri(s.games[idx].toggles.low_latency)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
-    s.games[idx].has_custom = !sap_core.is_all_auto(s.games[idx].toggles)
+    s.games[idx].has_custom = !sap_core.is_all_auto(s.games[idx].toggles) || !s.games[idx].lact_profile.is_empty()
     let aid = s.games[idx].row.appid.clone()
     s.status_line = "Updated overrides for AppID ${aid}"
     if !s.demo_mode {
-        s.pending_cmd = .Some(.SaveProfile { appid: aid, toggles: s.games[idx].toggles })
+        s.pending_cmd = .Some(.SaveProfile { appid: aid, toggles: s.games[idx].toggles, lact_profile: s.games[idx].lact_profile.clone() })
     }
+}
+
+priv fn refresh_local_rules_preview(mut s: GuiState) {
+    let aid = s.local_rule_appid.value.trim()
+    let merged = build_merged_local_rules_json(
+        s.local_rules_preview, aid,
+        s.local_rule_xwayland, s.local_rule_safedx12,
+        s.local_rule_no_be, s.local_rule_lock_afmf, s.local_rule_binaural,
+    )
+    let errs = sap_core.validate_local_rules_json(merged)
+    s.local_rules_validation_msg = if errs.is_empty() { "[OK] Valid schema v1" } else { "[ERR] ${errs[0]}" }
 }
 
 pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> {
@@ -368,10 +634,33 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
             let _ = s.search_field.apply_change(change)
             rebuild_filter(mut s)
         }
+        .LaunchSelectedGame => {
+            if selected_game_index(s) is .Some(idx) && !s.demo_mode {
+                let aid = s.games[idx].row.appid.clone()
+                s.pending_cmd = .Some(.LaunchGame { appid: aid.clone(), vr: false })
+                s.status_line = "Launching AppID ${aid} via Steam..."
+                s.worker_busy = true
+            }
+        }
+        .LaunchSelectedVr => {
+            if selected_game_index(s) is .Some(idx) && !s.demo_mode {
+                let aid = s.games[idx].row.appid.clone()
+                s.pending_cmd = .Some(.LaunchGame { appid: aid.clone(), vr: true })
+                s.status_line = "Launching AppID ${aid} in VR via Steam..."
+                s.worker_busy = true
+            }
+        }
         .ToggleWayland => apply_toggle_and_queue(mut s, "wayland")
         .ToggleHdr => apply_toggle_and_queue(mut s, "hdr")
         .ToggleFsr4 => apply_toggle_and_queue(mut s, "fsr4")
+        .CycleFsr4Model => apply_toggle_and_queue(mut s, "fsr4_model")
         .ToggleMlfg => apply_toggle_and_queue(mut s, "mlfg")
+        .ToggleLsfg => apply_toggle_and_queue(mut s, "lsfg")
+        .CycleLsfgModel => apply_toggle_and_queue(mut s, "lsfg_model")
+        .CycleLsfgMult => apply_toggle_and_queue(mut s, "lsfg_mult")
+        .CycleLactProfile => apply_toggle_and_queue(mut s, "lact")
+        .ToggleAutoBackup => apply_toggle_and_queue(mut s, "backup")
+        .ToggleOptiScaler => apply_toggle_and_queue(mut s, "optiscaler")
         .ToggleLowLatency => apply_toggle_and_queue(mut s, "ll")
         .ToggleSpatialAudio => apply_toggle_and_queue(mut s, "spatial")
         .ToggleSafeBaseline => apply_toggle_and_queue(mut s, "safe")
@@ -390,12 +679,19 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .ResetProfile => {
             if selected_game_index(s) is .Some(idx) {
                 s.games[idx].toggles = sap_core.ProfileToggleState {}
+                s.games[idx].lact_profile = ""
                 s.games[idx].has_custom = false
                 let aid = s.games[idx].row.appid.clone()
                 s.status_line = "Reset profile to AUTO for AppID ${aid}"
                 if !s.demo_mode {
-                    s.pending_cmd = .Some(.SaveProfile { appid: aid, toggles: sap_core.ProfileToggleState {} })
+                    s.pending_cmd = .Some(.SaveProfile { appid: aid, toggles: sap_core.ProfileToggleState {}, lact_profile: "" })
                 }
+            }
+        }
+        .CancelArmedBench(appid) => {
+            if !s.demo_mode {
+                s.worker_busy = true
+                s.pending_cmd = .Some(.CancelBench { appid })
             }
         }
         .RunSyncDb => {
@@ -413,6 +709,42 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .RunDbDiff => {
             s.worker_busy = true
             s.pending_cmd = .Some(.DbDiff)
+        }
+        .RunUpdateRules => {
+            s.worker_busy = true
+            s.pending_cmd = .Some(.UpdateRules)
+        }
+        .LocalRuleAppIdEdit(change) => {
+            let _ = s.local_rule_appid.apply_change(change)
+            refresh_local_rules_preview(mut s)
+        }
+        .ToggleRuleXwayland => { s.local_rule_xwayland = !s.local_rule_xwayland; refresh_local_rules_preview(mut s) }
+        .ToggleRuleSafeDx12 => { s.local_rule_safedx12 = !s.local_rule_safedx12; refresh_local_rules_preview(mut s) }
+        .ToggleRuleNoBe => { s.local_rule_no_be = !s.local_rule_no_be; refresh_local_rules_preview(mut s) }
+        .ToggleRuleLockAfmf => { s.local_rule_lock_afmf = !s.local_rule_lock_afmf; refresh_local_rules_preview(mut s) }
+        .ToggleRuleBinaural => { s.local_rule_binaural = !s.local_rule_binaural; refresh_local_rules_preview(mut s) }
+        .SaveLocalRule => {
+            let aid = sap_core.normalize_appid(s.local_rule_appid.value.trim())
+            if aid.is_empty() {
+                s.local_rules_validation_msg = "[ERR] Enter a numeric AppID"
+            } else {
+                let merged = build_merged_local_rules_json(
+                    s.local_rules_preview, aid,
+                    s.local_rule_xwayland, s.local_rule_safedx12,
+                    s.local_rule_no_be, s.local_rule_lock_afmf, s.local_rule_binaural,
+                )
+                let errs = sap_core.validate_local_rules_json(merged)
+                if !errs.is_empty() {
+                    s.local_rules_validation_msg = "[ERR] ${errs[0]}"
+                } else {
+                    s.local_rules_preview = merged.clone()
+                    s.local_rules_validation_msg = "[OK] Valid schema v1"
+                    if !s.demo_mode {
+                        s.worker_busy = true
+                        s.pending_cmd = .Some(.SaveLocalRules { path: s.local_rules_path.clone(), content: merged })
+                    }
+                }
+            }
         }
         .ExportDiag => {
             let aid = if selected_game_index(s) is .Some(idx) { s.games[idx].row.appid.clone() } else { "system" }

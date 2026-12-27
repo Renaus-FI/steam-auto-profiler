@@ -429,7 +429,7 @@ pub struct BenchSessionRow {
     pub armed_at: i64
 }
 
-@derive(sql.Row, std.Json, Show)
+@derive(Copy, sql.Row, std.Json, Show)
 pub struct BenchRunStatsRow {
     pub run_id: i64
     pub avg_ms: f64

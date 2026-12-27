@@ -1,0 +1,655 @@
+namespace sap_core
+
+/// Bounded display refresh rate in Hz (24..=1000).
+pub type RefreshHz = u16 where self >= 24 && self <= 1000
+
+/// Bounded VRR frame rate cap in FPS (0 disables capping).
+pub type VrrCapFps = u16 where self <= 1000
+
+/// Bounded self-healing recovery stage (0 = healthy, 3 = safe baseline).
+pub type RecoveryStage = u8 where self <= 3
+
+/// Bounded VKD3D low-latency offset in microseconds.
+pub type Vkd3dOffsetUs = u16 where self <= 10000
+
+/// Valid positive Steam or Non-Steam shortcut AppID.
+pub type AppIdNum = u64 where self >= 1
+
+/// Five-tier deterministic classification precedence.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum GameClass {
+    CompetitiveAnticheat
+    Vr
+    NativeFsr4
+    NativeFsr
+    LegacyUpscaler
+    Standard
+}
+
+pub fn GameClass.as_str(c: GameClass) -> str {
+    match c {
+        .CompetitiveAnticheat => "competitive-anticheat"
+        .Vr => "vr"
+        .NativeFsr4 => "native-fsr4"
+        .NativeFsr => "native-fsr"
+        .LegacyUpscaler => "legacy-upscaler"
+        .Standard => "standard"
+    }
+}
+
+pub fn parse_game_class(s: str) -> GameClass {
+    match s {
+        "competitive-anticheat" => .CompetitiveAnticheat
+        "vr" => .Vr
+        "native-fsr4" => .NativeFsr4
+        "native-fsr" => .NativeFsr
+        "legacy-upscaler" => .LegacyUpscaler
+        _ => .Standard
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum RuntimeTarget {
+    Proton
+    Native
+}
+
+pub fn RuntimeTarget.as_str(r: RuntimeTarget) -> str {
+    match r {
+        .Proton => "proton"
+        .Native => "native"
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum GpuVendor {
+    Amd
+    Nvidia
+    Intel
+    Unknown
+}
+
+pub fn GpuVendor.as_str(v: GpuVendor) -> str {
+    match v {
+        .Amd => "amd"
+        .Nvidia => "nvidia"
+        .Intel => "intel"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn parse_gpu_vendor(s: str) -> GpuVendor {
+    match s {
+        "amd" => .Amd
+        "nvidia" => .Nvidia
+        "intel" => .Intel
+        _ => .Unknown
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum AudioFormFactor {
+    Headphone
+    Speaker
+    Unknown
+}
+
+pub fn AudioFormFactor.as_str(f: AudioFormFactor) -> str {
+    match f {
+        .Headphone => "headphone"
+        .Speaker => "speaker"
+        .Unknown => "unknown"
+    }
+}
+
+pub fn parse_audio_form_factor(s: str) -> AudioFormFactor {
+    match s {
+        "headphone" | "headset" | "headphones" => .Headphone
+        "speaker" | "speakers" | "hifi" | "tv" => .Speaker
+        _ => .Unknown
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum SteamControllerMode {
+    Auto
+    WaylandHdr
+    XWayland
+    Off
+}
+
+pub fn SteamControllerMode.as_str(m: SteamControllerMode) -> str {
+    match m {
+        .Auto => "auto"
+        .WaylandHdr => "wayland-hdr"
+        .XWayland => "xwayland"
+        .Off => "off"
+    }
+}
+
+pub fn parse_steam_controller_mode(s: str) -> SteamControllerMode {
+    match s {
+        "wayland-hdr" | "wayland" | "1" => .WaylandHdr
+        "xwayland" => .XWayland
+        "off" | "0" | "disabled" => .Off
+        _ => .Auto
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum RecoveryMode {
+    None
+    SafeLayers
+    ConservativeXWayland
+    SafeBaseline
+}
+
+pub fn RecoveryMode.as_str(m: RecoveryMode) -> str {
+    match m {
+        .None => "none"
+        .SafeLayers => "SAFE_LAYERS"
+        .ConservativeXWayland => "CONSERVATIVE_XWAYLAND"
+        .SafeBaseline => "SAFE_BASELINE"
+    }
+}
+
+pub fn parse_recovery_mode(s: str) -> RecoveryMode {
+    match s {
+        "SAFE_LAYERS" => .SafeLayers
+        "CONSERVATIVE_XWAYLAND" => .ConservativeXWayland
+        "SAFE_BASELINE" => .SafeBaseline
+        _ => .None
+    }
+}
+
+/// Key/value pair used for deterministic JSON and ordered env maps.
+@derive(Eq, Show, std.Json)
+pub struct EnvPair {
+    pub key: str
+    pub value: str
+}
+
+/// Explanation entry emitted by --explain for full decision provenance.
+@derive(Eq, Show, std.Json)
+pub struct TraceEntry {
+    pub phase: str
+    pub key: str
+    pub value: str
+    pub source: str
+    pub note: str
+}
+
+/// Per-AppID rule loaded from share/rules.json + optional rules.local.json.
+@derive(Show, std.Json)
+pub struct AppRule {
+    pub appid: str
+    pub name: str = ""
+    pub builtin_binaural: bool = false
+    pub spatial_audio_engine: str = ""
+    pub spatial_audio_api: str = ""
+    pub no_bleeding_edge: bool = false
+    pub force_xwayland: bool = false
+    pub force_safedx12: bool = false
+    pub force_cef_fix: bool = false
+    pub lock_afmf: bool = false
+    pub default_sharpen_preset: str = ""
+    pub issue: str = ""
+    pub proton_flavor_prefix: str = ""
+    pub affected_version_contains: Vec<str> = []
+    pub default_xwayland_when_affected: bool = false
+    pub vkd3d_config: str = ""
+    pub auto_optiscaler_rdna34: bool = false
+    pub optiscaler_dll: str = ""
+    pub rockstar: bool = false
+    pub target_exe: str = ""
+    pub engine: str = ""
+    pub godot_windows_guard: bool = false
+    pub not_vr: bool = false
+    pub hybrid_vr: bool = false
+    pub anticheat_label: str = ""
+    pub native_linux_preferred: bool = false
+    pub doctor_min_build_date: u64 = 0
+}
+
+@derive(Show, std.Json)
+pub struct RulesRegistry {
+    pub schema_version: u64 = 1
+    pub rdna3_ids: Vec<str> = []
+    pub rdna4_ids: Vec<str> = []
+    pub steam_controller_vendor: str = "28de"
+    pub steam_controller_pids: Vec<str> = []
+    pub ignored_appids: Vec<str> = []
+    pub tool_or_2d_extra_appids: Vec<str> = []
+    pub anticheat_appids: Vec<str> = []
+    pub retired_proton_vars: Vec<str> = []
+    pub debug_only_proton_vars: Vec<str> = []
+    pub managed_proton_vars: Vec<str> = []
+    pub vkbasalt_presets: Vec<str> = []
+    pub per_appid_rules: Vec<AppRule> = []
+}
+
+/// Live workstation hardware, driver, audio, display, and runtime facts from machine.db.
+@derive(Show, std.Json)
+pub struct MachineFacts {
+    pub kernel: str = ""
+    pub cpu_model: str = ""
+    pub cpu_threads: u64 = 0
+    pub cpu_epp: str = ""
+    pub ntsync_available: bool = false
+    pub sched_ext_state: str = ""
+    pub sched_ext_ops: str = ""
+    pub game_performance_available: bool = false
+    pub ananicy_active: bool = false
+    pub gpu_vendor: GpuVendor = .Unknown
+    pub gpu_pci_vendor: str = ""
+    pub gpu_pci_device: str = ""
+    pub gpu_name: str = ""
+    pub gpu_vram_bytes: u64 = 0
+    pub gpu_is_rdna3: bool = false
+    pub gpu_is_rdna4: bool = false
+    pub gpu_select_token: str = ""
+    pub mesa_version: str = ""
+    pub vulkan_api_major: u64 = 1
+    pub vulkan_api_minor: u64 = 4
+    pub radv_perftest_common: Vec<str> = []
+    pub radv_experimental_common: Vec<str> = []
+    pub radv_debug_common: Vec<str> = []
+    pub radv_has_transfer_queue_driconf: bool = false
+    pub vk_has_anti_lag: bool = false
+    pub vk_has_descriptor_heap: bool = false
+    pub vk_has_descriptor_buffer: bool = false
+    pub vk_has_present_timing: bool = false
+    pub vk_has_present_wait2: bool = false
+    pub vk_has_video_decode: bool = false
+    pub vk_has_video_encode: bool = false
+    pub session: str = "wayland"
+    pub gamescope_session: bool = false
+    pub display_output: str = ""
+    pub display_width: u64 = 0
+    pub display_height: u64 = 0
+    pub display_hz: u16 = 60
+    pub hdr_state: str = "unknown"
+    pub vrr_state: str = "unknown"
+    pub kscreen_doctor_available: bool = false
+    pub pipewire_active: bool = false
+    pub pipewire_rate: u64 = 48000
+    pub pipewire_quantum: u64 = 256
+    pub audio_sink_name: str = ""
+    pub audio_parent_sink: str = ""
+    pub audio_form_factor: AudioFormFactor = .Unknown
+    pub audio_reason: str = "unknown"
+    pub user_alsoft_path: str = ""
+    pub user_alsoft_forces_basic: bool = false
+    pub steam_controller_present: bool = false
+    pub steam_controller_vidpid: str = ""
+    pub discord_ipc_active: bool = false
+    pub afmf_installed: bool = false
+    pub lsfg_installed: bool = false
+    pub optiscaler_installed: bool = false
+    pub vr_backend: str = ""
+    pub vr_openxr_runtime: str = ""
+    pub vr_openvr_compat: str = ""
+    pub vr_encoder_summary: str = ""
+    pub vr_service_active: bool = false
+    pub vr_socket_path: str = ""
+    pub vr_mode_path: str = ""
+    pub proton_flavor: str = ""
+    pub proton_version: str = ""
+    pub proton_toolchain: str = "gcc"
+    pub proton_supports_spatial_sound: bool = false
+    pub proton_supports_wayland: bool = false
+    pub proton_supports_fsr4: bool = false
+    pub proton_supports_ffx4: bool = false
+    pub proton_supports_mlfg: bool = false
+    pub proton_supports_wow64: bool = false
+    pub proton_supports_dxvk_lowlatency: bool = false
+    pub proton_supports_vkd3d_lowlatency: bool = false
+    pub proton_supports_local_shader_cache: bool = false
+    pub proton_supports_native_ags: bool = false
+    pub proton_supports_optiscaler: bool = false
+    pub proton_supports_xess_upgrade: bool = false
+    pub proton_supports_discord_bridge: bool = false
+    pub default_shader_cache_size: str = "16G"
+    pub cache_home: str = ""
+    pub config_home: str = ""
+    pub state_home: str = ""
+    pub data_home: str = ""
+    pub runtime_dir: str = ""
+    pub egl_vendor_mesa_path: str = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+}
+
+/// Discovered facts for one game (Steam appmanifest or Non-Steam shortcut).
+@derive(Show, std.Json)
+pub struct GameFacts {
+    pub appid: str = ""
+    pub name: str = ""
+    pub install_dir: str = ""
+    pub is_non_steam: bool = false
+    pub runtime_target: RuntimeTarget = .Proton
+    pub game_class: GameClass = .Standard
+    pub has_anticheat_files: bool = false
+    pub anticheat_detail: str = ""
+    pub is_vr: bool = false
+    pub has_fsr31_or_4: bool = false
+    pub has_legacy_upscaler: bool = false
+    pub has_dlss: bool = false
+    pub has_xess: bool = false
+    pub has_reflex: bool = false
+    pub has_native_fg: bool = false
+    pub engine_ue: bool = false
+    pub engine_godot: bool = false
+    pub is_tool_or_2d: bool = false
+    pub builtin_binaural: bool = false
+    pub upscaler_info: str = ""
+    pub compat_tool_override: str = ""
+    pub compat_version_override: str = ""
+    pub compat_toolchain_override: str = ""
+    pub launcher_client: str = "steam"
+}
+
+/// Persistent recovery state for one AppID.
+@derive(Show, std.Json)
+pub struct RecoveryState {
+    pub appid: str = ""
+    pub stage: u8 = 0
+    pub mode: RecoveryMode = .None
+    pub consecutive_crashes: u64 = 0
+    pub last_crash_reason: str = ""
+    pub recorded_proton_version: str = ""
+    pub recorded_mesa_version: str = ""
+    pub recorded_epoch: u64 = 0
+    pub expired_archived: bool = false
+}
+
+/// Optional tri-state boolean override (unset = auto).
+@derive(Copy, Eq, Show, std.Json)
+pub enum TriBool {
+    Auto
+    Off
+    On
+}
+
+/// Parsed user overrides (merged from environment.d, per-game .env, and caller env).
+@derive(Show, std.Json)
+pub struct ProfileOverrides {
+    pub xwayland: TriBool = .Auto
+    pub safedx12: TriBool = .Auto
+    pub bleeding_edge: TriBool = .Auto
+    pub conservative: TriBool = .Auto
+    pub safe_baseline: TriBool = .Auto
+    pub fsr4: TriBool = .Auto
+    pub fsr4_model: str = ""
+    pub fsr_hud: TriBool = .Auto
+    pub ffx4: TriBool = .Auto
+    pub mlfg: TriBool = .Auto
+    pub afmf: TriBool = .Auto
+    pub lsfg: TriBool = .Auto
+    pub optiscaler: TriBool = .Auto
+    pub sharpen: TriBool = .Auto
+    pub sharpen_preset: str = ""
+    pub transfer_queue: TriBool = .Auto
+    pub native_antilag: TriBool = .Auto
+    pub reflex_layer: TriBool = .Auto
+    pub vk_video_decode: TriBool = .Auto
+    pub radv_exp_compute: TriBool = .Auto
+    pub spatial_sound: TriBool = .Auto
+    pub openal_hrt_mode: str = "auto"
+    pub pipewire: TriBool = .Auto
+    pub no_ntsync: TriBool = .Auto
+    pub no_decoration: TriBool = .Auto
+    pub keep_overlay: TriBool = .Auto
+    pub no_overlay: TriBool = .Auto
+    pub net_opt: TriBool = .Auto
+    pub sdl: TriBool = .Auto
+    pub cef_fix: TriBool = .Auto
+    pub vulkan_flag: TriBool = .Auto
+    pub prime: TriBool = .Auto
+    pub bench: TriBool = .Auto
+    pub bench_duration: u64 = 60
+    pub auto_hdr_switch: TriBool = .Auto
+    pub vrr_cap_explicit: Option<u16> = .None
+    pub vrr_minus_margin: TriBool = .Auto
+    pub wayland_shortcut_inhibit: TriBool = .Auto
+    pub steam_controller: SteamControllerMode = .Auto
+    pub discord_ipc_override: TriBool = .Auto
+    pub dxvk_low_latency_offset: str = ""
+    pub dxvk_low_latency_allow_cpu_overlap: str = ""
+    pub vkd3d_low_latency_offset_explicit: str = ""
+    pub caller_mesa_cache_max: str = ""
+    pub caller_alsoft_conf: str = ""
+    pub caller_dxvk_config: str = ""
+    pub caller_radv_experimental: str = ""
+    pub caller_radv_perftest: str = ""
+    pub caller_vkd3d_config: str = ""
+    pub caller_dxil_spirv_config: str = ""
+    pub caller_proton_add_config: str = ""
+    pub caller_steam_compat_config: str = ""
+    pub caller_enable_mediaconv: str = ""
+    pub caller_ld_preload: str = ""
+    pub wine_audio_driver: str = ""
+    pub winealsa_channels: u64 = 0
+    pub profile_source: str = "auto"
+}
+
+/// Complete resolved launch plan emitted as JSON, --explain, or executed live.
+@derive(Show, std.Json)
+pub struct ResolvedPlan {
+    pub schema_version: u64 = 1
+    pub appid: str = ""
+    pub game_name: str = ""
+    pub runtime_target: str = "proton"
+    pub proton_flavor: str = ""
+    pub proton_version: str = ""
+    pub proton_toolchain: str = "gcc"
+    pub session: str = "wayland"
+    pub hdr: u8 = 0
+    pub hdr_state: str = "unknown"
+    pub ntsync: u8 = 0
+    pub sched_ext: str = ""
+    pub game_performance: u8 = 0
+    pub anticheat: u8 = 0
+    pub profile_source: str = "auto"
+    pub launcher_client: str = "steam"
+    pub overlay_mode: str = "disabled"
+    pub game_class: str = "standard"
+    pub gpu: str = "unknown"
+    pub rdna3: bool = false
+    pub rdna4: bool = false
+    pub vrr_cap: u16 = 0
+    pub afmf_vrr_cap: u16 = 0
+    pub compat_tokens: Vec<str> = []
+    pub cache_status: str = "db=memory"
+    pub engine_unreal: bool = false
+    pub engine_godot: bool = false
+    pub recovery_stage: u8 = 0
+    pub recovery_mode: str = "none"
+    pub recovery_crashes: u64 = 0
+    pub recovery_expired_archived: bool = false
+    pub spatial_enabled: u8 = 0
+    pub spatial_reason: str = "unknown"
+    pub spatial_sink: str = ""
+    pub spatial_parent: str = ""
+    pub spatial_builtin_binaural: bool = false
+    pub openal_mode: str = "disabled"
+    pub openal_conf: str = ""
+    pub bleeding_edge: bool = false
+    pub afmf: bool = false
+    pub mlfg: bool = false
+    pub lsfg: bool = false
+    pub optiscaler: bool = false
+    pub safe_baseline: bool = false
+    pub conservative: bool = false
+    pub steam_controller_mode: str = "off"
+    pub use_xwayland: bool = false
+    pub use_net_opt: bool = false
+    pub use_prime: bool = false
+    pub use_cef_fix: bool = false
+    pub use_vulkan_flag: bool = false
+    pub use_auto_hdr_switch: bool = false
+    pub use_bench: bool = false
+    pub guards: Vec<str> = []
+    pub env_set: Vec<EnvPair> = []
+    pub env_unset: Vec<str> = []
+    pub trace: Vec<TraceEntry> = []
+    pub stage1_experimental_active: bool = false
+    pub policy_time_us: u64 = 0
+}
+
+/// Helper to safely validate and construct RefreshHz.
+pub fn check_refresh_hz(hz: u64) -> Option<RefreshHz> {
+    if hz >= 24 && hz <= 1000 {
+        RefreshHz.check(hz.to_u16())
+    } else {
+        .None
+    }
+}
+
+/// Helper to safely validate VrrCapFps.
+pub fn check_vrr_cap(fps: u64) -> Option<VrrCapFps> {
+    if fps <= 1000 {
+        VrrCapFps.check(fps.to_u16())
+    } else {
+        .None
+    }
+}
+
+/// Compute VRR cap from refresh rate and optional -6% safety margin.
+pub fn compute_vrr_cap(hz: u16, minus_margin: bool) -> u16 {
+    if hz == 0 {
+        return 0
+    }
+    if minus_margin {
+        ((hz.to_u64() * 94) / 100).to_u16()
+    } else {
+        hz
+    }
+}
+
+/// Parse an AppID string cleanly (digits only, >= 1).
+pub fn parse_appid(raw: str) -> Option<AppIdNum> {
+    let trimmed = raw.trim()
+    let s = if trimmed.starts_with("umu-") {
+        trimmed[4..trimmed.len()].clone()
+    } else {
+        trimmed.clone()
+    }
+    if s.is_empty() {
+        return .None
+    }
+    let bytes: [u8] = s
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < '0' || b > '9' {
+            return .None
+        }
+    }
+    let n = std.num.parse_u64(s) catch { _ => return .None }
+    AppIdNum.check(n)
+}
+
+/// Strip optional umu- prefix and return normalized digits string, or "".
+pub fn normalize_appid(raw: str) -> str {
+    let trimmed = raw.trim()
+    let s = if trimmed.starts_with("umu-") {
+        trimmed[4..trimmed.len()].clone()
+    } else {
+        trimmed.clone()
+    }
+    if parse_appid(s) is .Some(_) { s } else { "" }
+}
+
+/// Lookup value in ordered Vec<EnvPair>.
+pub fn env_get(pairs: [EnvPair], key: str) -> Option<str> {
+    for i in 0..pairs.len() {
+        if pairs[i].key == key {
+            return .Some(pairs[i].value.clone())
+        }
+    }
+    .None
+}
+
+/// Set or replace key in ordered Vec<EnvPair>.
+pub fn env_set_kv(mut pairs: Vec<EnvPair>, key: str, value: str) {
+    for i in 0..pairs.len() {
+        if pairs[i].key == key {
+            pairs[i].value = value.clone()
+            return
+        }
+    }
+    pairs.push(EnvPair { key: key.clone(), value: value.clone() })
+}
+
+/// Remove key from Vec<EnvPair>.
+pub fn env_remove_key(mut pairs: Vec<EnvPair>, key: str) {
+    let kept: Vec<EnvPair> = Vec.with_capacity(pairs.len())
+    for i in 0..pairs.len() {
+        if pairs[i].key != key {
+            kept.push(pairs[i].clone())
+        }
+    }
+    pairs = kept
+}
+
+/// Sort Vec<EnvPair> lexicographically by key (deterministic JSON output).
+pub fn env_sort(mut pairs: Vec<EnvPair>) {
+    pairs.sort_by { a, b =>
+        if a.key < b.key { .Less }
+        else if a.key > b.key { .Greater }
+        else { .Equal }
+    }
+}
+
+/// ASCII lowercase conversion (pure, allocation-bounded).
+pub fn to_ascii_lower(s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+/// ASCII uppercase conversion.
+pub fn to_ascii_upper(s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b >= 'a' && b <= 'z' {
+            out.push_byte(b - 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+/// Case-insensitive substring check (ASCII).
+pub fn contains_ci(haystack: str, needle: str) -> bool {
+    to_ascii_lower(haystack).contains(to_ascii_lower(needle))
+}
+
+/// Check if a Vec<str> contains an exact string match.
+pub fn vec_has_str(xs: [str], target: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == target {
+            return true
+        }
+    }
+    false
+}
+
+/// Push unique string onto Vec<str>.
+pub fn vec_push_unique(mut xs: Vec<str>, item: str) {
+    if item.is_empty() {
+        return
+    }
+    if !vec_has_str(xs.view_of(), item) {
+        xs.push(item.clone())
+    }
+}

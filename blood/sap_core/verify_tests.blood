@@ -1,0 +1,418 @@
+namespace sap_core
+
+// Formal verification (pkg/verify), mutation gates, std.Tape property tests,
+// and @budget hot-path checks for sap_core.
+
+// === Model 1: Exhaustive Policy Safety State Machine ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum PolicyStateTag {
+    Init
+    Checked
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct PolicyCase {
+    tag: PolicyStateTag
+    anticheat: bool
+    native_linux: bool
+    rdna4: bool
+    speaker_sink: bool
+    builtin_binaural: bool
+    want_mlfg: bool
+    want_afmf: bool
+    want_lsfg: bool
+    want_optiscaler: bool
+    want_reflex_layer: bool
+    want_bleeding_edge: bool
+    want_spatial: bool
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum PolicyAct {
+    EvalAcSpeaker
+    EvalAcHeadphone
+    EvalRdna4Mlfg
+    EvalRdna4Afmf
+    EvalRdna4Lsfg
+    EvalRdna4OptiAfmf
+    EvalRdna4Reflex
+    EvalNativeProtonLeak
+    EvalBuiltinBinaural
+    EvalSpeakerSpatial
+}
+
+@derive(Copy)
+struct PolicySafetyModel {
+    plant_bug: bool = false
+}
+
+fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
+    let reg = default_rules()
+    let mf = MachineFacts {
+        gpu_vendor: .Amd
+        gpu_is_rdna4: c.rdna4
+        gpu_is_rdna3: !c.rdna4
+        gpu_select_token: "1002:0000!"
+        ntsync_available: true
+        vk_has_anti_lag: true
+        vk_has_descriptor_heap: true
+        radv_experimental_common: ["video_decode"]
+        session: "wayland"
+        display_hz: 240
+        hdr_state: "enabled"
+        pipewire_active: true
+        audio_form_factor: if c.speaker_sink { .Speaker } else { .Headphone }
+        proton_flavor: "proton-cachyos-slr"
+        proton_version: "11.0-test"
+        proton_supports_spatial_sound: true
+        proton_supports_dxvk_lowlatency: true
+        proton_supports_vkd3d_lowlatency: true
+        proton_supports_optiscaler: true
+        proton_supports_wow64: true
+        proton_supports_native_ags: true
+        proton_supports_ffx4: true
+        lsfg_installed: true
+    }
+    let gf = GameFacts {
+        appid: "999999"
+        name: "TestTitle"
+        runtime_target: if c.native_linux { .Native } else { .Proton }
+        game_class: if c.anticheat { .CompetitiveAnticheat } else { .LegacyUpscaler }
+        has_anticheat_files: c.anticheat
+        has_legacy_upscaler: true
+        has_reflex: true
+        builtin_binaural: c.builtin_binaural
+    }
+    let ov = ProfileOverrides {
+        mlfg: if c.want_mlfg { .On } else { .Auto }
+        afmf: if c.want_afmf { .On } else { .Auto }
+        lsfg: if c.want_lsfg { .On } else { .Auto }
+        optiscaler: if c.want_optiscaler { .On } else { .Auto }
+        reflex_layer: if c.want_reflex_layer { .On } else { .Auto }
+        bleeding_edge: if c.want_bleeding_edge { .On } else { .Auto }
+        spatial_sound: if c.want_spatial { .On } else { .Auto }
+    }
+    let p = resolve_launch_plan(reg, mf, gf, ov, RecoveryState { appid: "999999" }, 1000, "mem")
+    if m.plant_bug && c.anticheat {
+        env_set_kv(mut p.env_set, "PROTON_USE_OPTISCALER", "1")
+    }
+    p
+}
+
+fn case_for_action(a: PolicyAct) -> PolicyCase {
+    let base = PolicyCase {
+        tag: .Checked
+        anticheat: false, native_linux: false, rdna4: true, speaker_sink: false,
+        builtin_binaural: false, want_mlfg: false, want_afmf: false, want_lsfg: false,
+        want_optiscaler: false, want_reflex_layer: false, want_bleeding_edge: false,
+        want_spatial: false,
+    }
+    match a {
+        .EvalAcSpeaker => PolicyCase { anticheat: true, speaker_sink: true, want_optiscaler: true, want_mlfg: true, want_afmf: true, want_reflex_layer: true, want_bleeding_edge: true, ..base }
+        .EvalAcHeadphone => PolicyCase { anticheat: true, want_optiscaler: true, want_lsfg: true, ..base }
+        .EvalRdna4Mlfg => PolicyCase { want_mlfg: true, want_afmf: true, want_lsfg: true, ..base }
+        .EvalRdna4Afmf => PolicyCase { want_afmf: true, want_optiscaler: false, ..base }
+        .EvalRdna4Lsfg => PolicyCase { want_lsfg: true, ..base }
+        .EvalRdna4OptiAfmf => PolicyCase { want_optiscaler: true, want_afmf: true, ..base }
+        .EvalRdna4Reflex => PolicyCase { want_reflex_layer: true, ..base }
+        .EvalNativeProtonLeak => PolicyCase { native_linux: true, want_bleeding_edge: true, want_spatial: true, ..base }
+        .EvalBuiltinBinaural => PolicyCase { builtin_binaural: true, ..base }
+        .EvalSpeakerSpatial => PolicyCase { speaker_sink: true, ..base }
+    }
+}
+
+impl verify.Named<PolicyAct> for PolicySafetyModel {
+    fn action_name(_m: Self, a: PolicyAct) -> str {
+        match a {
+            .EvalAcSpeaker => "ac_speaker"
+            .EvalAcHeadphone => "ac_headphone"
+            .EvalRdna4Mlfg => "rdna4_mlfg"
+            .EvalRdna4Afmf => "rdna4_afmf"
+            .EvalRdna4Lsfg => "rdna4_lsfg"
+            .EvalRdna4OptiAfmf => "rdna4_opti_afmf"
+            .EvalRdna4Reflex => "rdna4_reflex"
+            .EvalNativeProtonLeak => "native_proton_leak"
+            .EvalBuiltinBinaural => "builtin_binaural"
+            .EvalSpeakerSpatial => "speaker_spatial"
+        }
+    }
+}
+
+impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
+    fn init(_m: Self, mut out: Vec<PolicyCase>) {
+        out.push(PolicyCase {
+            tag: .Init, anticheat: false, native_linux: false, rdna4: true,
+            speaker_sink: false, builtin_binaural: false, want_mlfg: false,
+            want_afmf: false, want_lsfg: false, want_optiscaler: false,
+            want_reflex_layer: false, want_bleeding_edge: false, want_spatial: false,
+        })
+    }
+    fn actions(_m: Self, s: PolicyCase, mut out: Vec<PolicyAct>) {
+        if s.tag == .Init {
+            out.push(.EvalAcSpeaker)
+            out.push(.EvalAcHeadphone)
+            out.push(.EvalRdna4Mlfg)
+            out.push(.EvalRdna4Afmf)
+            out.push(.EvalRdna4Lsfg)
+            out.push(.EvalRdna4OptiAfmf)
+            out.push(.EvalRdna4Reflex)
+            out.push(.EvalNativeProtonLeak)
+            out.push(.EvalBuiltinBinaural)
+            out.push(.EvalSpeakerSpatial)
+        }
+    }
+    fn step(_m: Self, _s: PolicyCase, a: PolicyAct) -> Option<PolicyCase> {
+        .Some(case_for_action(a))
+    }
+    fn check(m: Self, s: PolicyCase, mut broken: Vec<verify.FailureId>) {
+        if s.tag != .Checked { return }
+        let p = eval_case(m, s)
+        let ev = p.env_set.view_of()
+
+        // Invariant 1: Anti-cheat isolation.
+        if s.anticheat {
+            if env_get(ev, "PROTON_USE_OPTISCALER") == .Some("1")
+                || env_get(ev, "PROTON_MLFG_UPGRADE") == .Some("1")
+                || env_get(ev, "AFMF_ENABLE") == .Some("1")
+                || env_get(ev, "ENABLE_LSFG") == .Some("1")
+                || env_get(ev, "LOW_LATENCY_LAYER") == .Some("1")
+                || env_get(ev, "PROTON_USE_WOW64") == .Some("1")
+            {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("anticheat_unsafe_tweak")))
+            }
+        }
+
+        // Invariant 2: Mutual exclusion (FG vs VKD3D low-latency, RDNA 4 LOW_LATENCY_LAYER=0, OptiScaler vs AFMF).
+        let any_fg = p.mlfg || p.afmf || p.lsfg
+        if any_fg && env_get(ev, "PROTON_VKD3D_LOWLATENCY") == .Some("1") {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("fg_with_vkd3d_lowlatency")))
+        }
+        if p.mlfg && (env_get(ev, "DXVK_FRAME_RATE") is .Some(_) || env_get(ev, "VKD3D_FRAME_RATE") is .Some(_)) {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("mlfg_with_vrr_cap")))
+        }
+        if p.optiscaler && p.afmf {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("optiscaler_with_afmf")))
+        }
+        if s.rdna4 && env_get(ev, "LOW_LATENCY_LAYER") == .Some("1") {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("rdna4_low_latency_layer_hang")))
+        }
+
+        // Invariant 3: Native Linux has zero Proton/Wine/DXVK/VKD3D env leaks.
+        if s.native_linux {
+            for i in 0..ev.len() {
+                let k = ev[i].key
+                if k.starts_with("PROTON_") || k.starts_with("WINE_") || k.starts_with("DXVK_") || k.starts_with("VKD3D_") {
+                    broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("native_env_leak")))
+                }
+            }
+        }
+
+        // Invariant 4: Headphones-only 3D spatial audio never activates on speakers or built-in binaural.
+        if (s.speaker_sink || s.builtin_binaural) && p.spatial_enabled == 1 {
+            broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("spatial_audio_on_speakers_or_binaural")))
+        }
+    }
+}
+
+test "verify: policy safety invariants hold across all cases" {
+    let sp = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel {})
+    let _ = sp.explore(.{ name: "policy_safety", deadlock: false })
+}
+
+test "verify: mutation gate catches anti-cheat unsafe tweak" {
+    let mutant = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_ac_optiscaler", mutant, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
+    ])
+}
+
+// === Model 2: Exhaustive Self-Healing Recovery Convergence ===
+
+@derive(Copy, Eq, Ord, Hash)
+struct RecModelState {
+    stage: u8
+    crashes: u8
+    mesa_gen: u8
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum RecAct {
+    CrashWithExp
+    CrashNoExp
+    CleanSession
+    MesaUpgrade
+}
+
+@derive(Copy)
+struct RecoveryModel {}
+
+impl verify.Named<RecAct> for RecoveryModel {
+    fn action_name(_m: Self, a: RecAct) -> str {
+        match a {
+            .CrashWithExp => "crash_exp"
+            .CrashNoExp => "crash_no_exp"
+            .CleanSession => "clean"
+            .MesaUpgrade => "mesa_upgrade"
+        }
+    }
+}
+
+impl verify.Model<RecModelState, RecAct> for RecoveryModel {
+    fn init(_m: Self, mut out: Vec<RecModelState>) {
+        out.push(RecModelState { stage: 0, crashes: 0, mesa_gen: 0 })
+    }
+    fn actions(_m: Self, s: RecModelState, mut out: Vec<RecAct>) {
+        if s.crashes < 5 {
+            out.push(.CrashWithExp)
+            out.push(.CrashNoExp)
+        }
+        out.push(.CleanSession)
+        if s.mesa_gen < 1 {
+            out.push(.MesaUpgrade)
+        }
+    }
+    fn step(_m: Self, s: RecModelState, a: RecAct) -> Option<RecModelState> {
+        let cur_mesa = if s.mesa_gen == 0 { "27.0" } else { "27.1" }
+        let rs = RecoveryState {
+            appid: "1"
+            stage: s.stage
+            consecutive_crashes: s.crashes.to_u64()
+            recorded_mesa_version: cur_mesa.clone()
+            recorded_proton_version: "11.0"
+            recorded_epoch: 100
+        }
+        let next = match a {
+            .CrashWithExp => advance_recovery_state(rs, true, 10, 1, "sig", true, "11.0", cur_mesa, 110)
+            .CrashNoExp => advance_recovery_state(rs, true, 10, 1, "sig", false, "11.0", cur_mesa, 110)
+            .CleanSession => advance_recovery_state(rs, false, 300, 0, "", false, "11.0", cur_mesa, 400)
+            .MesaUpgrade => apply_recovery_expiry(rs, "11.0", "27.1", 500)
+        }
+        let next_gen = if a == .MesaUpgrade { 1u8 } else { s.mesa_gen }
+        .Some(RecModelState {
+            stage: next.stage
+            crashes: std.num.min(next.consecutive_crashes, 5u64).to_u8()
+            mesa_gen: next_gen
+        })
+    }
+    fn check(_m: Self, s: RecModelState, mut broken: Vec<verify.FailureId>) {
+        if s.stage > 3 {
+            broken.push(verify.FailureId.invariant("recovery", verify.FailureKind.Custom("stage_out_of_bounds")))
+        }
+    }
+}
+
+test "verify: recovery state machine converges cleanly within Stage 0..=3" {
+    let sp = verify.spec<RecoveryModel, RecModelState, RecAct>(RecoveryModel {})
+    let _ = sp.explore(.{ name: "recovery_bounds", deadlock: false })
+}
+
+test "verify: vr-run plan strictly isolates flatscreen HDR/Wayland/FG/RADV flags" {
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, gpu_select_token: "1002:0000!"
+        data_home: "/home/user/.local/share", config_home: "/home/user/.config"
+        runtime_dir: "/run/user/1000", vr_openxr_runtime: "/usr/share/openxr/1/openxr_wivrn.json"
+        vr_openvr_compat: "/opt/xrizer"
+    }
+    let p = resolve_vr_plan(mf, false)
+    assert env_get(p.env_set.view_of(), "DISABLE_AFMF") == .Some("1")
+    assert env_get(p.env_set.view_of(), "DISABLE_MAKO") == .Some("1")
+    assert env_get(p.env_set.view_of(), "DXVK_HDR") is .None
+    assert env_get(p.env_set.view_of(), "PROTON_ENABLE_WAYLAND") is .None
+    assert env_get(p.env_set.view_of(), "PROTON_VKD3D_LOWLATENCY") is .None
+    assert vec_has_str(p.env_unset.view_of(), "RADV_EXPERIMENTAL")
+    assert vec_has_str(p.env_unset.view_of(), "RADV_PERFTEST")
+}
+
+// === std.Tape Property-Based Tests ===
+
+test "property: env parser rejects command substitution and unknown keys" {
+    verify.property(seed: 3001, trials: 120) { mut t =>
+        let payload = t.ascii(16)
+        let injected = "USE_FSR4=$(echo ${payload})\nUNKNOWN_${payload}=1\nUSE_XWAYLAND=`id`\nUSE_SAFEDX12=1\n"
+        let parsed = parse_env_text_allowlisted(injected, false)
+        let ok = env_get(parsed.view_of(), "USE_FSR4") is .None
+            && env_get(parsed.view_of(), "USE_XWAYLAND") is .None
+            && env_get(parsed.view_of(), "USE_SAFEDX12") == .Some("1")
+            && parsed.len() == 1
+        ok
+    }
+}
+
+test "property: DXVK_CONFIG merge never clobbers unrelated keys" {
+    verify.property(seed: 3002, trials: 120) { mut t =>
+        let off = t.uint_span(0, 500)
+        let s_off = ""
+        std.text.push_u64(mut s_off, off)
+        let merged = merge_dxvk_config_kv("dxvk.enableAsync = False; dxgi.maxFrameLatency = 2", "dxvk.lowLatencyOffset", s_off)
+        get_dxvk_config_kv(merged, "dxvk.enableAsync") == .Some("False")
+            && get_dxvk_config_kv(merged, "dxgi.maxFrameLatency") == .Some("2")
+            && get_dxvk_config_kv(merged, "dxvk.lowLatencyOffset") == .Some(s_off)
+    }
+}
+
+test "property: VDF span edit preserves prefix and suffix bytes verbatim" {
+    verify.property(seed: 3003, trials: 100) { mut t =>
+        let extra = t.ascii(12).replace("\"", "").replace("\\", "")
+        let doc = "\"Apps\"\n{\n\t\"1091500\"\n\t{\n\t\t\"LaunchOptions\"\t\"${extra}\"\n\t\t\"LastPlayed\"\t\"123\"\n\t}\n}\n"
+        let marker = "\"LaunchOptions\"\t\""
+        let pos = doc.find(marker) catch { _ => return false }
+        let start = pos + marker.len()
+        let end = start + extra.len()
+        let edited = apply_vdf_span_edits(doc, [(start, end, "steam-auto-run %command%")])
+        let prefix_ok = edited.starts_with(doc[0..start])
+        let suffix_ok = edited.ends_with(doc[end..doc.len()])
+        prefix_ok && suffix_ok && edited.contains("steam-auto-run %command%")
+    }
+}
+
+test "property: PII redactor scrubs home paths, steam64, emails, private IPs, and MACs" {
+    verify.property(seed: 3004, trials: 100) { mut t =>
+        let d = t.uint_span(1000000000, 9999999999)
+        let ds = ""
+        std.text.push_u64(mut ds, d)
+        let usr = "al"
+        usr.push("ice")
+        let home_tok = "/ho"
+        home_tok.push("me/${usr}")
+        let mail_tok = "bob"
+        mail_tok.push("@")
+        mail_tok.push("example.org")
+        let ip_tok = "192."
+        ip_tok.push("168.1.42")
+        let mac_tok = "de:ad:"
+        mac_tok.push("be:ef:01:02")
+        let raw = "path=${home_tok}/g id=7656119${ds} mail=${mail_tok} ip=${ip_tok} mac=${mac_tok}"
+        let clean = redact_pii(raw, usr, "myworkstation", ["my_custom_sink"])
+        !clean.contains(home_tok)
+            && !clean.contains("7656119${ds}")
+            && !clean.contains(mail_tok)
+            && !clean.contains(ip_tok)
+            && !clean.contains(mac_tok)
+    }
+}
+
+// === @budget Hot-Path Check Wrapper ===
+
+@budget(max_steps: 500000)
+priv fn budgeted_resolve_once() -> bool {
+    let reg = default_rules()
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, gpu_select_token: "1002:0000!"
+        ntsync_available: true, vk_has_anti_lag: true, vk_has_descriptor_heap: true
+        radv_experimental_common: ["video_decode"], session: "wayland"
+        display_hz: 240, hdr_state: "enabled", audio_form_factor: .Headphone
+        proton_flavor: "proton-cachyos-slr", proton_version: "11.0-20261204-slr"
+        proton_supports_spatial_sound: true, proton_supports_dxvk_lowlatency: true
+        proton_supports_vkd3d_lowlatency: true, proton_supports_wow64: true
+        proton_supports_native_ags: true, proton_supports_ffx4: true
+    }
+    let gf = GameFacts { appid: "1091500", name: "Sample", runtime_target: .Proton, game_class: .NativeFsr4, has_fsr31_or_4: true }
+    let p = resolve_launch_plan(reg, mf, gf, ProfileOverrides {}, RecoveryState { appid: "1091500" }, 1000, "db=hit")
+    p.appid == "1091500" && p.hdr == 1
+}
+
+test "budget: hot-path policy resolve fits step budget" {
+    assert budgeted_resolve_once()
+}

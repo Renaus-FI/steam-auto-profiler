@@ -1,0 +1,34 @@
+namespace sap_probe
+
+test "pacman desc parser extracts package metadata" {
+    let sample = "%NAME%\nmesa-git\n\n%VERSION%\n27.0.0_devel-1\n\n%BUILDDATE%\n1798000000\n"
+    let parsed = parse_pacman_desc(sample)
+    assert parsed is .Some(p) && p.name == "mesa-git" && p.version == "27.0.0_devel-1" && p.build_date == 1798000000
+    assert is_tracked_package("mesa-git")
+    assert is_tracked_package("proton-cachyos-slr")
+    assert !is_tracked_package("unrelated-demo-pkg")
+}
+
+test "kscreen-doctor parser extracts active mode, Hz, VRR, and HDR" {
+    let sample = """
+Output: 1 DP-1 uuid-123
+	enabled
+	connected
+	Modes:  1:3440x1440@59.97!  2:3440x1440@239.98*  3:2560x1440@120.00
+	Vrr: Automatic
+	HDR: enabled
+		SDR brightness: 220 nits
+		Peak brightness: 465 nits
+	Wide Color Gamut: enabled
+"""
+    let d = parse_kscreen_doctor(sample)
+    assert d.output == "DP-1"
+    assert d.width == 3440
+    assert d.height == 1440
+    assert d.hz == 240
+    assert d.hdr_state == "enabled"
+    assert d.vrr_state == "Automatic"
+    assert d.sdr_nits == 220
+    assert d.peak_nits == 465
+    assert d.wcg_enabled
+}

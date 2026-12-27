@@ -1,0 +1,30 @@
+namespace sap_tui
+
+test "headless TUI renders EN/RU, tabs, and diff view" {
+    let mf = sap_core.MachineFacts {
+        kernel: "7.4.0-test"
+        gpu_name: "Sample GPU"
+        display_output: "DP-1"
+        display_hz: 240
+    }
+    let state = build_tui_state(.En, mf, [], [], [], [], ["[OK] Ready"])
+    let app = tui.TestApp.new<Msg>(100, 30)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("Steam Auto-Profiler v3.0")
+    assert app.contains("Indexed Games")
+
+    let _ = update(mut state, .SelectTab(.Machine))
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("Sample GPU")
+
+    let _ = update(mut state, .ToggleLang)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("[RU]")
+
+    let _ = update(mut state, .RequestDiff)
+    app.draw { mut v => draw(state, mut v) }
+    assert app.contains("machine.db")
+
+    let quit_act = update(mut state, .Quit)
+    assert quit_act is .Quit
+}

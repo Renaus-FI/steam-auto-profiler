@@ -1,0 +1,87 @@
+namespace sap
+
+/// Unified multi-call native entrypoint for steam-auto-profiler v3.0 (Blood).
+/// Strictly catches and formats all errors at the CLI boundary.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks } {
+        let rc: u8 = try {
+            run_main()?
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("sap: I/O error at ${path}: $kind")
+                1u8
+            }
+        }
+        rc
+    }
+}
+
+priv fn run_main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let argv0 = resolve_argv0_name()
+    let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
+    let paths = sap_probe.resolve_host_paths()
+    let reg = sap_probe.load_rules_merged(paths, "")
+
+    match sub {
+        "run" => cmd_run(paths, reg, rest.view_of())
+        "vr-run" => cmd_vr_run(paths, reg, rest.view_of())
+        "detect" => cmd_detect(paths, reg, rest.view_of())
+        "db" => cmd_db(paths, reg, rest.view_of())
+        "bench" => cmd_bench(rest.view_of())
+        "clean-shaders" => cmd_clean_shaders(paths, rest.view_of())
+        "sync" => cmd_sync(paths, reg, rest.view_of())
+        "proton-update" => cmd_proton_update(paths, reg, rest.view_of())
+        "tui" => {
+            let loc = std.sys.Env.var("LC_ALL") ?? (std.sys.Env.var("LANG") ?? "en")
+            let lang = sap_tui.detect_initial_lang(loc)
+            let (mf, _, _) = load_facts_for_appid(paths, reg, "")
+            let games: Vec<sap_db.GameRow> = []
+            let recs: Vec<sap_db.RecoveryRow> = []
+            let tel: Vec<sap_db.TelemetryRow> = []
+            let chg: Vec<sap_db.ChangelogRow> = []
+            let _ = try {
+                provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+                    let _ = try sap_db.init_schema()
+                    games = (try sap_db.list_games()).ok() ?? []
+                    recs = (try sap_db.list_recovery_states()).ok() ?? []
+                    tel = (try sap_db.list_telemetry(25)).ok() ?? []
+                    chg = (try sap_db.list_changelog(25)).ok() ?? []
+                    true
+                }
+            }
+            let summary: Vec<str> = [
+                "Kernel: ${mf.kernel}",
+                "GPU: ${mf.gpu_name} | pin=${mf.gpu_select_token}",
+                "sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})",
+                "PipeWire: ${mf.audio_sink_name} (${mf.audio_form_factor.as_str()})",
+                "Display: ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz HDR=${mf.hdr_state}",
+            ]
+            let st = sap_tui.build_tui_state(lang, mf, games.view_of(), recs.view_of(), tel.view_of(), chg.view_of(), summary.view_of())
+            sap_tui.run_tui(mut st)
+        }
+        "version" | "--version" | "-V" => {
+            write_stdout("sap ${sap_core.VERSION} (steam-auto-profiler v3.0 in Blood)\n")
+            0u8
+        }
+        "help" | "--help" | "-h" => {
+            write_stdout("sap ${sap_core.VERSION} — steam-auto-profiler v3.0 multi-call Blood binary\n\n")
+            write_stdout("Subcommands (or invoke via symlink argv[0]):\n")
+            write_stdout("  run            (steam-auto-run)           Pre-launch orchestrator, --dry-run, --explain, --doctor\n")
+            write_stdout("  vr-run         (vr-run)                   Isolated WiVRn/XRizer VR launcher\n")
+            write_stdout("  detect         (steam-auto-detect)        Game/upscaler/anti-cheat classifier\n")
+            write_stdout("  db             sync|inspect|diff          Self-updating machine.db SQLite knowledge base\n")
+            write_stdout("  bench          (steam-auto-bench)         SIMD MangoHud CSV A/B comparator\n")
+            write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
+            write_stdout("  sync           (steam-auto-sync)          Span-accurate VDF LaunchOptions sync\n")
+            write_stdout("  proton-update  (steam-auto-proton-update) Proton-CachyOS tracker (host curl/gh + sha512sum)\n")
+            write_stdout("  tui                                       Native Blood terminal UI (EN + RU)\n")
+            write_stdout("  version                                   Print version\n")
+            0u8
+        }
+        other => {
+            write_stderr("sap: unknown subcommand '${other}' (run 'sap help')")
+            2u8
+        }
+    }
+}

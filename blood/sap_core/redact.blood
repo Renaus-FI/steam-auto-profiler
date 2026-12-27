@@ -1,0 +1,242 @@
+namespace sap_core
+
+/// Deterministic PII redactor for --export-diag bundles and logs.
+/// Redacts /home/<user> (except /home/user), usernames, hostnames, emails,
+/// Steam64 IDs, userdata/<id>, private IPv4 ranges, MAC addresses, and personal sink names.
+pub fn redact_pii(
+    input: str,
+    username: str,
+    hostname: str,
+    personal_sinks: [str],
+) -> str {
+    let s = input.clone()
+    if !username.is_empty() && username != "user" {
+        s = s.replace("/home/${username}", "/home/<user>")
+    }
+    s = redact_home_paths(s)
+    s = redact_userdata_ids(s)
+    s = redact_steam64_ids(s)
+    s = redact_emails(s)
+    s = redact_macs(s)
+    s = redact_private_ipv4(s)
+    if !hostname.is_empty() && hostname.len() >= 3 && hostname != "localhost" {
+        s = s.replace(hostname, "<host>")
+    }
+    for i in 0..personal_sinks.len() {
+        let sink = personal_sinks[i]
+        if !sink.is_empty() {
+            s = s.replace(sink, "<audio-sink>")
+        }
+    }
+    s
+}
+
+priv fn is_user_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_hex(b: u8) -> bool {
+    is_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
+priv fn redact_home_paths(input: str) -> str {
+    let b: [u8] = input
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if i + 6 <= n && b[i] == '/' && b[i + 1] == 'h' && b[i + 2] == 'o' && b[i + 3] == 'm' && b[i + 4] == 'e' && b[i + 5] == '/' {
+            let u_start = i + 6
+            let j = u_start
+            while j < n && is_user_char(b[j]) { j += 1 }
+            let uname = std.text.from_utf8_slice(b[u_start..j]) catch { _ => "" }
+            if uname.len() >= 2 && uname != "user" && uname != "<user>" {
+                out.push_str("/home/<user>")
+                i = j
+                continue
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => input.clone() }
+}
+
+priv fn redact_userdata_ids(input: str) -> str {
+    let b: [u8] = input
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if i + 9 <= n
+            && b[i] == 'u' && b[i + 1] == 's' && b[i + 2] == 'e' && b[i + 3] == 'r'
+            && b[i + 4] == 'd' && b[i + 5] == 'a' && b[i + 6] == 't' && b[i + 7] == 'a'
+            && b[i + 8] == '/'
+        {
+            let j = i + 9
+            while j < n && is_digit(b[j]) { j += 1 }
+            if j > i + 9 {
+                out.push_str("userdata/<id>")
+                i = j
+                continue
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => input.clone() }
+}
+
+priv fn redact_steam64_ids(input: str) -> str {
+    let b: [u8] = input
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if i + 17 <= n
+            && b[i] == '7' && b[i + 1] == '6' && b[i + 2] == '5' && b[i + 3] == '6'
+            && b[i + 4] == '1' && b[i + 5] == '1' && b[i + 6] == '9'
+        {
+            let ok: bool = true
+            for k in 7..17 {
+                if !is_digit(b[i + k]) { ok = false }
+            }
+            let prev_ok = i == 0 || !is_digit(b[i - 1])
+            let next_ok = i + 17 == n || !is_digit(b[i + 17])
+            if ok && prev_ok && next_ok {
+                out.push_str("<steam64>")
+                i += 17
+                continue
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => input.clone() }
+}
+
+priv fn is_email_local(b: u8) -> bool {
+    is_user_char(b) || b == '.' || b == '+' || b == '%'
+}
+
+priv fn redact_emails(input: str) -> str {
+    let b: [u8] = input
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if b[i] == '@' && i > 0 {
+            let d_start = i + 1
+            let j = d_start
+            let has_dot: bool = false
+            while j < n && (is_user_char(b[j]) || b[j] == '.') {
+                if b[j] == '.' { has_dot = true }
+                j += 1
+            }
+            if has_dot && j > d_start + 3 && is_email_local(b[i - 1]) {
+                // Rewind output over local part.
+                let back: u64 = 0
+                let cur_out = out.view_of()
+                let ol = cur_out.len()
+                while back < ol && is_email_local(cur_out[ol - 1 - back]) {
+                    back += 1
+                }
+                let trimmed = std.bytes.Bytes.with_capacity(ol - back + 16)
+                trimmed.push_bytes(cur_out[0..(ol - back)])
+                trimmed.push_str("<email>")
+                out = trimmed
+                i = j
+                continue
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => input.clone() }
+}
+
+priv fn redact_macs(input: str) -> str {
+    let b: [u8] = input
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        if i + 17 <= n {
+            let is_mac: bool = true
+            for seg in 0..6 {
+                let p = i + seg * 3
+                if !is_hex(b[p]) || !is_hex(b[p + 1]) { is_mac = false }
+                if seg < 5 && b[p + 2] != ':' { is_mac = false }
+            }
+            let prev_ok = i == 0 || !is_hex(b[i - 1])
+            let next_ok = i + 17 == n || !is_hex(b[i + 17])
+            if is_mac && prev_ok && next_ok {
+                let mac = std.text.from_utf8_slice(b[i..(i + 17)]) catch { _ => "" }
+                if mac != "AA:BB:CC:DD:EE:FF" && mac != "00:11:22:33:44:55" {
+                    out.push_str("<mac>")
+                    i += 17
+                    continue
+                }
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => input.clone() }
+}
+
+priv fn parse_octet(b: [u8], start: u64) -> Option<(u64, u64)> {
+    let n = b.len()
+    let j = start
+    let val: u64 = 0
+    while j < n && is_digit(b[j]) && (j - start) < 3 {
+        val = val * 10 + (b[j] - '0').to_u64()
+        j += 1
+    }
+    if j == start || val > 255 {
+        return .None
+    }
+    .Some((val, j))
+}
+
+priv fn redact_private_ipv4(input: str) -> str {
+    let b: [u8] = input
+    let n = b.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0
+    while i < n {
+        let prev_ok = i == 0 || (!is_digit(b[i - 1]) && b[i - 1] != '.')
+        if prev_ok && is_digit(b[i]) {
+            if parse_octet(b, i) is .Some((o1, p1)) {
+                if p1 < n && b[p1] == '.' {
+                    if parse_octet(b, p1 + 1) is .Some((o2, p2)) {
+                        if p2 < n && b[p2] == '.' {
+                            if parse_octet(b, p2 + 1) is .Some((_, p3)) {
+                                if p3 < n && b[p3] == '.' {
+                                    if parse_octet(b, p3 + 1) is .Some((_, p4)) {
+                                        let next_ok = p4 == n || (!is_digit(b[p4]) && b[p4] != '.')
+                                        let priv_ip = o1 == 10
+                                            || (o1 == 192 && o2 == 168)
+                                            || (o1 == 172 && o2 >= 16 && o2 <= 31)
+                                        if next_ok && priv_ip {
+                                            out.push_str("<ip>")
+                                            i = p4
+                                            continue
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out.to_str() catch { _ => input.clone() }
+}

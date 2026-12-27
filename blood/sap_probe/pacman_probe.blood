@@ -1,0 +1,117 @@
+namespace sap_probe
+
+@derive(Show, std.Json)
+pub struct PacmanPkgInfo {
+    pub name: str
+    pub version: str
+    pub build_date: i64
+}
+
+pub fn is_tracked_package(name: str) -> bool {
+    name.starts_with("linux-cachyos")
+        || name.starts_with("mesa")
+        || name.starts_with("lib32-mesa")
+        || name.starts_with("vulkan-radeon")
+        || name.starts_with("lib32-vulkan-radeon")
+        || name.starts_with("llvm")
+        || name.starts_with("clang")
+        || name.starts_with("proton")
+        || name.starts_with("wine")
+        || name.starts_with("pipewire")
+        || name.starts_with("wireplumber")
+        || name.starts_with("kwin")
+        || name.starts_with("scx")
+        || name == "lact"
+        || name.starts_with("wivrn")
+        || name.starts_with("xrizer")
+        || name.starts_with("wayvr")
+        || name == "mangohud"
+        || name == "vkbasalt"
+        || name.starts_with("lsfg")
+        || name == "umu-launcher"
+        || name == "steam"
+        || name == "gamescope"
+        || name == "gamemode"
+        || name == "ananicy-cpp"
+        || name.starts_with("optiscaler")
+        || name == "sqlite"
+        || name == "bpftune-gaming"
+        || name == "cachyos-drm-awaiter"
+        || name == "game-devices-udev"
+}
+
+/// Fast fingerprint for /var/lib/pacman/local (mtime + entry count).
+pub fn pacman_db_fingerprint(db_dir: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(db_dir) catch { _ => return "missing" }
+    let entries = std.sys.Fs.list(db_dir) catch { _ => return "${st.modified.ns}:0" }
+    "${st.modified.ns}:${entries.len()}"
+}
+
+/// Parse a single pacman local `desc` file without spawning any subprocess.
+pub fn parse_pacman_desc(text: str) -> Option<PacmanPkgInfo> {
+    let name = ""
+    let version = ""
+    let build_date: i64 = 0
+    let section = ""
+    let lines = text.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if line.is_empty() {
+            section = ""
+            continue
+        }
+        if line.starts_with("%") && line.ends_with("%") {
+            section = line
+            continue
+        }
+        if section == "%NAME%" && name.is_empty() {
+            name = line
+        } else if section == "%VERSION%" && version.is_empty() {
+            version = line
+        } else if section == "%BUILDDATE%" && build_date == 0 {
+            build_date = std.num.parse_i64(line) catch { _ => 0 }
+        }
+    }
+    if name.is_empty() || version.is_empty() {
+        return .None
+    }
+    .Some(PacmanPkgInfo { name, version, build_date })
+}
+
+/// Scan /var/lib/pacman/local/*/desc directly via std.sys.Fs (zero subprocesses).
+pub fn probe_pacman_packages(db_dir: str) -> Vec<PacmanPkgInfo> needs { std.sys.Fs } {
+    let out: Vec<PacmanPkgInfo> = []
+    let entries = std.sys.Fs.list(db_dir) catch { _ => return out }
+    for i in 0..entries.len() {
+        let dname = entries[i].name
+        if dname.is_empty() || dname == "ALPM_DB_VERSION" {
+            continue
+        }
+        // Fast pre-filter on dir prefix before opening desc file.
+        if !dir_might_be_tracked(dname) {
+            continue
+        }
+        let desc_path = "${db_dir}/${dname}/desc"
+        let txt = std.sys.Fs.read_text(desc_path) catch { _ => continue }
+        if parse_pacman_desc(txt) is .Some(info) {
+            if is_tracked_package(info.name) {
+                out.push(info)
+            }
+        }
+    }
+    out
+}
+
+priv fn dir_might_be_tracked(dname: str) -> bool {
+    let prefixes = [
+        "linux-cachyos", "mesa", "lib32-mesa", "vulkan-radeon", "lib32-vulkan-radeon",
+        "llvm", "clang", "proton", "wine", "pipewire", "wireplumber", "kwin", "scx",
+        "lact-", "wivrn", "xrizer", "wayvr", "mangohud-", "vkbasalt-", "lsfg",
+        "umu-launcher-", "steam-", "gamescope-", "gamemode-", "ananicy-cpp-",
+        "optiscaler", "sqlite-", "bpftune-gaming-", "cachyos-drm-awaiter-", "game-devices-udev-",
+    ]
+    for p in prefixes {
+        if dname.starts_with(p) { return true }
+    }
+    false
+}

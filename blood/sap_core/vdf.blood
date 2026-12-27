@@ -1,0 +1,534 @@
+namespace sap_core
+
+/// Parsed Non-Steam shortcut from binary shortcuts.vdf (strictly read-only).
+@derive(Eq, Show, std.Json)
+pub struct ShortcutEntry {
+    pub appid: str
+    pub app_name: str
+    pub exe: str
+    pub start_dir: str
+    pub launch_options: str
+}
+
+/// Parsed appmanifest_<APPID>.acf entry.
+@derive(Eq, Show, std.Json)
+pub struct AppManifest {
+    pub appid: str
+    pub name: str
+    pub install_dir: str
+    pub library_path: str
+}
+
+/// Parsed CompatToolMapping entry from config/config.vdf.
+@derive(Eq, Show, std.Json)
+pub struct CompatToolMapEntry {
+    pub appid: str
+    pub tool_name: str
+}
+
+/// Span of a LaunchOptions value inside localconfig.vdf text.
+@derive(Eq, Show)
+pub struct VdfLaunchSpan {
+    pub appid: str
+    pub value_start: u64
+    pub value_end: u64
+    pub current_value: str
+}
+
+/// Unescape Valve text VDF quoted string contents.
+pub fn vdf_unescape(s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len())
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '\\' && i + 1 < bytes.len() {
+            let nxt = bytes[i + 1]
+            match nxt {
+                '"' => out.push_byte('"')
+                '\\' => out.push_byte('\\')
+                'n' => out.push_byte('\n')
+                't' => out.push_byte('\t')
+                _ => {
+                    out.push_byte('\\')
+                    out.push_byte(nxt)
+                }
+            }
+            i += 2
+        } else {
+            out.push_byte(b)
+            i += 1
+        }
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+/// Escape text for writing inside a Valve text VDF quoted string.
+pub fn vdf_escape(s: str) -> str {
+    let bytes: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(bytes.len() + 8)
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b == '\\' || b == '"' {
+            out.push_byte('\\')
+        }
+        out.push_byte(b)
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+/// Extract library paths from libraryfolders.vdf text.
+pub fn parse_library_folders_vdf(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = text.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if extract_vdf_kv_value(line, "path") is .Some(val) {
+            let clean = vdf_unescape(val)
+            if !clean.is_empty() && !vec_has_str(out.view_of(), clean) {
+                out.push(clean)
+            }
+        }
+    }
+    out
+}
+
+/// Extract value from a single `"key"   "value"` VDF line (case-insensitive key match).
+pub fn extract_vdf_kv_value(line: str, want_key: str) -> Option<str> {
+    let bytes: [u8] = line
+    let n = bytes.len()
+    let i: u64 = 0
+    while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+    if i >= n || bytes[i] != '"' { return .None }
+    let k_start = i + 1
+    i += 1
+    while i < n && bytes[i] != '"' {
+        if bytes[i] == '\\' && i + 1 < n { i += 2 } else { i += 1 }
+    }
+    if i >= n { return .None }
+    let key = std.text.from_utf8_slice(bytes[k_start..i]) catch { _ => return .None }
+    if to_ascii_lower(key) != to_ascii_lower(want_key) {
+        return .None
+    }
+    i += 1
+    while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1 }
+    if i >= n || bytes[i] != '"' { return .None }
+    let v_start = i + 1
+    i += 1
+    while i < n && bytes[i] != '"' {
+        if bytes[i] == '\\' && i + 1 < n { i += 2 } else { i += 1 }
+    }
+    if i >= n { return .None }
+    let val = std.text.from_utf8_slice(bytes[v_start..i]) catch { _ => return .None }
+    .Some(val)
+}
+
+/// Parse an appmanifest_<APPID>.acf file.
+pub fn parse_appmanifest(text: str, library_path: str) -> Option<AppManifest> {
+    let appid = ""
+    let name = ""
+    let install_dir = ""
+    let lines = text.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if extract_vdf_kv_value(line, "appid") is .Some(v) {
+            appid = normalize_appid(v)
+        } else if extract_vdf_kv_value(line, "name") is .Some(v) {
+            name = vdf_unescape(v)
+        } else if extract_vdf_kv_value(line, "installdir") is .Some(v) {
+            install_dir = vdf_unescape(v)
+        }
+    }
+    if appid.is_empty() || install_dir.is_empty() {
+        return .None
+    }
+    .Some(AppManifest { appid, name, install_dir, library_path: library_path.clone() })
+}
+
+/// Parse CompatToolMapping entries from Steam config/config.vdf.
+pub fn parse_compat_tool_mapping(text: str) -> Vec<CompatToolMapEntry> {
+    let out: Vec<CompatToolMapEntry> = []
+    let lines = text.replace("\r\n", "\n").split("\n")
+    let in_compat: bool = false
+    let compat_depth: u64 = 0
+    let depth: u64 = 0
+    let cur_appid = ""
+    let pending_key = ""
+    for raw in move lines {
+        let line = raw.trim()
+        if line == "{" {
+            depth += 1
+            if !in_compat && to_ascii_lower(pending_key) == "compattoolmapping" {
+                in_compat = true
+                compat_depth = depth
+            } else if in_compat && depth == compat_depth + 1 {
+                let norm = normalize_appid(pending_key)
+                cur_appid = norm
+            }
+            pending_key = ""
+            continue
+        }
+        if line == "}" {
+            if in_compat && depth == compat_depth + 1 {
+                cur_appid = ""
+            } else if in_compat && depth == compat_depth {
+                in_compat = false
+            }
+            if depth > 0 { depth -= 1 }
+            pending_key = ""
+            continue
+        }
+        if in_compat && !cur_appid.is_empty() && depth == compat_depth + 1 {
+            if extract_vdf_kv_value(line, "name") is .Some(tool) {
+                out.push(CompatToolMapEntry { appid: cur_appid.clone(), tool_name: vdf_unescape(tool) })
+            }
+            continue
+        }
+        // Single-quoted key header line `"CompatToolMapping"` or `"1091500"`.
+        let b: [u8] = line
+        if b.len() >= 2 && b[0] == '"' && b[b.len() - 1] == '"' {
+            let inner = std.text.from_utf8_slice(b[1..(b.len() - 1)]) catch { _ => "" }
+            pending_key = inner
+        }
+    }
+    out
+}
+
+/// Tokenize text VDF and locate LaunchOptions spans under Software/Valve/Steam/Apps/<APPID>.
+pub fn find_launch_option_spans(text: str) -> Vec<VdfLaunchSpan> {
+    let spans: Vec<VdfLaunchSpan> = []
+    let b: [u8] = text
+    let n = b.len()
+    let i: u64 = 0
+    let path: Vec<str> = []
+    let last_token = ""
+    let has_pending_key: bool = false
+    let pending_key = ""
+    while i < n {
+        let ch = b[i]
+        if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+            i += 1
+            continue
+        }
+        if ch == '/' && i + 1 < n && b[i + 1] == '/' {
+            while i < n && b[i] != '\n' { i += 1 }
+            continue
+        }
+        if ch == '{' {
+            if has_pending_key {
+                path.push(to_ascii_lower(pending_key))
+                has_pending_key = false
+            } else {
+                path.push(to_ascii_lower(last_token))
+            }
+            last_token = ""
+            i += 1
+            continue
+        }
+        if ch == '}' {
+            if path.len() > 0 {
+                let _ = path.pop() catch { _ => "" }
+            }
+            has_pending_key = false
+            last_token = ""
+            i += 1
+            continue
+        }
+        if ch == '"' {
+            let val_start = i + 1
+            i += 1
+            while i < n {
+                if b[i] == '\\' && i + 1 < n {
+                    i += 2
+                    continue
+                }
+                if b[i] == '"' { break }
+                i += 1
+            }
+            let val_end = i
+            if i < n { i += 1 }
+            let tok = std.text.from_utf8_slice(b[val_start..val_end]) catch { _ => "" }
+            if has_pending_key {
+                // We have a (key, value) pair inside `path`.
+                if path.len() == 5
+                    && path[0] == "userlocalconfigstore"
+                    && path[1] == "software"
+                    && path[2] == "valve"
+                    && path[3] == "steam"
+                    && path[4] == "apps"
+                {
+                    // Not inside appid yet.
+                }
+                if path.len() == 5
+                    && path[0] == "software"
+                    && path[1] == "valve"
+                    && path[2] == "steam"
+                    && path[3] == "apps"
+                {
+                    if to_ascii_lower(pending_key) == "launchoptions" {
+                        let aid = normalize_appid(path[4])
+                        if !aid.is_empty() {
+                            spans.push(VdfLaunchSpan {
+                                appid: aid
+                                value_start: val_start
+                                value_end: val_end
+                                current_value: vdf_unescape(tok)
+                            })
+                        }
+                    }
+                } else if path.len() == 6
+                    && path[1] == "software"
+                    && path[2] == "valve"
+                    && path[3] == "steam"
+                    && path[4] == "apps"
+                {
+                    if to_ascii_lower(pending_key) == "launchoptions" {
+                        let aid = normalize_appid(path[5])
+                        if !aid.is_empty() {
+                            spans.push(VdfLaunchSpan {
+                                appid: aid
+                                value_start: val_start
+                                value_end: val_end
+                                current_value: vdf_unescape(tok)
+                            })
+                        }
+                    }
+                }
+                has_pending_key = false
+                last_token = ""
+            } else {
+                pending_key = tok.clone()
+                has_pending_key = true
+                last_token = tok.clone()
+            }
+            continue
+        }
+        i += 1
+    }
+    spans
+}
+
+/// Apply span-accurate edits to LaunchOptions values, preserving every unrelated byte verbatim.
+/// Edits must be non-overlapping and in the same byte coordinate space as `text`.
+pub fn apply_vdf_span_edits(text: str, edits: [(u64, u64, str)]) -> str {
+    if edits.is_empty() {
+        return text.clone()
+    }
+    let sorted: Vec<(u64, u64, str)> = Vec.with_capacity(edits.len())
+    for e in edits {
+        sorted.push(e.clone())
+    }
+    sorted.sort_by { a, b =>
+        if a.0 < b.0 { .Less }
+        else if a.0 > b.0 { .Greater }
+        else { .Equal }
+    }
+    let src: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(src.len() + 256)
+    let cursor: u64 = 0
+    for i in 0..sorted.len() {
+        let start = sorted[i].0
+        let end = sorted[i].1
+        let replacement = sorted[i].2
+        if start < cursor || end < start || end > src.len() {
+            continue
+        }
+        out.push_bytes(src[cursor..start])
+        let escaped = vdf_escape(replacement)
+        out.push_str(escaped)
+        cursor = end
+    }
+    out.push_bytes(src[cursor..src.len()])
+    out.to_str() catch { _ => text.clone() }
+}
+
+/// Parse read-only binary Valve shortcuts.vdf bytes into ShortcutEntry records.
+pub fn parse_shortcuts_vdf_binary(data: [u8]) -> Vec<ShortcutEntry> {
+    let out: Vec<ShortcutEntry> = []
+    let n = data.len()
+    if n < 12 { return out }
+    let i: u64 = 0
+    let depth: u64 = 0
+    let in_entry: bool = false
+    let cur_appid = ""
+    let cur_name = ""
+    let cur_exe = ""
+    let cur_dir = ""
+    let cur_opts = ""
+    while i < n {
+        let tag = data[i]
+        i += 1
+        if tag == 0x08 {
+            if in_entry && depth == 2 {
+                if !cur_name.is_empty() || !cur_exe.is_empty() {
+                    let aid = if !cur_appid.is_empty() {
+                        cur_appid
+                    } else {
+                        compute_shortcut_appid(cur_exe, cur_name)
+                    }
+                    out.push(ShortcutEntry {
+                        appid: aid
+                        app_name: cur_name
+                        exe: cur_exe
+                        start_dir: cur_dir
+                        launch_options: cur_opts
+                    })
+                }
+                in_entry = false
+                cur_appid = ""
+                cur_name = ""
+                cur_exe = ""
+                cur_dir = ""
+                cur_opts = ""
+            }
+            if depth > 0 { depth -= 1 }
+            continue
+        }
+        let key_start = i
+        while i < n && data[i] != 0 { i += 1 }
+        if i >= n { break }
+        let key = to_ascii_lower(std.text.from_utf8_slice(data[key_start..i]) catch { _ => "" })
+        i += 1
+        if tag == 0x00 {
+            depth += 1
+            if depth == 2 {
+                in_entry = true
+                cur_appid = ""
+                cur_name = ""
+                cur_exe = ""
+                cur_dir = ""
+                cur_opts = ""
+            }
+        } else if tag == 0x01 {
+            let v_start = i
+            while i < n && data[i] != 0 { i += 1 }
+            if i >= n { break }
+            let val = std.text.from_utf8_slice(data[v_start..i]) catch { _ => "" }
+            i += 1
+            if in_entry {
+                match key {
+                    "appname" => cur_name = val
+                    "exe" => cur_exe = val
+                    "startdir" => cur_dir = val
+                    "launchoptions" => cur_opts = val
+                    _ => ()
+                }
+            }
+        } else if tag == 0x02 {
+            if i + 4 > n { break }
+            let v: u32 = data[i].to_u32()
+                | (data[i + 1].to_u32() << 8)
+                | (data[i + 2].to_u32() << 16)
+                | (data[i + 3].to_u32() << 24)
+            i += 4
+            if in_entry && key == "appid" && v != 0 {
+                let s = ""
+                std.text.push_u64(mut s, v.to_u64())
+                cur_appid = s
+            }
+        } else if tag == 0x07 {
+            if i + 8 > n { break }
+            i += 8
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Standard CRC32 (IEEE) used to compute fallback Steam shortcut AppIDs.
+@overflow(wrap)
+pub fn crc32_ieee(bytes: [u8]) -> u32 {
+    let crc: u32 = 0xFFFFFFFF
+    for i in 0..bytes.len() {
+        crc = crc ^ bytes[i].to_u32()
+        for _ in 0..8 {
+            if (crc & 1) != 0 {
+                crc = (crc >> 1) ^ 0xEDB88320
+            } else {
+                crc = crc >> 1
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+/// Compute Steam Non-Steam shortcut AppID `(crc32(exe + appname) | 0x80000000)`.
+@overflow(wrap)
+pub fn compute_shortcut_appid(exe: str, app_name: str) -> str {
+    let combined = "${exe}${app_name}"
+    let b: [u8] = combined
+    let id = (crc32_ieee(b) | 0x80000000).to_u64()
+    let s = ""
+    std.text.push_u64(mut s, id)
+    s
+}
+
+/// Compute sanitized target LaunchOptions for steam-auto-sync.
+pub fn compute_synced_launch_options(
+    current: str,
+    is_vr: bool,
+    is_ignored: bool,
+    remove_mode: bool,
+    migrate_cachy: bool,
+    sanitize: bool,
+) -> str {
+    let s = current.trim()
+    if is_ignored {
+        // Strip managed wrappers from ignored runtime/tool AppIDs.
+        return s.replace("steam-auto-run %command%", "")
+            .replace("vr-run %command%", "")
+            .replace("cachy-run %command%", "")
+            .trim()
+    }
+    if remove_mode {
+        return s.replace("steam-auto-run ", "")
+            .replace("vr-run ", "")
+            .replace("cachy-run ", "")
+            .trim()
+    }
+    let work = s
+    if migrate_cachy {
+        work = work.replace("cachy-run %command%", "steam-auto-run %command%")
+        work = work.replace("cachy-run ", "steam-auto-run ")
+    }
+    let desired = if is_vr { "vr-run %command%" } else { "steam-auto-run %command%" }
+    if work.is_empty() {
+        return desired
+    }
+    if is_vr {
+        if work.contains("vr-run") {
+            return work
+        }
+        return work.replace("steam-auto-run %command%", "vr-run %command%")
+    }
+    if sanitize {
+        // Strip retired Proton flags from inline launch options.
+        let tokens = work.split(" ")
+        let kept: Vec<str> = []
+        for t in move tokens {
+            if t.is_empty() { continue }
+            if t.starts_with("PROTON_ENABLE_HDR=")
+                || t.starts_with("PROTON_VKREFLEX=")
+                || t.starts_with("PROTON_MEDIA_USE_GST=")
+                || t.starts_with("PROTON_MEDIA_FORCE_GST=")
+                || t.starts_with("PROTON_ENABLE_MEDIACONV=")
+                || t.starts_with("PROTON_FSR3_UPGRADE=")
+                || t.starts_with("PROTON_VKD3D_HEAP=")
+                || t.starts_with("WINEPULSE_FAST_POLLING=")
+                || t == "RADV_PERFTEST=sam"
+            {
+                continue
+            }
+            kept.push(t)
+        }
+        work = std.text.join(kept, " ")
+    }
+    if work.contains("steam-auto-run") {
+        return work
+    }
+    if work.contains("%command%") {
+        return "steam-auto-run ${work}"
+    }
+    "${work} steam-auto-run %command%"
+}

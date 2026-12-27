@@ -1,0 +1,9 @@
+Package {
+    name: "sap_probe"
+    version: "3.0.0"
+    caps: [.Clock, .Fs, .Env, .Process, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "sap_core" },
+        Dep { name: "sap_db", caps: [.Clock, .Fs, .Stdio] },
+    ]
+}

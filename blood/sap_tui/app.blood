@@ -1,0 +1,272 @@
+namespace sap_tui
+
+@derive(Copy, Eq)
+pub enum Lang {
+    En
+    Ru
+}
+
+@derive(Copy, Eq)
+pub enum Tab {
+    Games
+    Machine
+    Doctor
+    Telemetry
+}
+
+@derive(Copy)
+pub enum Msg {
+    SelectTab(Tab)
+    ToggleLang
+    NextItem
+    PrevItem
+    RequestSync
+    RequestDiff
+    Quit
+}
+
+pub struct TuiState {
+    pub lang: Lang = .En
+    pub tab: Tab = .Games
+    pub selected: u64 = 0
+    pub status_msg: str = ""
+    pub games_lines: Vec<str> = []
+    pub machine_lines: Vec<str> = []
+    pub doctor_lines: Vec<str> = []
+    pub telemetry_lines: Vec<str> = []
+    pub diff_lines: Vec<str> = []
+    pub show_diff: bool = false
+    pub wants_sync: bool = false
+}
+
+pub fn tr(lang: Lang, en: str, ru: str) -> str {
+    match lang {
+        .En => en.clone()
+        .Ru => ru.clone()
+    }
+}
+
+pub fn detect_initial_lang(locale: str) -> Lang {
+    let low = sap_core.to_ascii_lower(locale)
+    if low.starts_with("ru") { .Ru } else { .En }
+}
+
+pub fn build_tui_state(
+    lang: Lang,
+    mf: sap_core.MachineFacts,
+    games: [sap_db.GameRow],
+    recs: [sap_db.RecoveryRow],
+    tel: [sap_db.TelemetryRow],
+    changes: [sap_db.ChangelogRow],
+    doctor_summary: [str],
+) -> TuiState {
+    let s = TuiState { lang }
+    for i in 0..games.len() {
+        let g = games[i]
+        s.games_lines.push("${g.appid}  |  ${g.game_class}  |  ${g.runtime_target}  |  ${g.name}")
+    }
+    if s.games_lines.is_empty() {
+        s.games_lines.push(tr(lang, "No games indexed yet. Press S to run sap db sync.", "Игры ещё не проиндексированы. Нажмите S для sap db sync."))
+    }
+
+    s.machine_lines.push("Kernel:    ${mf.kernel}")
+    s.machine_lines.push("CPU:       ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})")
+    s.machine_lines.push("sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})")
+    s.machine_lines.push("GPU:       ${mf.gpu_name} | pin=${mf.gpu_select_token} | rdna4=${mf.gpu_is_rdna4}")
+    s.machine_lines.push("Mesa:      ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}")
+    s.machine_lines.push("Display:   ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}")
+    s.machine_lines.push("PipeWire:  ${mf.audio_sink_name} (${mf.audio_form_factor.as_str()}, ${mf.pipewire_rate}Hz/${mf.pipewire_quantum})")
+    s.machine_lines.push("Proton:    ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]")
+    s.machine_lines.push("VR:        backend=${mf.vr_backend} | encoder=${mf.vr_encoder_summary} | active=${mf.vr_service_active}")
+    s.machine_lines.push("RADV exp:  ${std.text.join(mf.radv_experimental_common, ",")}")
+    s.machine_lines.push("RADV perf: ${std.text.join(mf.radv_perftest_common, ",")}")
+
+    for i in 0..doctor_summary.len() {
+        s.doctor_lines.push(doctor_summary[i].clone())
+    }
+    if recs.len() > 0 {
+        s.doctor_lines.push("--- Recovery States ---")
+        for i in 0..recs.len() {
+            let r = recs[i]
+            s.doctor_lines.push("AppID ${r.appid}: stage=${r.stage} mode=${r.mode} crashes=${r.consecutive_crashes} (${r.last_crash_reason})")
+        }
+    }
+
+    if tel.is_empty() {
+        s.telemetry_lines.push(tr(lang, "No launch telemetry recorded yet.", "Телеметрия запусков ещё не записана."))
+    } else {
+        for i in 0..tel.len() {
+            let t = tel[i]
+            s.telemetry_lines.push("${t.appid} (${t.game_name}) | ${t.game_class} | resolve=${t.resolve_us}us | dur=${t.elapsed_secs}s | exit=${t.exit_code} | stage=${t.recovery_stage}")
+        }
+    }
+
+    if changes.is_empty() {
+        s.diff_lines.push(tr(lang, "No changelog entries yet.", "Записей изменений пока нет."))
+    } else {
+        for i in 0..changes.len() {
+            let c = changes[i]
+            s.diff_lines.push("[${c.change_kind}] ${c.category}/${c.item_key}: ${c.old_value} -> ${c.new_value}")
+        }
+    }
+    s
+}
+
+pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
+    let title = tr(s.lang, "Steam Auto-Profiler v3.0 (Blood)", "Steam Auto-Profiler v3.0 (Blood)")
+    let t_games = tr(s.lang, "1 Games", "1 Игры")
+    let t_mach = tr(s.lang, "2 Machine DB", "2 База ПК")
+    let t_doc = tr(s.lang, "3 Doctor", "3 Доктор")
+    let t_tel = tr(s.lang, "4 Telemetry", "4 Телеметрия")
+    let lang_badge = match s.lang { .En => "EN", .Ru => "RU" }
+
+    v.col(tui.Box { width: .Fill, height: .Fill, padding: .all(1), gap: 1 }) { mut v =>
+        v.row(tui.Box { width: .Fill, gap: 2 }) { mut v =>
+            v.text(title, .{ bold: true })
+            v.text("[${lang_badge}]", .{ dim: true })
+        }
+        v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
+            v.button("tab_games", t_games, .SelectTab(.Games))
+            v.button("tab_machine", t_mach, .SelectTab(.Machine))
+            v.button("tab_doctor", t_doc, .SelectTab(.Doctor))
+            v.button("tab_tel", t_tel, .SelectTab(.Telemetry))
+            v.button("btn_lang", tr(s.lang, "L Lang", "L Язык"), .ToggleLang)
+            v.button("btn_diff", tr(s.lang, "D Diff", "D Diff"), .RequestDiff)
+            v.button("btn_quit", tr(s.lang, "Q Quit", "Q Выход"), .Quit)
+        }
+        v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+            if s.show_diff {
+                v.text(tr(s.lang, "machine.db Changelog", "Журнал изменений machine.db"), .{ bold: true })
+                let limit = std.num.min(s.diff_lines.len(), 20u64)
+                for i in 0..limit {
+                    v.text(s.diff_lines[i], .{})
+                }
+            } else {
+                match s.tab {
+                    .Games => {
+                        v.text(tr(s.lang, "Indexed Games & Classifications", "Индексированные игры и классификация"), .{ bold: true })
+                        let limit = std.num.min(s.games_lines.len(), 20u64)
+                        for i in 0..limit {
+                            let prefix = if i == s.selected { "> " } else { "  " }
+                            v.text("${prefix}${s.games_lines[i]}", .{ bold: i == s.selected })
+                        }
+                    }
+                    .Machine => {
+                        v.text(tr(s.lang, "Live Machine Knowledge DB", "Локальная база знаний ПК"), .{ bold: true })
+                        for i in 0..s.machine_lines.len() {
+                            v.text(s.machine_lines[i], .{})
+                        }
+                    }
+                    .Doctor => {
+                        v.text(tr(s.lang, "System Readiness & Recovery", "Готовность системы и восстановление"), .{ bold: true })
+                        let limit = std.num.min(s.doctor_lines.len(), 20u64)
+                        for i in 0..limit {
+                            v.text(s.doctor_lines[i], .{})
+                        }
+                    }
+                    .Telemetry => {
+                        v.text(tr(s.lang, "Recent Launch Telemetry", "История телеметрии запусков"), .{ bold: true })
+                        let limit = std.num.min(s.telemetry_lines.len(), 20u64)
+                        for i in 0..limit {
+                            v.text(s.telemetry_lines[i], .{})
+                        }
+                    }
+                }
+            }
+        }
+        let footer = tr(
+            s.lang,
+            "1-4: Tabs | j/k: Select | L: EN/RU | D: DB Diff | Q: Quit",
+            "1-4: Вкладки | j/k: Выбор | L: EN/RU | D: Diff БД | Q: Выход",
+        )
+        v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
+    }
+}
+
+pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
+    match msg {
+        .SelectTab(tab) => {
+            s.tab = tab
+            s.show_diff = false
+            .Redraw
+        }
+        .ToggleLang => {
+            s.lang = match s.lang { .En => .Ru, .Ru => .En }
+            s.status_msg = tr(s.lang, "Switched language to English.", "Язык переключён на русский.")
+            .Redraw
+        }
+        .NextItem => {
+            if s.selected + 1 < s.games_lines.len() {
+                s.selected += 1
+            }
+            .Redraw
+        }
+        .PrevItem => {
+            if s.selected > 0 {
+                s.selected -= 1
+            }
+            .Redraw
+        }
+        .RequestSync => {
+            s.wants_sync = true
+            s.status_msg = tr(s.lang, "Run `sap db sync` to refresh machine.db.", "Запустите `sap db sync` для обновления machine.db.")
+            .Redraw
+        }
+        .RequestDiff => {
+            s.show_diff = !s.show_diff
+            .Redraw
+        }
+        .Quit => .Quit
+    }
+}
+
+pub fn on_key(ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) || tui.matches_chord(tui.chord('Q', 0), ev) {
+        .Quit
+    } else {
+        .None
+    }
+}
+
+pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
+    if tui.matches_chord(tui.chord('q', 0), ev) || tui.matches_chord(tui.chord('Q', 0), ev) {
+        return .Quit
+    }
+    if tui.matches_chord(tui.chord('l', 0), ev) || tui.matches_chord(tui.chord('L', 0), ev) {
+        return update(mut s, .ToggleLang)
+    }
+    if tui.matches_chord(tui.chord('d', 0), ev) || tui.matches_chord(tui.chord('D', 0), ev) {
+        return update(mut s, .RequestDiff)
+    }
+    if tui.matches_chord(tui.chord('1', 0), ev) { return update(mut s, .SelectTab(.Games)) }
+    if tui.matches_chord(tui.chord('2', 0), ev) { return update(mut s, .SelectTab(.Machine)) }
+    if tui.matches_chord(tui.chord('3', 0), ev) { return update(mut s, .SelectTab(.Doctor)) }
+    if tui.matches_chord(tui.chord('4', 0), ev) { return update(mut s, .SelectTab(.Telemetry)) }
+    if tui.matches_chord(tui.chord('j', 0), ev) { return update(mut s, .NextItem) }
+    if tui.matches_chord(tui.chord('k', 0), ev) { return update(mut s, .PrevItem) }
+    if tui.matches_chord(tui.chord('s', 0), ev) || tui.matches_chord(tui.chord('S', 0), ev) {
+        return update(mut s, .RequestSync)
+    }
+    .None
+}
+
+/// Run the interactive terminal UI (requires a real TTY).
+pub fn run_tui(mut state: TuiState) -> u8 needs { std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup } {
+    let config = tui.RunConfig { title: "Steam Auto-Profiler v3.0" }
+    let rt = tui.Runtime.new<Msg>(100, 32, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(16)
+    defer std.sync.Channel.release(inbox)
+    let status = tui.run(
+        mut rt,
+        mut state,
+        config,
+        wake,
+        inbox,
+        { mut s, mut v => draw(s, mut v) },
+        { mut s, move msg => update(mut s, msg) },
+        { mut s, ev, _ => on_event(mut s, ev) },
+    )
+    if status == 0 { 0 } else { 1 }
+}

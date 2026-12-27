@@ -1,0 +1,180 @@
+namespace sap_core
+
+/// Classify a game strictly following the 5-tier precedence rule:
+/// 1. competitive-anticheat
+/// 2. vr
+/// 3. native-fsr4 / native-fsr
+/// 4. legacy-upscaler
+/// 5. standard
+pub fn classify_game_from_files(
+    reg: RulesRegistry,
+    appid: str,
+    name: str,
+    rel_files: [str],
+    launch_options: str,
+    shortcut_is_vr: bool,
+) -> GameFacts {
+    let g = GameFacts {
+        appid: appid.clone()
+        name: name.clone()
+        runtime_target: .Proton
+    }
+    let rule_opt = find_app_rule(reg, appid)
+    if rule_opt is .Some(rule) {
+        if g.name.is_empty() && !rule.name.is_empty() {
+            g.name = rule.name.clone()
+        }
+        if rule.builtin_binaural {
+            g.builtin_binaural = true
+        }
+        if rule.engine == "ue" {
+            g.engine_ue = true
+        }
+        if rule.engine == "godot" {
+            g.engine_godot = true
+        }
+        if rule.native_linux_preferred {
+            g.runtime_target = .Native
+        }
+    }
+
+    if vec_has_str(reg.anticheat_appids.view_of(), appid) {
+        g.has_anticheat_files = true
+        g.anticheat_detail = "registry-appid"
+    }
+    if vec_has_str(reg.tool_or_2d_extra_appids.view_of(), appid) {
+        g.is_tool_or_2d = true
+    }
+
+    let has_exe: bool = false
+    let has_elf_bin: bool = false
+    let has_vr_file: bool = false
+    let upscaler_badges: Vec<str> = []
+
+    for i in 0..rel_files.len() {
+        let low = to_ascii_lower(rel_files[i])
+        let base = basename_lower(low)
+
+        if base.ends_with(".exe") { has_exe = true }
+        if base.ends_with(".x86_64") || base == "dota2" { has_elf_bin = true }
+
+        // Anti-cheat detection.
+        if base.contains("easyanticheat") || base.contains("start_protected_game") || base == "eac_launcher.exe"
+            || base.contains("beclient") || base.contains("battleye") || base == "beservice_x64.exe"
+            || base.contains("ricochet") || base.contains("ace-base") || base.contains("gameguard")
+            || base.contains("xigncode") || base.contains("npggnt") || base.contains("vanguard")
+            || base.contains("equ8") || base.contains("libeasyanticheat.so") || base.contains("beclient_x64.so")
+        {
+            g.has_anticheat_files = true
+            if g.anticheat_detail.is_empty() {
+                g.anticheat_detail = base.clone()
+            }
+        }
+
+        // VR detection.
+        if base == "openvr_api.dll" || base == "openvr_api.so"
+            || base == "openxr_loader.dll" || base.starts_with("libopenxr_loader.so")
+            || base.ends_with(".vrmanifest")
+        {
+            has_vr_file = true
+        }
+
+        // Native FSR 3.1+ / FSR 4 detection.
+        if base.starts_with("amd_fidelityfx_upscaler_") || base == "amdxcffx64.dll"
+            || base.starts_with("amd_fidelityfx_dx12") || base.starts_with("amd_fidelityfx_vk")
+        {
+            g.has_fsr31_or_4 = true
+            vec_push_unique(mut upscaler_badges, "FSR 3.1/4")
+        }
+
+        // Native Frame Generation detection.
+        if base.starts_with("amd_fidelityfx_framegeneration")
+            || base.starts_with("ffx_fsr3fg")
+            || base.starts_with("ffx_frameinterpolation")
+            || base.starts_with("nvngx_dlssg")
+            || base.starts_with("sl.dlss_g")
+            || base.starts_with("libxefg")
+            || base.starts_with("xefg")
+        {
+            g.has_native_fg = true
+        }
+
+        // Legacy upscalers & Reflex / Streamline.
+        if base.starts_with("nvngx_dlss") && !base.starts_with("nvngx_dlssg") {
+            g.has_dlss = true
+            g.has_legacy_upscaler = true
+            vec_push_unique(mut upscaler_badges, "DLSS")
+        }
+        if base.starts_with("libxess") {
+            g.has_xess = true
+            g.has_legacy_upscaler = true
+            vec_push_unique(mut upscaler_badges, "XeSS")
+        }
+        if base == "sl.interposer.dll" {
+            g.has_legacy_upscaler = true
+            g.has_reflex = true
+            vec_push_unique(mut upscaler_badges, "Streamline")
+        }
+        if base == "sl.reflex.dll" {
+            g.has_reflex = true
+        }
+        if base.starts_with("ffx_fsr2") || base.starts_with("ffx_fsr3") {
+            g.has_legacy_upscaler = true
+            vec_push_unique(mut upscaler_badges, "FSR2/3")
+        }
+
+        // Engine signatures.
+        if base.ends_with("-win64-shipping.exe")
+            || low.contains("engine/binaries/win64")
+            || base.ends_with(".ucas")
+            || base.ends_with(".utoc")
+            || (base.starts_with("pakchunk") && base.ends_with(".pak"))
+            || base.ends_with("-windowsnoeditor.pak")
+            || base.ends_with("-windowsclient.pak")
+        {
+            g.engine_ue = true
+        }
+        if base.ends_with(".pck") || base.contains("godot") {
+            g.engine_godot = true
+        }
+    }
+
+    if !has_exe && has_elf_bin {
+        g.runtime_target = .Native
+    }
+
+    let opts_low = to_ascii_lower(launch_options)
+    let opts_vr = opts_low.contains("vr-run") || opts_low.contains(" -vr") || opts_low.contains(" --vr")
+    let not_vr = if rule_opt is .Some(rule) { rule.not_vr } else { false }
+    g.is_vr = !not_vr && (has_vr_file || shortcut_is_vr || opts_vr)
+
+    if upscaler_badges.len() > 0 {
+        g.upscaler_info = std.text.join(upscaler_badges, " + ")
+    }
+
+    // Strict 5-tier priority resolution.
+    if g.has_anticheat_files {
+        g.game_class = .CompetitiveAnticheat
+    } else if g.is_vr {
+        g.game_class = .Vr
+    } else if g.has_fsr31_or_4 {
+        g.game_class = .NativeFsr4
+    } else if g.has_legacy_upscaler {
+        g.game_class = .LegacyUpscaler
+    } else {
+        g.game_class = .Standard
+    }
+    g
+}
+
+priv fn basename_lower(path_low: str) -> str {
+    let b: [u8] = path_low
+    let i = b.len()
+    while i > 0 {
+        if b[i - 1] == '/' || b[i - 1] == '\\' {
+            return path_low[i..b.len()].clone()
+        }
+        i -= 1
+    }
+    path_low.clone()
+}

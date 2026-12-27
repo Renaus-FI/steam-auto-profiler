@@ -1,0 +1,198 @@
+namespace sap_probe
+
+/// Extracted RADV token lists from ELF binary string tables (64-bit & 32-bit).
+@derive(Show, std.Json)
+pub struct RadvElfCaps {
+    pub experimental_64: Vec<str> = []
+    pub experimental_32: Vec<str> = []
+    pub experimental_common: Vec<str> = []
+    pub perftest_64: Vec<str> = []
+    pub perftest_32: Vec<str> = []
+    pub perftest_common: Vec<str> = []
+    pub debug_common: Vec<str> = []
+    pub has_transfer_queue_driconf: bool = false
+    pub ok_64: bool = false
+    pub ok_32: bool = false
+}
+
+/// Fast SIMD byte-sequence finder using std.simd.u8x32 on the first byte.
+pub fn simd_find_slice(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let hlen = haystack.len()
+    let nlen = needle.len()
+    if nlen == 0 || nlen > hlen || from + nlen > hlen {
+        return .None
+    }
+    let first = needle[0]
+    let limit = hlen - nlen + 1
+    let i = from
+    while i < limit {
+        let hit = sap_core.simd_find_byte(haystack[0..limit], i, first)
+        if hit >= limit {
+            return .None
+        }
+        let matched: bool = true
+        for k in 1..nlen {
+            if haystack[hit + k] != needle[k] {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            return .Some(hit)
+        }
+        i = hit + 1
+    }
+    .None
+}
+
+/// Check if an exact NUL-terminated C string exists in ELF binary bytes.
+pub fn elf_has_cstring(data: [u8], token: str) -> bool {
+    let tb: [u8] = token
+    let needle = std.bytes.Bytes.with_capacity(tb.len() + 2)
+    needle.push_byte(0)
+    needle.push_bytes(tb)
+    needle.push_byte(0)
+    simd_find_slice(data, needle.view_of(), 0) is .Some(_)
+}
+
+/// Extract tokens dynamically from a Mesa libvulkan_radeon.so ELF image.
+pub fn scan_radv_elf_bytes(data: [u8]) -> (Vec<str>, Vec<str>, Vec<str>, bool) {
+    let exp_candidates = ["video_decode", "video_encode", "hic", "bfloat16", "msrtss", "transfer_queue"]
+    let perf_candidates = [
+        "localbos", "dccmsaa", "cswave32", "pswave32", "gewave32", "nosam",
+        "rtwave64", "dmashaders", "nircache", "nogttspill", "rtcps",
+        "lowlatencydec", "lowlatencyenc", "transfer_queue",
+    ]
+    let dbg_candidates = [
+        "nofastclears", "nodcc", "nocachecompat", "nocache", "shaderstats", "nohiz",
+        "allbos", "spirv", "syncshaders", "preoptir", "startup", "checkir",
+        "nobinning", "nongg", "metashaders", "llvm", "hang", "noumr", "nodisplaydcc",
+        "nogpl", "nort", "nomeshshader", "noeso", "bvh4", "novideo", "validatevas",
+        "dumpibs", "nosmemmitigation", "fullsync", "notmz", "noheap",
+    ]
+
+    let exp_out: Vec<str> = []
+    let perf_out: Vec<str> = []
+    let dbg_out: Vec<str> = []
+
+    // Dynamic window scan around RADV_EXPERIMENTAL to verify the driver actually reads it.
+    let anchor: [u8] = "RADV_EXPERIMENTAL"
+    let has_exp_env = simd_find_slice(data, anchor, 0) is .Some(_)
+    if has_exp_env {
+        for tok in exp_candidates {
+            if elf_has_cstring(data, tok) {
+                sap_core.vec_push_unique(mut exp_out, tok)
+            }
+        }
+    }
+    let pt_anchor: [u8] = "RADV_PERFTEST"
+    let has_pt_env = simd_find_slice(data, pt_anchor, 0) is .Some(_)
+    if has_pt_env {
+        for tok in perf_candidates {
+            if elf_has_cstring(data, tok) {
+                sap_core.vec_push_unique(mut perf_out, tok)
+            }
+        }
+    }
+    for tok in dbg_candidates {
+        if elf_has_cstring(data, tok) {
+            sap_core.vec_push_unique(mut dbg_out, tok)
+        }
+    }
+    let has_tq_driconf = elf_has_cstring(data, "radv_enable_transfer_queue")
+    (exp_out, perf_out, dbg_out, has_tq_driconf)
+}
+
+priv fn intersect_vecs(a: [str], b: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..a.len() {
+        if sap_core.vec_has_str(b, a[i]) {
+            sap_core.vec_push_unique(mut out, a[i].clone())
+        }
+    }
+    out
+}
+
+/// Read both 64-bit and 32-bit libvulkan_radeon.so and compute their verified intersection.
+pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.Fs } {
+    let caps = RadvElfCaps {}
+    let exp64: Vec<str> = []
+    let perf64: Vec<str> = []
+    let dbg64: Vec<str> = []
+    let tq64: bool = false
+
+    let data64 = std.sys.Fs.read(path64) catch { _ => [] }
+    if data64.len() > 0 {
+        let (e64, p64, d64, t64) = scan_radv_elf_bytes(data64.view_of())
+        exp64 = e64
+        perf64 = p64
+        dbg64 = d64
+        tq64 = t64
+        caps.ok_64 = true
+    }
+
+    let exp32: Vec<str> = []
+    let perf32: Vec<str> = []
+    let dbg32: Vec<str> = []
+    let tq32: bool = false
+
+    let data32 = std.sys.Fs.read(path32) catch { _ => [] }
+    if data32.len() > 0 {
+        let (e32, p32, d32, t32) = scan_radv_elf_bytes(data32.view_of())
+        exp32 = e32
+        perf32 = p32
+        dbg32 = d32
+        tq32 = t32
+        caps.ok_32 = true
+    }
+
+    if caps.ok_64 && caps.ok_32 {
+        caps.experimental_common = intersect_vecs(exp64.view_of(), exp32.view_of())
+        caps.perftest_common = intersect_vecs(perf64.view_of(), perf32.view_of())
+        caps.debug_common = intersect_vecs(dbg64.view_of(), dbg32.view_of())
+        caps.has_transfer_queue_driconf = tq64 && tq32
+    } else if caps.ok_64 {
+        caps.experimental_common = exp64.clone()
+        caps.perftest_common = perf64.clone()
+        caps.debug_common = dbg64.clone()
+        caps.has_transfer_queue_driconf = tq64
+    }
+    caps.experimental_64 = exp64
+    caps.experimental_32 = exp32
+    caps.perftest_64 = perf64
+    caps.perftest_32 = perf32
+    caps
+}
+
+test "elf_radv scans synthetic ELF bytes using SIMD" {
+    provide { std.sys.MemFs } {
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([0x7f, 'E', 'L', 'F', 0])
+        b.push_str("RADV_EXPERIMENTAL")
+        b.push_byte(0)
+        b.push_str("RADV_PERFTEST")
+        b.push_byte(0)
+        b.push_str("video_decode")
+        b.push_byte(0)
+        b.push_str("hic")
+        b.push_byte(0)
+        b.push_str("localbos")
+        b.push_byte(0)
+        b.push_str("noheap")
+        b.push_byte(0)
+        b.push_str("radv_enable_transfer_queue")
+        b.push_byte(0)
+        let bytes = std.bytes.Bytes.into_vec(move b)
+        std.sys.Fs.make_dir_all("/usr/lib")?
+        std.sys.Fs.make_dir_all("/usr/lib32")?
+        std.sys.Fs.write("/usr/lib/libvulkan_radeon.so", bytes.clone())?
+        std.sys.Fs.write("/usr/lib32/libvulkan_radeon.so", bytes)?
+        let caps = probe_radv_elf("/usr/lib/libvulkan_radeon.so", "/usr/lib32/libvulkan_radeon.so")
+        assert caps.ok_64 && caps.ok_32
+        assert sap_core.vec_has_str(caps.experimental_common.view_of(), "video_decode")
+        assert sap_core.vec_has_str(caps.experimental_common.view_of(), "hic")
+        assert sap_core.vec_has_str(caps.perftest_common.view_of(), "localbos")
+        assert sap_core.vec_has_str(caps.debug_common.view_of(), "noheap")
+        assert caps.has_transfer_queue_driconf
+    }
+}

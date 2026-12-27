@@ -1,0 +1,53 @@
+namespace sap_db
+
+test "in-memory machine.db schema, diffs, games, telemetry, and recovery round-trip" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        let c1 = upsert_package("mesa-git", "27.0.0-1", 1000, 1000)?
+        assert c1
+        let c2 = upsert_package("mesa-git", "27.0.0-1", 1000, 1005)?
+        assert !c2
+        let c3 = upsert_package("mesa-git", "27.0.1-1", 1010, 1010)?
+        assert c3
+
+        upsert_driver_cap("radv_experimental", "video_decode", true, true, "elf", 1010)?
+        upsert_proton_build("proton-cachyos-slr", "/opt/proton", "Proton CachyOS", "11.0-20261204-slr", "gcc", true, "PROTON_SPATIAL_SOUND", 1010)?
+        upsert_hardware("gpu", "card1", "{}", "Sample GPU", 1010)?
+
+        let gf = sap_core.GameFacts {
+            appid: "1091500"
+            name: "Sample Game"
+            runtime_target: .Proton
+            game_class: .NativeFsr4
+            has_fsr31_or_4: true
+        }
+        upsert_game(gf, 1010)?
+        let loaded = load_game_facts("1091500")?
+        assert loaded is .Some(g) && g.game_class == .NativeFsr4
+
+        let mf = sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }
+        save_machine_facts(mf, 1010)?
+        let loaded_mf = load_machine_facts()?
+        assert loaded_mf is .Some(m) && m.display_hz == 240
+
+        let rs = sap_core.RecoveryState {
+            appid: "1091500", stage: 1, mode: .SafeLayers, consecutive_crashes: 1
+            recorded_proton_version: "11.0-20261204-slr", recorded_mesa_version: "27.0.0-1"
+            recorded_epoch: 1010,
+        }
+        save_recovery_state(rs, 1010)?
+        let loaded_rs = load_recovery_state("1091500")?
+        assert loaded_rs.stage == 1
+        assert loaded_rs.mode == .SafeLayers
+
+        record_launch_telemetry("1091500", "Sample Game", "native-fsr4", 420, 180, 0, false, "", 1, 1200)?
+        let tel = list_telemetry(10)?
+        assert tel.len() == 1
+
+        let diff = list_changelog(10)?
+        assert diff.len() >= 4
+        let json = format_db_inspect_json("packages")?
+        assert json.contains("mesa-git")
+        assert json.contains("27.0.1-1")
+    }
+}

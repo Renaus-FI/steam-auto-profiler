@@ -1,0 +1,422 @@
+namespace sap_db
+
+pub fn record_changelog(
+    category: str,
+    item_key: str,
+    change_kind: str,
+    old_value: str,
+    new_value: str,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO changelog(category, item_key, change_kind, old_value, new_value, changed_at)
+        VALUES($category, $item_key, $change_kind, $old_value, $new_value, $now_s)
+    """.exec()?
+}
+
+pub fn upsert_package(
+    name: str,
+    version: str,
+    build_date: i64,
+    now_s: i64,
+) -> bool needs { sql.Db } fails { sql.Error } {
+    let prev = sql"SELECT name, version, build_date, updated_at FROM packages WHERE name = $name".query_opt<PackageRow>()?
+    let changed: bool = false
+    match prev {
+        .None => {
+            record_changelog("package", name, "added", "", version, now_s)?
+            changed = true
+        }
+        .Some(p) => {
+            if p.version != version {
+                record_changelog("package", name, "updated", p.version, version, now_s)?
+                changed = true
+            }
+        }
+    }
+    let _ = sql"""
+        INSERT INTO packages(name, version, build_date, updated_at) VALUES($name, $version, $build_date, $now_s)
+        ON CONFLICT(name) DO UPDATE SET version = excluded.version, build_date = excluded.build_date, updated_at = excluded.updated_at
+    """.exec()?
+    changed
+}
+
+pub fn upsert_driver_cap(
+    kind: str,
+    token: str,
+    bit64: bool,
+    bit32: bool,
+    source: str,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let b64: i64 = if bit64 { 1 } else { 0 }
+    let b32: i64 = if bit32 { 1 } else { 0 }
+    let prev = sql"SELECT kind, token, bit64, bit32, source, updated_at FROM driver_caps WHERE kind = $kind AND token = $token".query_opt<DriverCapRow>()?
+    match prev {
+        .None => record_changelog("driver_cap", "${kind}:${token}", "added", "", "64=${b64},32=${b32}", now_s)?
+        .Some(p) => {
+            if p.bit64 != b64 || p.bit32 != b32 {
+                record_changelog("driver_cap", "${kind}:${token}", "updated", "64=${p.bit64},32=${p.bit32}", "64=${b64},32=${b32}", now_s)?
+            }
+        }
+    }
+    let _ = sql"""
+        INSERT INTO driver_caps(kind, token, bit64, bit32, source, updated_at)
+        VALUES($kind, $token, $b64, $b32, $source, $now_s)
+        ON CONFLICT(kind, token) DO UPDATE SET bit64 = excluded.bit64, bit32 = excluded.bit32, source = excluded.source, updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn clear_driver_caps_by_kind(kind: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM driver_caps WHERE kind = $kind".exec()?
+}
+
+pub fn upsert_proton_build(
+    slot_name: str,
+    install_path: str,
+    display_name: str,
+    version: str,
+    toolchain: str,
+    is_slr: bool,
+    env_switches: str,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let slr: i64 = if is_slr { 1 } else { 0 }
+    let prev = sql"SELECT slot_name, install_path, display_name, version, toolchain, is_slr, env_switches, updated_at FROM proton_builds WHERE slot_name = $slot_name".query_opt<ProtonBuildRow>()?
+    match prev {
+        .None => record_changelog("proton", slot_name, "added", "", version, now_s)?
+        .Some(p) => {
+            if p.version != version || p.toolchain != toolchain {
+                record_changelog("proton", slot_name, "updated", "${p.version} (${p.toolchain})", "${version} (${toolchain})", now_s)?
+            }
+        }
+    }
+    let _ = sql"""
+        INSERT INTO proton_builds(slot_name, install_path, display_name, version, toolchain, is_slr, env_switches, updated_at)
+        VALUES($slot_name, $install_path, $display_name, $version, $toolchain, $slr, $env_switches, $now_s)
+        ON CONFLICT(slot_name) DO UPDATE SET
+            install_path = excluded.install_path,
+            display_name = excluded.display_name,
+            version = excluded.version,
+            toolchain = excluded.toolchain,
+            is_slr = excluded.is_slr,
+            env_switches = excluded.env_switches,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn upsert_hardware(
+    category: str,
+    item_key: str,
+    value_json: str,
+    summary: str,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let prev = sql"SELECT category, item_key, value_json, summary, updated_at FROM hardware WHERE category = $category AND item_key = $item_key".query_opt<HardwareRow>()?
+    match prev {
+        .None => record_changelog("hardware", "${category}:${item_key}", "added", "", summary, now_s)?
+        .Some(p) => {
+            if p.summary != summary {
+                record_changelog("hardware", "${category}:${item_key}", "updated", p.summary, summary, now_s)?
+            }
+        }
+    }
+    let _ = sql"""
+        INSERT INTO hardware(category, item_key, value_json, summary, updated_at)
+        VALUES($category, $item_key, $value_json, $summary, $now_s)
+        ON CONFLICT(category, item_key) DO UPDATE SET
+            value_json = excluded.value_json,
+            summary = excluded.summary,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn upsert_game(g: sap_core.GameFacts, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let is_ns: i64 = if g.is_non_steam { 1 } else { 0 }
+    let rt = g.runtime_target.as_str()
+    let gc = g.game_class.as_str()
+    let ac: i64 = if g.has_anticheat_files { 1 } else { 0 }
+    let vr: i64 = if g.is_vr { 1 } else { 0 }
+    let f4: i64 = if g.has_fsr31_or_4 { 1 } else { 0 }
+    let leg: i64 = if g.has_legacy_upscaler { 1 } else { 0 }
+    let dlss: i64 = if g.has_dlss { 1 } else { 0 }
+    let xess: i64 = if g.has_xess { 1 } else { 0 }
+    let refx: i64 = if g.has_reflex { 1 } else { 0 }
+    let nfg: i64 = if g.has_native_fg { 1 } else { 0 }
+    let ue: i64 = if g.engine_ue { 1 } else { 0 }
+    let gd: i64 = if g.engine_godot { 1 } else { 0 }
+    let t2d: i64 = if g.is_tool_or_2d { 1 } else { 0 }
+    let bin: i64 = if g.builtin_binaural { 1 } else { 0 }
+    let _ = sql"""
+        INSERT INTO games(
+            appid, name, install_dir, is_non_steam, runtime_target, game_class,
+            has_anticheat, anticheat_detail, is_vr, has_fsr31_or_4, has_legacy_upscaler,
+            has_dlss, has_xess, has_reflex, has_native_fg, engine_ue, engine_godot,
+            is_tool_or_2d, builtin_binaural, upscaler_info, compat_tool_override, updated_at
+        ) VALUES(
+            ${g.appid}, ${g.name}, ${g.install_dir}, $is_ns, $rt, $gc,
+            $ac, ${g.anticheat_detail}, $vr, $f4, $leg,
+            $dlss, $xess, $refx, $nfg, $ue, $gd,
+            $t2d, $bin, ${g.upscaler_info}, ${g.compat_tool_override}, $now_s
+        )
+        ON CONFLICT(appid) DO UPDATE SET
+            name = excluded.name,
+            install_dir = excluded.install_dir,
+            is_non_steam = excluded.is_non_steam,
+            runtime_target = excluded.runtime_target,
+            game_class = excluded.game_class,
+            has_anticheat = excluded.has_anticheat,
+            anticheat_detail = excluded.anticheat_detail,
+            is_vr = excluded.is_vr,
+            has_fsr31_or_4 = excluded.has_fsr31_or_4,
+            has_legacy_upscaler = excluded.has_legacy_upscaler,
+            has_dlss = excluded.has_dlss,
+            has_xess = excluded.has_xess,
+            has_reflex = excluded.has_reflex,
+            has_native_fg = excluded.has_native_fg,
+            engine_ue = excluded.engine_ue,
+            engine_godot = excluded.engine_godot,
+            is_tool_or_2d = excluded.is_tool_or_2d,
+            builtin_binaural = excluded.builtin_binaural,
+            upscaler_info = excluded.upscaler_info,
+            compat_tool_override = excluded.compat_tool_override,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn save_machine_facts(m: sap_core.MachineFacts, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let encoded = std.json.encode(m)
+    let summary = "${m.gpu_name} | ${m.display_output} ${m.display_width}x${m.display_height}@${m.display_hz}Hz | ${m.audio_sink_name} (${m.audio_form_factor.as_str()})"
+    upsert_hardware("snapshot", "machine_facts", encoded, summary, now_s)?
+}
+
+pub fn load_machine_facts() -> Option<sap_core.MachineFacts> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT category, item_key, value_json, summary, updated_at FROM hardware WHERE category = 'snapshot' AND item_key = 'machine_facts'".query_opt<HardwareRow>()?
+    match row {
+        .None => .None
+        .Some(r) => {
+            let decoded = std.json.decode<sap_core.MachineFacts>(r.value_json) catch { _ => return .None }
+            .Some(decoded)
+        }
+    }
+}
+
+pub fn load_game_facts(appid: str) -> Option<sap_core.GameFacts> needs { sql.Db } fails { sql.Error } {
+    let row = sql"""
+        SELECT appid, name, install_dir, is_non_steam, runtime_target, game_class,
+               has_anticheat, anticheat_detail, is_vr, has_fsr31_or_4, has_legacy_upscaler,
+               has_dlss, has_xess, has_reflex, has_native_fg, engine_ue, engine_godot,
+               is_tool_or_2d, builtin_binaural, upscaler_info, compat_tool_override, updated_at
+        FROM games WHERE appid = $appid
+    """.query_opt<GameRow>()?
+    match row {
+        .None => .None
+        .Some(r) => .Some(game_row_to_facts(r))
+    }
+}
+
+pub fn game_row_to_facts(r: GameRow) -> sap_core.GameFacts {
+    sap_core.GameFacts {
+        appid: r.appid.clone()
+        name: r.name.clone()
+        install_dir: r.install_dir.clone()
+        is_non_steam: r.is_non_steam != 0
+        runtime_target: if r.runtime_target == "native" { .Native } else { .Proton }
+        game_class: sap_core.parse_game_class(r.game_class)
+        has_anticheat_files: r.has_anticheat != 0
+        anticheat_detail: r.anticheat_detail.clone()
+        is_vr: r.is_vr != 0
+        has_fsr31_or_4: r.has_fsr31_or_4 != 0
+        has_legacy_upscaler: r.has_legacy_upscaler != 0
+        has_dlss: r.has_dlss != 0
+        has_xess: r.has_xess != 0
+        has_reflex: r.has_reflex != 0
+        has_native_fg: r.has_native_fg != 0
+        engine_ue: r.engine_ue != 0
+        engine_godot: r.engine_godot != 0
+        is_tool_or_2d: r.is_tool_or_2d != 0
+        builtin_binaural: r.builtin_binaural != 0
+        upscaler_info: r.upscaler_info.clone()
+        compat_tool_override: r.compat_tool_override.clone()
+    }
+}
+
+pub fn load_recovery_state(appid: str) -> sap_core.RecoveryState needs { sql.Db } fails { sql.Error } {
+    let row = sql"""
+        SELECT appid, stage, mode, consecutive_crashes, last_crash_reason,
+               recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at
+        FROM recovery_states WHERE appid = $appid
+    """.query_opt<RecoveryRow>()?
+    match row {
+        .None => sap_core.RecoveryState { appid: appid.clone() }
+        .Some(r) => sap_core.RecoveryState {
+            appid: r.appid
+            stage: std.num.clamp(r.stage, 0i64, 3i64).to_u8()
+            mode: sap_core.parse_recovery_mode(r.mode)
+            consecutive_crashes: std.num.max(r.consecutive_crashes, 0i64).to_u64()
+            last_crash_reason: r.last_crash_reason
+            recorded_proton_version: r.recorded_proton_version
+            recorded_mesa_version: r.recorded_mesa_version
+            recorded_epoch: std.num.max(r.recorded_epoch, 0i64).to_u64()
+        }
+    }
+}
+
+pub fn save_recovery_state(st: sap_core.RecoveryState, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let stg: i64 = st.stage.to_i64()
+    let mode_s = st.mode.as_str()
+    let cr: i64 = st.consecutive_crashes.to_i64()
+    let ep: i64 = st.recorded_epoch.to_i64()
+    let _ = sql"""
+        INSERT INTO recovery_states(
+            appid, stage, mode, consecutive_crashes, last_crash_reason,
+            recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at
+        ) VALUES(
+            ${st.appid}, $stg, $mode_s, $cr, ${st.last_crash_reason},
+            ${st.recorded_proton_version}, ${st.recorded_mesa_version}, $ep, $now_s
+        )
+        ON CONFLICT(appid) DO UPDATE SET
+            stage = excluded.stage,
+            mode = excluded.mode,
+            consecutive_crashes = excluded.consecutive_crashes,
+            last_crash_reason = excluded.last_crash_reason,
+            recorded_proton_version = excluded.recorded_proton_version,
+            recorded_mesa_version = excluded.recorded_mesa_version,
+            recorded_epoch = excluded.recorded_epoch,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn delete_recovery_state(appid: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM recovery_states WHERE appid = $appid".exec()?
+}
+
+pub fn record_launch_telemetry(
+    appid: str,
+    game_name: str,
+    game_class: str,
+    resolve_us: i64,
+    elapsed_secs: i64,
+    exit_code: i64,
+    crashed: bool,
+    crash_reason: str,
+    recovery_stage: i64,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let cr: i64 = if crashed { 1 } else { 0 }
+    let _ = sql"""
+        INSERT INTO launch_telemetry(
+            appid, game_name, game_class, resolve_us, elapsed_secs,
+            exit_code, crashed, crash_reason, recovery_stage, launched_at
+        ) VALUES(
+            $appid, $game_name, $game_class, $resolve_us, $elapsed_secs,
+            $exit_code, $cr, $crash_reason, $recovery_stage, $now_s
+        )
+    """.exec()?
+}
+
+pub fn list_packages() -> Vec<PackageRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT name, version, build_date, updated_at FROM packages ORDER BY name ASC".query_as<PackageRow>()?
+}
+
+pub fn list_driver_caps() -> Vec<DriverCapRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT kind, token, bit64, bit32, source, updated_at FROM driver_caps ORDER BY kind ASC, token ASC".query_as<DriverCapRow>()?
+}
+
+pub fn list_proton_builds() -> Vec<ProtonBuildRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT slot_name, install_path, display_name, version, toolchain, is_slr, env_switches, updated_at FROM proton_builds ORDER BY slot_name ASC".query_as<ProtonBuildRow>()?
+}
+
+pub fn list_hardware() -> Vec<HardwareRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT category, item_key, value_json, summary, updated_at FROM hardware ORDER BY category ASC, item_key ASC".query_as<HardwareRow>()?
+}
+
+pub fn list_games() -> Vec<GameRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, name, install_dir, is_non_steam, runtime_target, game_class,
+               has_anticheat, anticheat_detail, is_vr, has_fsr31_or_4, has_legacy_upscaler,
+               has_dlss, has_xess, has_reflex, has_native_fg, engine_ue, engine_godot,
+               is_tool_or_2d, builtin_binaural, upscaler_info, compat_tool_override, updated_at
+        FROM games ORDER BY name ASC
+    """.query_as<GameRow>()?
+}
+
+pub fn list_recovery_states() -> Vec<RecoveryRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, stage, mode, consecutive_crashes, last_crash_reason,
+               recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at
+        FROM recovery_states ORDER BY appid ASC
+    """.query_as<RecoveryRow>()?
+}
+
+pub fn list_telemetry(limit: i64) -> Vec<TelemetryRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, appid, game_name, game_class, resolve_us, elapsed_secs,
+               exit_code, crashed, crash_reason, recovery_stage, launched_at
+        FROM launch_telemetry ORDER BY id DESC LIMIT $limit
+    """.query_as<TelemetryRow>()?
+}
+
+pub fn list_changelog(limit: i64) -> Vec<ChangelogRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, category, item_key, change_kind, old_value, new_value, changed_at
+        FROM changelog ORDER BY id DESC LIMIT $limit
+    """.query_as<ChangelogRow>()?
+}
+
+/// Export full database snapshot as JSON for `sap db inspect --json` and UI.
+pub fn format_db_inspect_json(section: str) -> str needs { sql.Db } fails { sql.Error } {
+    let want_all = section.is_empty() || section == "all"
+    let b = std.bytes.Bytes.with_capacity(4096)
+    b.push_str("{\n")
+    b.push_str("  \"schema_version\": ${SCHEMA_VERSION}")
+    if want_all || section == "packages" {
+        let pkgs = list_packages()?
+        b.push_str(",\n  \"packages\": ")
+        b.push_str(std.json.encode(pkgs))
+    }
+    if want_all || section == "driver_caps" {
+        let caps = list_driver_caps()?
+        b.push_str(",\n  \"driver_caps\": ")
+        b.push_str(std.json.encode(caps))
+    }
+    if want_all || section == "proton_builds" {
+        let builds = list_proton_builds()?
+        b.push_str(",\n  \"proton_builds\": ")
+        b.push_str(std.json.encode(builds))
+    }
+    if want_all || section == "hardware" {
+        let hw = list_hardware()?
+        b.push_str(",\n  \"hardware\": ")
+        b.push_str(std.json.encode(hw))
+    }
+    if want_all || section == "games" {
+        let games = list_games()?
+        b.push_str(",\n  \"games\": ")
+        b.push_str(std.json.encode(games))
+    }
+    if want_all || section == "recovery" {
+        let recs = list_recovery_states()?
+        b.push_str(",\n  \"recovery_states\": ")
+        b.push_str(std.json.encode(recs))
+    }
+    if want_all || section == "telemetry" {
+        let tel = list_telemetry(25)?
+        b.push_str(",\n  \"telemetry\": ")
+        b.push_str(std.json.encode(tel))
+    }
+    b.push_str("\n}\n")
+    b.to_str() catch { _ => "{}" }
+}
+
+pub fn format_changelog_text(rows: [ChangelogRow]) -> str {
+    if rows.is_empty() {
+        return "No changes recorded in machine.db changelog.\n"
+    }
+    let out = "=== machine.db Changelog (${rows.len()} entries) ===\n"
+    for i in 0..rows.len() {
+        let r = rows[i]
+        out.push("[${r.change_kind}] ${r.category}/${r.item_key}: ${r.old_value} -> ${r.new_value}\n")
+    }
+    out
+}

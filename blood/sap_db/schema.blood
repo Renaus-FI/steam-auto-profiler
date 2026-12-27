@@ -1,0 +1,247 @@
+namespace sap_db
+
+pub const SCHEMA_VERSION: i64 = 1
+
+pub const SCHEMA_DDL: str = """
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS packages (
+    name TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    build_date INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS driver_caps (
+    kind TEXT NOT NULL,
+    token TEXT NOT NULL,
+    bit64 INTEGER NOT NULL,
+    bit32 INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (kind, token)
+);
+
+CREATE TABLE IF NOT EXISTS proton_builds (
+    slot_name TEXT PRIMARY KEY,
+    install_path TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    version TEXT NOT NULL,
+    toolchain TEXT NOT NULL,
+    is_slr INTEGER NOT NULL,
+    env_switches TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hardware (
+    category TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    value_json TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (category, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS games (
+    appid TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    install_dir TEXT NOT NULL,
+    is_non_steam INTEGER NOT NULL,
+    runtime_target TEXT NOT NULL,
+    game_class TEXT NOT NULL,
+    has_anticheat INTEGER NOT NULL,
+    anticheat_detail TEXT NOT NULL,
+    is_vr INTEGER NOT NULL,
+    has_fsr31_or_4 INTEGER NOT NULL,
+    has_legacy_upscaler INTEGER NOT NULL,
+    has_dlss INTEGER NOT NULL,
+    has_xess INTEGER NOT NULL,
+    has_reflex INTEGER NOT NULL,
+    has_native_fg INTEGER NOT NULL,
+    engine_ue INTEGER NOT NULL,
+    engine_godot INTEGER NOT NULL,
+    is_tool_or_2d INTEGER NOT NULL,
+    builtin_binaural INTEGER NOT NULL,
+    upscaler_info TEXT NOT NULL,
+    compat_tool_override TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS launch_telemetry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appid TEXT NOT NULL,
+    game_name TEXT NOT NULL,
+    game_class TEXT NOT NULL,
+    resolve_us INTEGER NOT NULL,
+    elapsed_secs INTEGER NOT NULL,
+    exit_code INTEGER NOT NULL,
+    crashed INTEGER NOT NULL,
+    crash_reason TEXT NOT NULL,
+    recovery_stage INTEGER NOT NULL,
+    launched_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS recovery_states (
+    appid TEXT PRIMARY KEY,
+    stage INTEGER NOT NULL,
+    mode TEXT NOT NULL,
+    consecutive_crashes INTEGER NOT NULL,
+    last_crash_reason TEXT NOT NULL,
+    recorded_proton_version TEXT NOT NULL,
+    recorded_mesa_version TEXT NOT NULL,
+    recorded_epoch INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS changelog (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    category TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    change_kind TEXT NOT NULL,
+    old_value TEXT NOT NULL,
+    new_value TEXT NOT NULL,
+    changed_at INTEGER NOT NULL
+);
+"""
+
+@derive(sql.Row, std.Json, Show)
+pub struct MetaRow {
+    pub key: str
+    pub value: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct PackageRow {
+    pub name: str
+    pub version: str
+    pub build_date: i64
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct DriverCapRow {
+    pub kind: str
+    pub token: str
+    pub bit64: i64
+    pub bit32: i64
+    pub source: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct ProtonBuildRow {
+    pub slot_name: str
+    pub install_path: str
+    pub display_name: str
+    pub version: str
+    pub toolchain: str
+    pub is_slr: i64
+    pub env_switches: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct HardwareRow {
+    pub category: str
+    pub item_key: str
+    pub value_json: str
+    pub summary: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct GameRow {
+    pub appid: str
+    pub name: str
+    pub install_dir: str
+    pub is_non_steam: i64
+    pub runtime_target: str
+    pub game_class: str
+    pub has_anticheat: i64
+    pub anticheat_detail: str
+    pub is_vr: i64
+    pub has_fsr31_or_4: i64
+    pub has_legacy_upscaler: i64
+    pub has_dlss: i64
+    pub has_xess: i64
+    pub has_reflex: i64
+    pub has_native_fg: i64
+    pub engine_ue: i64
+    pub engine_godot: i64
+    pub is_tool_or_2d: i64
+    pub builtin_binaural: i64
+    pub upscaler_info: str
+    pub compat_tool_override: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct TelemetryRow {
+    pub id: i64
+    pub appid: str
+    pub game_name: str
+    pub game_class: str
+    pub resolve_us: i64
+    pub elapsed_secs: i64
+    pub exit_code: i64
+    pub crashed: i64
+    pub crash_reason: str
+    pub recovery_stage: i64
+    pub launched_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct RecoveryRow {
+    pub appid: str
+    pub stage: i64
+    pub mode: str
+    pub consecutive_crashes: i64
+    pub last_crash_reason: str
+    pub recorded_proton_version: str
+    pub recorded_mesa_version: str
+    pub recorded_epoch: i64
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct ChangelogRow {
+    pub id: i64
+    pub category: str
+    pub item_key: str
+    pub change_kind: str
+    pub old_value: str
+    pub new_value: str
+    pub changed_at: i64
+}
+
+pub fn init_schema() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql.exec_script(SCHEMA_DDL)?
+    let now = now_unix_s()
+    let sv = "${SCHEMA_VERSION}"
+    set_meta("schema_version", sv, now)?
+}
+
+pub fn now_unix_s() -> i64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0 { 0 } else { ts.ns / 1000000000 }
+}
+
+pub fn get_meta(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT key, value, updated_at FROM meta WHERE key = $key".query_opt<MetaRow>()?
+    match row {
+        .Some(r) => .Some(r.value)
+        .None => .None
+    }
+}
+
+pub fn set_meta(key: str, value: str, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO meta(key, value, updated_at) VALUES($key, $value, $now_s)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    """.exec()?
+}

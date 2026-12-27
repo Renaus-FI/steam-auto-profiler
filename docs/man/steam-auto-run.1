@@ -61,11 +61,24 @@ List saved per-game profiles.
 .BR \-\-last\-log " [" \fIAPPID\fR "]"
 Display the bounded last-launch log.
 .TP
-.BR \-\-doctor " [" \-\-clean\-stale "], " \-\-check\-system
-Run a read-only CachyOS system readiness audit.
+.BR \-\-doctor " [" \-\-fix "] [" \-\-clean\-stale "] [" \-\-json "], " \-\-check\-system
+Run a system readiness audit (realpath PATH shadowing check, Blood toolchain discovery,
+Proton contract drift audit, and user systemd unit status).
 With
+.B \-\-fix
+or
 .BR \-\-clean\-stale ,
-perform safe user-space stale file cleanup.
+perform safe user-space self-maintenance: expire stale recovery states, maintain
+.IR machine.db ,
+and verify/repair
+.I ~/.local/bin
+multi-call symlinks.
+Also available via
+.BR "sap doctor" ,
+alongside
+.B "sap stats"
+and
+.BR "sap recovery list|clear" .
 .TP
 .BI \-\-reapply\-input " APPID|0"
 Re-apply the Steam Input layout via
@@ -151,6 +164,18 @@ are set explicitly).
 .TP
 .BR KEEP_OVERLAY=1 ", " NO_OVERLAY=1
 Preserve or force-disable the Steam Overlay.
+.TP
+.BR SAP_NO_CACHE=1
+Bypass only volatile runtime/session state (live PipeWire sink, display HDR/VRR,
+Discord IPC, sched_ext) while reusing cached packages, ELF capabilities, and games.
+.TP
+.BR SAP_FORCE_DB_REBUILD=1
+Force a full rebuild of packages, ELF RADV tokens, Vulkan extensions, Proton builds,
+and game inventory in
+.IR machine.db .
+.TP
+.BR SAP_DEFAULT_AUDIO_SINK= \fInode\fR
+Override the detected WirePlumber default sink name without modifying PipeWire state.
 .TP
 .BR CONSERVATIVE=1
 Master opt-out disabling experimental default optimizations.

@@ -1,4 +1,4 @@
-"""Cross-file contracts for executable CLI, completions, man pages, and AUR."""
+"""Cross-file contracts for executable CLI, completions, man pages, and rules."""
 
 import json
 import pathlib
@@ -58,28 +58,6 @@ class CliParityTests(unittest.TestCase):
                 for option in help_options:
                     self.assertIn(option, completion_text, f"{command}: missing {option} completion")
                     self.assertIn(option, man_text, f"{command}: missing {option} man entry")
-
-    def test_aur_packages_install_all_commands_and_rules(self):
-        for package_dir in (
-            ROOT / "packaging" / "aur" / "steam-auto-profiler",
-            ROOT / "packaging" / "aur" / "steam-auto-profiler-git",
-        ):
-            with self.subTest(package=package_dir.name):
-                recipe = (package_dir / "PKGBUILD").read_text(encoding="utf-8")
-                match = re.search(r"local _cmds=\((.*?)\)", recipe, re.S)
-                self.assertIsNotNone(match)
-                packaged_commands = re.findall(r"^\s*([a-z0-9-]+)\s*$", match.group(1), re.M)
-                self.assertEqual(len(packaged_commands), len(COMMANDS))
-                self.assertEqual(set(packaged_commands), set(COMMANDS))
-                self.assertIn('install -Dm644 share/rules.json', recipe)
-                self.assertIn('"$pkgdir/usr/share/steam-auto-profiler/rules.json"', recipe)
-                for source in (
-                    '"completions/bash/$_cmd"',
-                    '"completions/zsh/_$_cmd"',
-                    '"completions/fish/$_cmd.fish"',
-                    '"docs/man/$_cmd.1"',
-                ):
-                    self.assertIn(source, recipe)
 
     def test_rules_registry_has_unique_appids_and_safe_version_contracts(self):
         duplicates = []

@@ -1,15 +1,15 @@
-# Steam Auto-Profiler v3.0 User Guide (English)
+# Steam Auto-Profiler v3.1 User Guide (English)
 
 > Russian edition: [Руководство пользователя (RU)](i18n/cis/USER_GUIDE.ru.md) · Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Troubleshooting: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · FAQ: [FAQ.md](FAQ.md)
 
-**Steam Auto-Profiler v3.0** is a native **Blood** (`sap`) pre-launch gaming orchestrator, self-updating workstation SQLite knowledge base (`machine.db`), and EN/RU control center for CachyOS / Arch Linux. Every CLI entrypoint (`steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) dispatches through a single compiled binary via `argv[0]` symlinks.
+**Steam Auto-Profiler v3.1** is a native **Blood** (`sap`) pre-launch gaming orchestrator, self-updating workstation SQLite knowledge base (`machine.db`), and interactive EN/RU control center for CachyOS / Arch Linux. Every CLI entrypoint (`steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) dispatches through a single compiled binary via `argv[0]` symlinks.
 
 ---
 
 ## Requirements
 
 - Linux desktop session (KDE Plasma 6 / Wayland, GNOME, wlroots, or X11) and Steam.
-- **To build from source:** Blood `0.0.24+` (`~/.blood/bin/blood`), Clang 16+, and SQLite3 (`libsqlite3`).
+- **To build from source:** Blood `0.0.24+` (`~/.blood/bin/blood`) and Clang 16+. **Zero `libsqlite3` runtime dependency** — `sap` embeds pure-Blood `pkg/bsqlite` (links `libc` and `libm` only).
 - **Optional UI:** `PyQt6` or `PySide6` for the lean EN/RU Qt6 window; zero Python dependencies needed for the built-in native Blood terminal UI (`sap tui`).
 - **Optional host helpers:** `curl` / `gh` and `sha512sum` (used by `steam-auto-proton-update`), `mangohud` (`BENCH=1`), `tc` / `ip` / `ethtool` (`steam-net-boost`).
 
@@ -87,7 +87,11 @@ sap db diff                          # Change history across packages, drivers, 
 
 ### `steam-auto-run` / `sap run`
 ```bash
-steam-auto-run --doctor [--clean-stale]               # System audit + PATH shadowing + blood update --check
+steam-auto-run --doctor [--fix] [--clean-stale] [--json] # Realpath PATH check + Blood discovery + drift audit + repair
+sap doctor --fix                                      # Alias for automated user-space self-maintenance (zero sudo)
+sap stats [--json] [--limit N]                        # Top launched titles, median overhead (us), active recoveries & diffs
+sap recovery list [--json]                            # Inspect crash-recovery tiers stored in machine.db
+sap recovery clear <APPID|--all> [--json]             # Reset one or all crash-recovery states cleanly
 steam-auto-run --dry-run --json 1091500               # Structured launch preview (schema_version: 1)
 steam-auto-run --explain 1091500                      # Decision trace, matched rules, conflicts, timing (us)
 steam-auto-run --export-diag 1091500 --output d.txt   # PII-redacted diagnostic bundle
@@ -96,7 +100,9 @@ steam-auto-run --reset 1091500                        # Wipe saved profile and r
 steam-auto-run --list-profiles                        # List saved .env profiles
 steam-auto-run --last-log [APPID]                     # Print bounded recent launch log
 steam-auto-run --reapply-input <APPID|0>              # Re-trigger Steam Input layout
-SAP_NO_CACHE=1 steam-auto-run --dry-run 1091500       # Bypass cached DB lookups
+SAP_NO_CACHE=1 steam-auto-run --dry-run 1091500       # Refresh volatile display/audio/session state only
+SAP_FORCE_DB_REBUILD=1 steam-auto-run --dry-run 1091500 # Force full packages/ELF/games rebuild
+SAP_DEFAULT_AUDIO_SINK=<node> steam-auto-run --explain 1091500 # Test sink switch without changing PipeWire
 ```
 
 ### `vr-run` / `sap vr-run`

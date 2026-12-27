@@ -5,32 +5,18 @@ namespace sap
 /// Warm `run` invocations finish without initializing std.tasks.PoolTasks.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
-        let rc_opt: Option<u8> = try {
-            run_main_fast()?
-        } catch {
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("sap: I/O error at ${path}: $kind")
-                return 1u8
-            }
-        }
+        let rc_opt = run_main_fast()
         if rc_opt is .Some(rc) {
             return rc
         }
         provide { std.tasks.PoolTasks } {
-            try {
-                run_main_with_tasks()?
-            } catch {
-                std.sys.IoError { path, kind } => {
-                    std.sys.Stdio.eprintln("sap: I/O error at ${path}: $kind")
-                    1u8
-                }
-            }
+            run_main_with_tasks()
         }
     }
 }
 
 /// Fast path that executes without PoolTasks (version, help, bench, clean-shaders, warm run).
-priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
+priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     let argv0 = resolve_argv0_name()
     let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
@@ -62,7 +48,7 @@ priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.P
     .None
 }
 
-priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } fails { std.sys.IoError } {
+priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let args = std.os.args()
     let argv0 = resolve_argv0_name()
     let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
@@ -176,7 +162,7 @@ priv fn run_tui_worker(
     std.sync.Sink.release(move w_inbox)
 }
 
-priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let loc = std.sys.Env.var("LC_ALL") ?? (std.sys.Env.var("LANG") ?? "en")
     let lang = sap_tui.detect_initial_lang(loc)
     let (mf, _, _, _) = sap_probe.load_run_context_fast(paths, reg, "")

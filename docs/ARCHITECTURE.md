@@ -1,4 +1,4 @@
-# Steam Auto-Profiler v3.0 Architecture (Blood)
+# Steam Auto-Profiler v3.1 Architecture (Blood)
 
 ## Design Goal
 
@@ -35,14 +35,14 @@ blood/
 │   ├── runtime_probe.blood kscreen-doctor, pw-dump (+ filter-chain parent trace), vulkaninfo, VR, Proton, Steam
 │   ├── sync_engine.blood   scope/fork structured-concurrency parallel sync + fast lazy audio/HDR check
 │   └── probe.blood         unit tests for pacman and display parsers
-├── sap_tui/      (native Blood pkg/tui terminal UI, EN + RU)
-│   ├── app.blood           4-tab retained-frame TUI (Games, Machine DB, Doctor, Telemetry; L=lang, D=diff)
-│   └── app_tests.blood     headless tui.TestApp rendering & interaction test
+├── sap_tui/      (native Blood pkg/tui + pkg/fuzzy interactive terminal UI, EN + RU)
+│   ├── app.blood           4-tab interactive control center (System & DB, Fuzzy Games & Toggles, Telemetry, Rules & Diag)
+│   └── app_tests.blood     headless tui.TestApp tests (fuzzy filter, atomic MemFs toggles, recovery clear, PII export)
 └── sap/          (multi-call native CLI binary)
     ├── argv.blood          /proc/self/cmdline + SAP_ARGV0 dispatch + atomic temp-write helper
-    ├── commands_aux.blood  db, detect, bench, clean-shaders, sync, proton-update
-    ├── commands_run.blood  fail-open run, vr-run, --doctor, --explain, --export-diag, recovery & notify-send
-    └── main.blood          formatted CLI error boundary + host effect providers
+    ├── commands_aux.blood  db, stats, recovery, detect, bench, clean-shaders, sync, proton-update
+    ├── commands_run.blood  fail-open run, vr-run, doctor [--fix], --explain, --export-diag, recovery & notify-send
+    └── main.blood          zero-PoolTasks warm fast path, TUI background worker, formatted CLI error boundary
 ```
 
 Companion files outside `blood/`:
@@ -72,7 +72,7 @@ Stored at `${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/machine.db`
 ### Refresh Triggers
 1. **Background (`systemd --user`):** `sap-db-sync.path` watches `/var/lib/pacman/local`, `~/.config/pipewire`, and Steam `compatibilitytools.d`; `sap-db-sync.timer` provides a lightweight periodic refresh.
 2. **Incremental Fingerprinting:** `sap db sync` compares `fp_pacman`, `fp_driver`, `fp_proton`, `fp_games`, and `fp_audio` and skips unchanged subsystems in parallel (`scope`/`fork`).
-3. **Lazy On-Launch Checks:** `load_or_probe_machine_facts_fast` checks `wireplumber/default-nodes` and `pipewire` mtimes with zero subprocess spawning on warm hits, refreshing audio/display facts immediately when the user switches outputs.
+3. **Zero-PoolTasks Warm Read Path & Live Sink Switching:** Warm `sap run` executes via `sap_db.load_warm_bundle_ro` (a single read-only `bsqlite.Database.open` handle with zero WAL recovery, zero `stmt_cache_new`, and zero `std.tasks.PoolTasks` initialization). It reads `~/.local/state/wireplumber/default-nodes` directly and resolves cached sinks from `machine.db`'s `known_audio_sinks` in memory with zero `pw-dump` subprocess spawns unless a brand-new sink appears. `SAP_NO_CACHE=1` refreshes only volatile session facts (`probe_display`, `probe_pipewire`, `discord_ipc`, `sched_ext`), while `SAP_FORCE_DB_REBUILD=1` / `sap db sync --force` triggers a full rebuild.
 
 ---
 

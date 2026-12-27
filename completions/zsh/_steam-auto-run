@@ -16,6 +16,7 @@ _steam_auto_run() {
         '--last-log[Show the bounded last-launch log]:appid:' \
         '--doctor[Run read-only CachyOS system readiness audit]' \
         '--check-system[Alias for --doctor]' \
+        '--fix[Run safe user-space self-maintenance with --doctor]' \
         '--clean-stale[Clean stale user-space files with --doctor]' \
         '--reapply-input[Re-apply Steam Input layout via steam://forceinputappid]:appid or 0:(0)' \
         '--ui[Launch the EN/RU Qt6 GUI / native Blood TUI control center]' \

@@ -1,8 +1,8 @@
 <div align="center">
 
-# Steam Auto-Profiler v3.0 (Blood)
+# Steam Auto-Profiler v3.1 (Blood)
 
-**Ultra-fast, self-discovering, formally verified Steam & Proton gaming orchestrator written in Blood for CachyOS / Arch Linux — native Wayland, HDR/VRR, AMD RDNA, anti-cheat and VR guardrails.**
+**Sub-2ms, self-maintaining, formally verified Steam & Proton gaming orchestrator written in Blood for CachyOS / Arch Linux — native Wayland, HDR/VRR, AMD RDNA, anti-cheat and VR guardrails.**
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
@@ -18,7 +18,7 @@
 
 </div>
 
-**Steam Auto-Profiler v3.0** compiles its entire launch orchestrator, hardware/driver discovery engine, persistent SQLite machine knowledge base (`machine.db`), MangoHud CSV benchmark comparator, VDF library synchronizer, shader cleaner, Proton updater, and native terminal UI (`sap tui`) into a **single native multi-call Blood binary (`sap`)** with drop-in `argv[0]` symlink compatibility for every existing Steam Launch Option.
+**Steam Auto-Profiler v3.1** compiles its entire launch orchestrator, hardware/driver discovery engine, persistent SQLite machine knowledge base (`machine.db`), MangoHud CSV benchmark comparator, VDF library synchronizer, shader cleaner, Proton updater, and interactive fuzzy terminal UI (`sap tui`) into a **single native multi-call Blood binary (`sap`)** with drop-in `argv[0]` symlink compatibility for every existing Steam Launch Option.
 
 Nothing about the host workstation is hardcoded in source code: `sap db sync` discovers packages, 64-bit/32-bit ELF RADV tokens, Vulkan device extensions, displays, PipeWire audio sinks (including virtual DSP filter-chain parents), VR runtimes, Proton builds, USB/HID peripherals, and Steam/Non-Steam libraries dynamically into `~/.local/state/steam-auto-profiler/machine.db`.
 
@@ -48,12 +48,17 @@ flowchart TD
 
 Measured on a Linux desktop with `make bench` (`./build/sap run --dry-run --json 1091500`):
 
-| Metric | Value | Notes |
-| --- | --- | --- |
-| Warm launch resolution | **62.8 ms → 12.2 ms** | Cached `machine.db` + lazy mtime checks (`~5.1x` faster than v2.x) |
-| Policy & conflict solver | **16–18 µs** | Pure `sap_core` (`caps: []`, zero heap/IO surprises) |
-| External shared libraries | **`libc.so.6`, `libm.so.6` only** | Pure-Blood `pkg/bsqlite` — zero `libsqlite3` runtime dependency |
-| Formal verification | **`PolicySafetyModel` + `RecoveryModel`** | Exhaustive `pkg/verify` exploration + `verify.breaks` mutation gate |
+| Metric | v3.0.0 | v3.1.0 | Improvement |
+| --- | --- | --- | --- |
+| Warm launch resolution (5 runs, median) | 12.13 ms | **1.13 ms** (min 1.05 ms) | **10.7× faster** (55.6× vs v2.x 62.8 ms) |
+| `SAP_NO_CACHE=1` volatile refresh (median) | 972.89 ms | **12.65 ms** (min 12.22 ms) | **76.9× faster** |
+| Incremental `sap db sync` (warm wall) | 45.83 ms | **40.83 ms** (`elapsed_ms: 24`) | **1.12× faster** |
+| `blood profile` wall / RSS | 11.70 ms / 14.1 MiB | **1.05 ms / 11.0 MiB** | **11.1× faster / −22% RSS** |
+| `blood profile` allocs / bytes / buf-copies | 2.8K / 3.9 MiB / 216 | **933 / 556.8 KiB / 26** | **−66.7% allocs / 7.2× less bytes / −88% copies** |
+| `blood profile` PMU (insns / cycles) | 9.17M / 5.17M | **4.06M / 2.47M** | **−55.7% insns / −52.2% cycles** |
+| Live audio sink switch (cached sink) | `pw-dump` spawn | **1.16–1.23 ms** | **Zero subprocesses** |
+| External shared libraries | `libc.so.6`, `libm.so.6` | **`libc.so.6`, `libm.so.6` only** | Zero `libsqlite3` dependency |
+| Formal verification | `PolicySafetyModel` + `RecoveryModel` | **+ `USE_LSFG`, live sink & `ClearManual` proofs** | Dual `verify.breaks` mutation gates |
 
 ---
 
@@ -61,7 +66,7 @@ Measured on a Linux desktop with `make bench` (`./build/sap run --dry-run --json
 
 `sap tui` provides a native Blood terminal UI (`pkg/tui`), while `bin/steam-auto-ui` offers a lean **EN + RU** PyQt6/PySide6 GUI backed 100% by `sap` and `machine.db`:
 
-![Steam Auto-Profiler v3.0 Control Center (EN/RU PyQt6 UI with synthetic mock data)](docs/assets/steam-auto-ui.png)
+![Steam Auto-Profiler Control Center (EN/RU PyQt6 UI with synthetic mock data)](docs/assets/steam-auto-ui.png)
 
 ---
 
@@ -79,7 +84,8 @@ Measured on a Linux desktop with `make bench` (`./build/sap run --dry-run --json
   - `RecoveryModel` proves 3-stage crash recovery always converges to a safe tier without looping infinitely.
   - `std.Tape` property tests cover `.env` injection rejection, non-clobbering `DXVK_CONFIG` merging, VDF span preservation, and PII redaction.
 - **Host-Tool Security Boundary:** Blood's pre-alpha `pkg/tls` and `std.crypto` are never used for HTTPS, GitHub API calls, or checksums. `steam-auto-proton-update` invokes host `curl`, `gh`, and `sha512sum` directly via typed `std.sys.Process` effects.
-- **Streamlined EN + RU Control Center:** Native Blood terminal UI (`sap tui`, `pkg/tui`, EN/RU, 4 tabs, DB Diff view) plus a lean EN/RU PyQt6/PySide6 GUI (`bin/steam-auto-ui`) backed 100% by `sap` and `machine.db` with zero duplicated policy logic.
+- **Self-Maintaining Command Center (`stats`, `recovery`, `doctor --fix`):** `sap stats` summarizes top launched titles, median policy overhead (µs), active recovery tiers, and recent changelog diffs. `sap recovery list|clear <APPID|--all>` inspects or resets crash-recovery tiers. `sap doctor --fix` performs safe user-space maintenance (expires stale recovery states, maintains `machine.db` via WAL truncate checkpoint + integrity check + changelog cap, repairs `~/.local/bin` symlinks), runs realpath-aware `PATH` shadowing checks, discovers `$HOME/.blood/bin/blood`, and performs a live read-only Proton contract drift audit (`PROTON_*` keys vs registry).
+- **Interactive Fuzzy Terminal UI (`sap tui`, `pkg/tui` + `pkg/fuzzy`, EN + RU):** 4-tab keyboard-driven control center with live `/` fuzzy game search, status badges (`[AC]`, `[VR]`, `[NON-STEAM]`, `[REC:S*]`, `[CUSTOM]`), live `--explain` preview, atomic quick-toggles (`w/h/u/m/x/a/b`), recovery clear (`r`), background command worker (`sync`, `doctor --fix`, diag export `e`), and instant EN ↔ RU switch (`L`). Lean EN/RU PyQt6/PySide6 GUI (`bin/steam-auto-ui`) stays in full parity.
 - **Privileged Helper Preservation:** `bin/steam-net-boost` remains a minimal, auditable, `flock`-protected QoS helper preserving static root CAKE and HTB + leaf CAKE hierarchies (such as `wan-cake-shaper.service`).
 
 ---
@@ -118,10 +124,15 @@ sap db inspect                       # Human-readable machine.db summary
 sap db inspect --json                # Full JSON export consumed by steam-auto-ui
 sap db diff                          # Changelog of package/driver/device changes
 
-steam-auto-run --doctor              # System readiness audit (includes PATH shadowing & blood update --check)
-steam-auto-run --explain 1091500     # Full decision trace, matched rules, conflicts, and timing (us)
+sap stats [--json] [--limit N]        # Launch telemetry, median overhead (us), active recoveries & diffs
+sap recovery list [--json]            # Inspect crash-recovery tiers in machine.db
+sap recovery clear <APPID|--all>      # Reset one or all crash-recovery states
+sap doctor [--fix] [--json]           # Realpath PATH check, Blood discovery, drift audit & user-space repair
+steam-auto-run --explain 1091500      # Full decision trace, matched rules, conflicts, and timing (us)
 steam-auto-run --dry-run --json 1091500
 steam-auto-run --export-diag 1091500 --output diag.txt   # PII-redacted bug report
+SAP_NO_CACHE=1 steam-auto-run --dry-run 1091500          # Volatile refresh only (~12.6 ms)
+SAP_FORCE_DB_REBUILD=1 steam-auto-run --dry-run 1091500  # Full packages/ELF/games rebuild
 ```
 
 ### 3. UI & Launch Templates
@@ -156,6 +167,9 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the 5-package Blood workspa
 | `sap vr-run` / `vr-run` | Isolated WiVRn/XRizer/OpenXR launcher with flatscreen scrubbing |
 | `sap detect` / `steam-auto-detect` | 5-tier game, anti-cheat, upscaler, engine, and PipeWire audio classifier |
 | `sap db` (`sync\|inspect\|diff`) | Incremental SQLite workstation knowledge base and change log |
+| `sap stats` | Launch telemetry summary, median policy overhead (µs), active recoveries, and diffs |
+| `sap recovery` (`list\|clear`) | Inspect and reset per-game crash-recovery tiers in `machine.db` |
+| `sap doctor` (`[--fix] [--json]`) | Realpath PATH check, Blood discovery, Proton drift audit, and user-space repair |
 | `sap bench` / `steam-auto-bench` | `std.simd.u8x32` MangoHud CSV A/B comparator (1%/0.1% lows, P99, JSON/Markdown) |
 | `sap clean-shaders` / `steam-auto-clean-shaders` | Symlink-safe Mesa/RADV/Steam shader cache cleaner (`--report`, `--dry-run`, `--hook`) |
 | `sap sync` / `steam-auto-sync` | Span-accurate VDF `LaunchOptions` sync (refuses writes while Steam is running) |

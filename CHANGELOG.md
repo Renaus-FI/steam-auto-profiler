@@ -4,6 +4,37 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-27
+
+### Benchmarks (BEFORE v3.0.0 vs AFTER v3.1.0)
+- Warm launch resolution (`steam-auto-run --dry-run --json 1091500`, 5 runs): **12.13 ms → 1.13 ms** median (min **1.05 ms**, **10.7× faster** than v3.0.0, **55.6× faster** than v2.x's 62.8 ms).
+- `SAP_NO_CACHE=1` volatile-only refresh (5 runs): **972.89 ms → 12.65 ms** median (min **12.22 ms**, **76.9× faster**).
+- Incremental `sap db sync` (warm wall): **45.83 ms → 40.83 ms** (`elapsed_ms: 24`).
+- `blood profile sap.main --alloc --no-checksum -- run --dry-run --json 1091500`:
+  - Wall: **11.70 ms → 1.05 ms** (**11.1× faster**), RSS: **14.1 MiB → 11.0 MiB** (**−22%**)
+  - PMU: **9.17M → 4.06M insns** (**−55.7%**), **5.17M → 2.47M cycles** (**−52.2%**)
+  - Allocs: **2.8K → 933** (**−66.7%**), bytes: **3.9 MiB → 556.8 KiB** (**7.2× less**), buf-copies: **216 → 26** (**−88.0%**)
+- Live audio sink switch (`SAP_DEFAULT_AUDIO_SINK`, cached sinks): **1.16–1.23 ms** (zero `pw-dump` subprocess spawns).
+
+### Added
+- Read-only single-handle `sap_db.load_warm_bundle_ro` via `bsqlite.Database.open` (zero WAL recovery, zero `stmt_cache_new`, zero `std.tasks.PoolTasks` initialization on warm `run`) and `sap_db.local_open_options()` (`trusted: true`, `stmt_cache: .Lru { cap: 16 }`).
+- Instant WirePlumber live sink switching via `known_audio_sinks` cached in `machine.db`, `parse_wireplumber_default_sink`, and `SAP_DEFAULT_AUDIO_SINK`, flipping `PROTON_SPATIAL_SOUND` and OpenAL HRTF in ~1.2 ms without spawning `pw-dump` for known sinks.
+- Scoped `SAP_NO_CACHE=1` refreshing only volatile display/audio/session state while keeping `SAP_FORCE_DB_REBUILD=1` and `sap db sync --force` for full package/ELF/game rescans.
+- `sap stats [--json] [--limit N]`, `sap recovery list [--json]`, `sap recovery clear <APPID|--all> [--json]`, and `sap doctor [--fix] [--clean-stale] [--json]` (strictly user-space: stale recovery expiry/prune, `maintain_db` WAL truncate checkpoint + integrity check + changelog retention cap, `~/.local/bin` multi-call symlink verification/repair, user systemd unit checks).
+- Realpath-aware `PATH` shadowing check (`inspect_path_shadowing`), `$HOME/.blood/bin/blood` fallback discovery (`find_blood_binary`), live read-only Proton contract drift audit (`audit_proton_contract` using SIMD scanner, flagging newly introduced upstream `PROTON_*` variables), `explicit_layer.d` `lsfg-vk` detection, `shortcuts.vdf` mtime tracking in `fp_games`, and `umu-run`/`GAMEID` `launcher_client` detection.
+- Interactive fuzzy `sap tui` (`pkg/tui` + `pkg/fuzzy`, EN + RU): 4 tabs (`System & DB`, `Games & Profiles`, `Telemetry`, `Rules & Diag`), live `/` fuzzy filtering, status badges (`[AC]`, `[VR]`, `[NON-STEAM]`, `[REC:S*]`, `[CUSTOM]`), live `--explain` preview, atomic quick-toggles (`w/h/u/m/x/a/b`), recovery clear (`r`), PII-scrubbed diagnostic export (`e`), and non-blocking background worker with `terminal.Waker`.
+- `bin/steam-auto-ui` parity updates for `Doctor --fix`, `Clear Recovery`, `Clear All Recovery`, and `sap stats`.
+- Expanded `pkg/verify` proofs (`EvalAcLsfg`, `EvalRdna4LsfgLowLatency`, `EvalLiveSinkHeadphone`, `EvalLiveSinkSpeaker`, second `verify.breaks` mutation gate for LSFG + `PROTON_VKD3D_LOWLATENCY`, and `RecAct.ClearManual`).
+
+### Changed
+- Upgraded `.github/workflows/ci.yml` from `actions/cache@v4` to `actions/cache@v5` (Node 24 native, zero deprecation warnings).
+- Removed obsolete v2.x `packaging/aur/` definitions and updated `scripts/check.sh`, `scripts/prepare-release.sh`, `tests/test_cli_parity.py`, `tests/test_i18n_docs.py`, and `docs/FAQ.md`.
+- Added `PROTON_FSR4_MODEL` to `share/rules.json` `managed_proton_vars`, updated `steam-auto-run` completions & man page (`--fix`, `sap stats`, `sap recovery`, `SAP_NO_CACHE`, `SAP_FORCE_DB_REBUILD`, `SAP_DEFAULT_AUDIO_SINK`), and removed the outdated `libsqlite3` requirement from EN/RU guides.
+
+### Fixed
+- Eliminated false `[WARN] PATH shadowing` messages in `--doctor` when multiple `PATH` entries resolve to the same canonical binary.
+- Fixed `blood lint` `clone_in_loop` warning in `sap/commands_run.blood` and cleaned unused `fails`/`needs` annotations in `sap/main.blood`.
+
 ## [3.0.0] - 2026-12-27
 
 ### Benchmarks

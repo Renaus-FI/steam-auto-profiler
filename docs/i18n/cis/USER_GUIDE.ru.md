@@ -1,15 +1,15 @@
-# Руководство пользователя Steam Auto-Profiler v3.0 (Blood)
+# Руководство пользователя Steam Auto-Profiler v3.1 (Blood)
 
 > Оригинальная документация (EN): [English User Guide](../../USER_GUIDE.md) · Индекс: [i18n Index](../README.md) · Архитектура: [ARCHITECTURE.md](../../ARCHITECTURE.md)
 
-**Steam Auto-Profiler v3.0** — это сверхбыстрый нативный оркестратор запуска игр, самообновляющаяся база знаний о ПК на базе SQLite (`machine.db`) и центр управления (только **EN + RU**), написанные на языке **Blood** и собранные в единый нативный бинарник `sap`. Все привычные команды (`steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) работают через символические ссылки `argv[0]` без изменения параметров запуска в Steam.
+**Steam Auto-Profiler v3.1** — это сверхбыстрый нативный оркестратор запуска игр, самообновляющаяся база знаний о ПК на базе SQLite (`machine.db`) и интерактивный центр управления (только **EN + RU**), написанные на языке **Blood** и собранные в единый нативный бинарник `sap`. Все привычные команды (`steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) работают через символические ссылки `argv[0]` без изменения параметров запуска в Steam.
 
 ---
 
 ## Требования
 
 - Linux (KDE Plasma 6 / Wayland, GNOME, wlroots или X11) и Steam.
-- **Для сборки из исходников:** Blood `0.0.24+` (`~/.blood/bin/blood`), Clang 16+, `libsqlite3`.
+- **Для сборки из исходников:** Blood `0.0.24+` (`~/.blood/bin/blood`) и Clang 16+. **Без зависимости от `libsqlite3`** — встроенный чистый `pkg/bsqlite` (линковка только с `libc` и `libm`).
 - **Опциональный GUI:** `PyQt6` или `PySide6` (при отсутствии автоматически запускается нативный терминальный интерфейс `sap tui` без зависимостей от Python).
 - **Опциональные утилиты хоста:** `curl` / `gh` и `sha512sum` (для `steam-auto-proton-update`), `mangohud` (`BENCH=1`), `tc` / `ip` / `ethtool` (`steam-net-boost`).
 
@@ -83,12 +83,17 @@ sap db diff                          # История изменений пак�
 
 ```bash
 # Оркестратор запуска
-steam-auto-run --doctor [--clean-stale]               # Аудит системы + shadowing PATH + blood update --check
+steam-auto-run --doctor [--fix] [--clean-stale] [--json] # Проверка realpath PATH + Blood + drift-аудит Proton + починка
+sap doctor --fix                                      # Безопасное самообслуживание в user-space (без sudo)
+sap stats [--json] [--limit N]                        # Статистика запусков, медианный оверхед (мкс), восст. и diff
+sap recovery list [--json]                            # Просмотр активных стадий восстановления в machine.db
+sap recovery clear <APPID|--all> [--json]             # Сброс одного или всех состояний восстановления
 steam-auto-run --dry-run --json 1091500               # Предпросмотр окружения в JSON
 steam-auto-run --explain 1091500                      # Подробная трасса решений, правил, конфликтов и тайминги (мкс)
 steam-auto-run --export-diag 1091500 --output d.txt   # Диагностический отчёт с редактированием PII
 steam-auto-run --reset 1091500                        # Сбросить профиль и состояние восстановления
-SAP_NO_CACHE=1 steam-auto-run --dry-run 1091500       # Обход кэша БД
+SAP_NO_CACHE=1 steam-auto-run --dry-run 1091500       # Обновить только изменчивое состояние (экран/аудио/сессия)
+SAP_FORCE_DB_REBUILD=1 steam-auto-run --dry-run 1091500 # Полное пересканирование пакетов, ELF и игр
 
 # База знаний о ПК
 sap db sync [--force]
@@ -104,7 +109,7 @@ steam-auto-sync --report                              # Запись запре�
 steam-auto-proton-update --check                      # Использует системные curl/gh + sha512sum (не pkg/tls)
 
 # Интерфейсы EN / RU
-sap tui                                               # Нативный терминальный интерфейс Blood (L=EN/RU, D=diff)
+sap tui                                               # Интерактивный терминальный интерфейс Blood (fuzzy `/`, toggle `w/h/u/m/x/a/b`, `r`, `s`, `f`, `e`, `L`, `D`)
 steam-auto-ui --gui --lang ru                         # Облегчённый Qt6 GUI поверх sap + machine.db
 steam-auto-ui --check                                 # Самодиагностика в JSON
 ```

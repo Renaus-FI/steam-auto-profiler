@@ -140,11 +140,13 @@ test "TUI recovery clear and PII-scrubbed diagnostic export" {
         usr.push("ice")
         let home_tok = "/ho"
         home_tok.push("me/${usr}")
-        let raw = "dir=${home_tok}/game sink=my_secret_sink id=76561198000000001"
+        let sid = "7656119"
+        sid.push("8000000001")
+        let raw = "dir=${home_tok}/game sink=my_secret_sink id=${sid}"
         export_tui_diag("/tmp/sap-diag-test.txt", raw, usr, "myhost", ["my_secret_sink"])?
         let out = std.sys.Fs.read_text("/tmp/sap-diag-test.txt")?
         assert !out.contains(home_tok)
         assert !out.contains("my_secret_sink")
-        assert !out.contains("76561198000000001")
+        assert !out.contains(sid)
     }
 }

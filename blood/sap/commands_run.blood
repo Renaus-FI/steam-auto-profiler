@@ -781,10 +781,10 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
                 "steam-auto-run", "vr-run", "steam-auto-detect", "steam-auto-bench",
                 "steam-auto-clean-shaders", "steam-auto-sync", "steam-auto-proton-update",
             ]
+            let sap_resolved = std.sys.Fs.resolve(sap_bin) catch { _ => sap_bin.clone() }
             for ln in links {
                 let target_path = "${local_bin}/${ln}"
                 let cur_resolved = std.sys.Fs.resolve(target_path) catch { _ => "" }
-                let sap_resolved = std.sys.Fs.resolve(sap_bin) catch { _ => sap_bin.clone() }
                 if cur_resolved != sap_resolved {
                     let _ = try std.sys.Fs.remove(target_path)
                     if (try std.sys.Fs.symlink("sap", target_path)) is .Ok(_) {

@@ -455,8 +455,7 @@ pub fn compute_stats(limit: i64) -> StatsReport needs { sql.Db } fails { sql.Err
         if t.crashed != 0 { total_crashes += 1 }
         sum_us += t.resolve_us
         resolve_samples.push(t.resolve_us)
-        let found: bool = false
-        for gi in 0..per_game.len() {
+        let found: bool = for gi in 0..per_game.len() {
             if per_game[gi].appid == t.appid {
                 let prev_n = per_game[gi].launches.to_i64()
                 let total_prev_us = per_game[gi].avg_resolve_us * prev_n
@@ -466,9 +465,10 @@ pub fn compute_stats(limit: i64) -> StatsReport needs { sql.Db } fails { sql.Err
                 if t.launched_at > per_game[gi].last_launched_at {
                     per_game[gi].last_launched_at = t.launched_at
                 }
-                found = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !found {
             per_game.push(GameLaunchStat {

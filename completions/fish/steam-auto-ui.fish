@@ -1,8 +1,11 @@
-# Fish completion for steam-auto-ui
+# Fish completion for steam-auto-ui (alias for sap ui)
 
 complete -c steam-auto-ui -f
 complete -c steam-auto-ui -s h -l help -d 'Show help message'
-complete -c steam-auto-ui -l gui -d 'Launch native Qt6 GUI (PySide6/PyQt6)'
-complete -c steam-auto-ui -l tui -d 'Launch native Blood terminal UI (sap tui)'
-complete -c steam-auto-ui -l check -d 'Run headless CI self-check and exit'
-complete -c steam-auto-ui -l lang -x -a 'en fi ru uk be kk uz hy az ky tg pl cs sk bg sr hr sl de fr es pt it ja ko zh-CN tr' -d 'UI language code'
+complete -c steam-auto-ui -l gui -d 'Launch native Vulkan GUI (sap-gui)'
+complete -c steam-auto-ui -l tui -d 'Force native Blood terminal UI (sap tui)'
+complete -c steam-auto-ui -l check -d 'Emit headless JSON health report and exit'
+complete -c steam-auto-ui -l lang -x -a 'en ru' -d 'Initial UI language'
+complete -c steam-auto-ui -l demo -d 'Run with synthetic zero-PII demo data'
+complete -c steam-auto-ui -l headless-render -r -d 'Render native Vulkan frames offscreen to PNG'
+complete -c steam-auto-ui -l frames -x -d 'Frame count for --headless-render'

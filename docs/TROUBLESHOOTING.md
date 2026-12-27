@@ -1,6 +1,6 @@
 # Troubleshooting Guide
 
-This guide documents real diagnosed issues, upstream bugs, and verified recovery workflows for **Steam Auto-Profiler**. Each entry follows a **Symptom / Root Cause / Diagnosis / Fix** format and matches the exact runtime guards enforced by `steam-auto-run`, `steam-auto-detect`, `vr-run`, `steam-net-boost`, and `install.sh`.
+This guide documents real diagnosed issues, upstream bugs, and verified recovery workflows for **SAP v4.0.0 (`SAP — Steam Auto-Profiler`, 100% Pure Blood)**. Each entry follows a **Symptom / Root Cause / Diagnosis / Fix** format and matches the exact runtime guards enforced by `sap run` (`steam-auto-run`), `sap detect` (`steam-auto-detect`), `sap vr` (`vr-run`), `steam-net-boost`, and `install.sh`.
 
 For general questions, see [FAQ.md](FAQ.md). For full launch pipeline details, see [USER_GUIDE.md](USER_GUIDE.md) and [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -289,7 +289,8 @@ tc qdisc show
 - You need a sanitized diagnostic report to attach to a bug report without leaking personal paths or IDs.
 
 ### Root Cause
-- In **v3.0 (Blood)**, `sap` maintains a fingerprint-gated SQLite knowledge base at `$XDG_STATE_HOME/steam-auto-profiler/machine.db` (`fp_pacman`, `fp_driver`, `fp_proton`, `fp_games`, `fp_audio`), refreshed automatically by `sap-db-sync.{service,path,timer}` and lazily on launch for PipeWire/HDR changes.
+- In **SAP v4.0.0 (100% Pure Blood)**, `sap` maintains a 16-table SQLite v2 knowledge base at `$XDG_STATE_HOME/steam-auto-profiler/machine.db`, combining local fingerprint-gated state (`fp_pacman`, `fp_driver`, `fp_proton`, `fp_games`, `fp_audio`), SIMD PE/ELF `game_intel`, `bench_runs`, read-only `storage_prefixes`, and `ETag`-cached external catalogs (`sap db sync --online`).
+- `sap doctor` additionally checks KDE HDR headroom (`SDR brightness` vs effective `Peak brightness`), LACT `"VR"` power profile presence, OpenAL Soft user config vs PipeWire sink form-factor drift, and online catalog freshness.
 - Escalating 3-stage self-healing persists per-AppID recovery flags in `machine.db` (`recovery_states` table) and auto-expires when Mesa or Proton upgrades (or after 30 days).
 
 ### Diagnosis

@@ -79,3 +79,31 @@ test "inspect_path_shadowing suppresses warning for identical canonical symlinks
         assert diff_rep.has_conflict
     }
 }
+
+test "kscreen-doctor parses overridden peak brightness nits" {
+    let sample = """
+Output: 1 DP-1 uuid-123
+	enabled
+	Modes: 1:3440x1440@239.98*
+	HDR: enabled
+		SDR brightness: 430 nits
+		Peak brightness: 465 nits, overridden with: 430 nits
+	Wide Color Gamut: enabled
+"""
+    let d = parse_kscreen_doctor(sample)
+    assert d.sdr_nits == 430
+    assert d.peak_nits == 465
+    assert d.peak_override_nits == 430
+    assert d.wcg_enabled
+}
+
+test "OpenAL Soft and LACT YAML parsers detect HRTF, basic, pipewire, and VR profile" {
+    let (fb1, fh1, hp1) = parse_user_alsoft_text("[general]\nstereo-encoding = basic\ndrivers = pipewire,pulse\n")
+    assert fb1 && !fh1 && hp1
+    let (fb2, fh2, hp2) = parse_user_alsoft_text("[general]\nhrtf = true\n")
+    assert !fb2 && fh2 && !hp2
+    let lact_with_vr = "version: 7\nprofiles:\n  VR:\n    power_cap: 300\n"
+    let lact_no_vr = "version: 7\ncurrent_profile: null\n"
+    assert parse_lact_has_vr_profile(lact_with_vr)
+    assert !parse_lact_has_vr_profile(lact_no_vr)
+}

@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.24"
-    members: ["sap_core", "sap_db", "sap_probe", "sap_tui", "sap"]
+    members: ["sap_core", "sap_db", "sap_probe", "sap_tui", "sap", "sap_gui"]
     grants: [
         Grant { via: ["tui", "terminal"], caps: [.Env], allow_ffi: true }
     ]

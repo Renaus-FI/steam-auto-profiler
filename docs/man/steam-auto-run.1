@@ -10,7 +10,9 @@ steam-auto-run \- pre-launch Steam game profiler and orchestrator
 .RI [ APPID ]
 .SH DESCRIPTION
 .B steam-auto-run
-is the pre-launch wrapper for Steam Auto-Profiler.
+is the backward-compatible alias for the canonical
+.B "sap run %command%"
+pre-launch wrapper in SAP v4.0.0 (Steam Auto-Profiler, 100% Pure Blood).
 It classifies each game using
 .BR steam-auto-detect (1),
 applies native Wayland, PipeWire, NTSync, RADV, and safety overrides,
@@ -88,7 +90,7 @@ Re-apply the Steam Input layout via
 to reset to the desktop layout).
 .TP
 .B \-\-ui
-Launch the EN/RU Qt6 GUI or native Blood TUI control center.
+Launch the native Vulkan GUI (\fBsap-gui\fR) or native Blood TUI control center.
 .SH ENVIRONMENT
 .TP
 .BR FORCE_GUI=1

@@ -1,16 +1,18 @@
 BLOOD ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
 SAP_BIN := build/sap
+SAP_GUI_BIN := build/sap-gui
 
-.PHONY: build check test verify profile db-sync install bench
+.PHONY: build check test verify profile db-sync db-sync-online install bench
 
 build:
 	@mkdir -p build
 	cd blood && $(BLOOD) build sap.main --release -o ../$(SAP_BIN)
+	cd blood && $(BLOOD) build sap_gui.main --release -o ../$(SAP_GUI_BIN)
 
 check:
 	./scripts/check.sh
 
-test:
+test: build
 	cd blood && $(BLOOD) test
 
 verify:
@@ -23,12 +25,30 @@ profile: build
 db-sync: build
 	./$(SAP_BIN) db sync
 
+db-sync-online: build
+	./$(SAP_BIN) db sync --online
+
 install: build
-	./install.sh --with-auto-sync --with-proton-updater --with-completions --with-man
+	./install.sh --with-auto-sync --with-proton-updater --with-online-db-sync --with-completions --with-man
 
 bench: build
-	@python3 -c 'import os, statistics, subprocess, time; \
-	run=lambda e: [((t0:=time.perf_counter()), subprocess.run(["./build/sap","run","--dry-run","--json","1091500"], env={**os.environ,**e}, capture_output=True, check=True), (time.perf_counter()-t0)*1000.0)[2] for _ in range(5)]; \
-	c=run({"SAP_NO_CACHE":"1"}); w=run({}); \
-	print(f"COLD (ms): {[round(x,2) for x in c]} median={statistics.median(c):.2f}ms"); \
-	print(f"WARM (ms): {[round(x,2) for x in w]} median={statistics.median(w):.2f}ms")'
+	@LC_ALL=C bash -euo pipefail -c ' \
+	  measure() { \
+	    local label="$$1" extra="$$2" vals=() t0 t1 ms; \
+	    for _ in 1 2 3 4 5; do \
+	      t0=$$(date +%s%N); \
+	      if [[ -n "$$extra" ]]; then \
+	        env "$$extra" ./$(SAP_BIN) run --dry-run --json 1091500 >/dev/null; \
+	      else \
+	        ./$(SAP_BIN) run --dry-run --json 1091500 >/dev/null; \
+	      fi; \
+	      t1=$$(date +%s%N); \
+	      ms=$$(awk -v a="$$t0" -v b="$$t1" "BEGIN { printf \"%.2f\", (b - a) / 1000000 }"); \
+	      vals+=("$$ms"); \
+	    done; \
+	    local med=$$(printf "%s\n" "$${vals[@]}" | sort -n | sed -n "3p"); \
+	    echo "$$label (ms): [$${vals[*]}] median=$${med}ms"; \
+	  }; \
+	  measure COLD "SAP_NO_CACHE=1"; \
+	  measure WARM "" \
+	'

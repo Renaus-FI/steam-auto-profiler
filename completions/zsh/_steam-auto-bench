@@ -8,8 +8,12 @@ _steam_auto_bench() {
         '--baseline-label[Display label for baseline run]:label:' \
         '--candidate-label[Display label for candidate run]:label:' \
         '--stutter-factor[Spike threshold multiple of median ms]:factor:' \
-        '1:baseline CSV:_files -g "*.csv"' \
-        '2:candidate CSV:_files -g "*.csv"'
+        '--save[Persist run metrics into machine.db bench_runs]' \
+        '--appid[Stamp AppID and persist run into machine.db]:appid:' \
+        '--label[Label run and persist into machine.db]:label:' \
+        '--env-flags[Record active env flags in bench_runs]:flags:' \
+        '--limit[Limit history rows]:limit:(10 25 50)' \
+        '*:history or CSV:_files -g "*.csv"'
 }
 
 _steam_auto_bench "$@"

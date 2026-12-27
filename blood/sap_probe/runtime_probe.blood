@@ -10,6 +10,7 @@ pub struct DisplayInfo {
     pub hdr_state: str = "unknown"
     pub sdr_nits: u64 = 0
     pub peak_nits: u64 = 0
+    pub peak_override_nits: u64 = 0
     pub wcg_enabled: bool = false
 }
 
@@ -154,6 +155,10 @@ pub fn parse_kscreen_doctor(raw: str) -> DisplayInfo {
             info.sdr_nits = extract_first_u64(line)
         } else if is_enabled && line.starts_with("Peak brightness:") {
             info.peak_nits = extract_first_u64(line)
+            if (try line.find("overridden with:")) is .Ok(ov_pos) {
+                let tail = line[(ov_pos + 16)..line.len()].clone()
+                info.peak_override_nits = extract_first_u64(tail)
+            }
         } else if is_enabled && line.starts_with("Wide Color Gamut:") {
             info.wcg_enabled = line.contains("enabled")
         }
@@ -700,7 +705,8 @@ pub fn probe_all_games(
             }
             let install_dir = "${apps_dir}/common/${man.install_dir}"
             let files = scan_game_files(install_dir, 8)
-            let gf = sap_core.classify_game_from_files(reg, man.appid, man.name, files.view_of(), "", false)
+            let pe = scan_game_directory_pe_elf(install_dir, files.view_of())
+            let gf = sap_core.classify_game_enriched(reg, man.appid, man.name, files.view_of(), "", false, pe, .None)
             gf.install_dir = install_dir
             for ci in 0..compat_map.len() {
                 if compat_map[ci].appid == gf.appid {
@@ -737,16 +743,78 @@ pub fn probe_all_games(
     out
 }
 
-/// Detect user OpenAL Soft config (~/.alsoftrc or ~/.config/alsoft.conf) and whether it forces basic encoding.
-pub fn probe_user_alsoft(home: str, config_home: str) -> (str, bool) needs { std.sys.Fs } {
+/// Parse OpenAL Soft config text for speaker-safe basic, forced HRTF, and PipeWire driver presence.
+pub fn parse_user_alsoft_text(txt: str) -> (bool, bool, bool) {
+    let forces_basic: bool = false
+    let forces_hrtf: bool = false
+    let has_pipewire: bool = false
+    let lines = txt.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = sap_core.to_ascii_lower(raw.trim())
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.contains("stereo-encoding") && line.contains("basic") {
+            forces_basic = true
+        }
+        if (line.contains("stereo-encoding") && line.contains("hrtf"))
+            || line.starts_with("hrtf = true") || line.starts_with("hrtf=true")
+        {
+            forces_hrtf = true
+        }
+        if line.starts_with("drivers") && line.contains("pipewire") {
+            has_pipewire = true
+        }
+    }
+    (forces_basic, forces_hrtf, has_pipewire)
+}
+
+/// Detect user OpenAL Soft config (~/.alsoftrc or ~/.config/alsoft.conf) and parse key settings.
+pub fn probe_user_alsoft_v4(home: str, config_home: str) -> (str, bool, bool, bool) needs { std.sys.Fs } {
     let candidates = ["${home}/.alsoftrc", "${config_home}/alsoft.conf"]
     for c in candidates {
         if std.sys.Fs.exists(c) catch { _ => false } {
             let txt = std.sys.Fs.read_text(c) catch { _ => "" }
-            let low = sap_core.to_ascii_lower(txt)
-            let forces_basic = low.contains("stereo-encoding = basic") || low.contains("stereo-encoding=basic")
-            return (c.clone(), forces_basic)
+            let (fb, fh, hp) = parse_user_alsoft_text(txt)
+            return (c.clone(), fb, fh, hp)
         }
     }
-    ("", false)
+    ("", false, false, false)
+}
+
+/// Backward-compatible wrapper returning `(path, forces_basic)`.
+pub fn probe_user_alsoft(home: str, config_home: str) -> (str, bool) needs { std.sys.Fs } {
+    let (p, fb, _, _) = probe_user_alsoft_v4(home, config_home)
+    (p, fb)
+}
+
+/// Parse `/etc/lact/config.yaml` (read-only) for presence of a `"VR"` power profile.
+pub fn parse_lact_has_vr_profile(yaml_text: str) -> bool {
+    let lines = yaml_text.replace("\r\n", "\n").split("\n")
+    let in_profiles: bool = false
+    for raw in move lines {
+        let trimmed = raw.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            continue
+        }
+        let b: [u8] = raw
+        if b[0] != ' ' && b[0] != '\t' {
+            in_profiles = trimmed == "profiles:"
+            continue
+        }
+        if in_profiles && (raw.starts_with("  VR:") || raw.starts_with("  \"VR\":") || raw.starts_with("  'VR':")) {
+            return true
+        }
+    }
+    false
+}
+
+/// Read-only probe for LACT config and optional VR power profile.
+pub fn probe_lact_vr_profile() -> (bool, bool) needs { std.sys.Fs } {
+    let path = "/etc/lact/config.yaml"
+    if !(std.sys.Fs.exists(path) catch { _ => false }) {
+        return (false, false)
+    }
+    let txt = std.sys.Fs.read_text(path) catch { _ => return (true, false) }
+    (true, parse_lact_has_vr_profile(txt))
 }

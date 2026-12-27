@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SELF_NAME="$(basename "$0")"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SAP_BIN=""
+for candidate in \
+    "$SCRIPT_DIR/../build/sap" \
+    "${HOME:-}/.local/bin/sap" \
+    "/usr/local/bin/sap"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+        SAP_BIN="$candidate"
+        break
+    fi
+done
+if [[ -z "$SAP_BIN" ]]; then
+    echo "$SELF_NAME: native Blood binary 'sap' not found (run 'make build' or './install.sh')" >&2
+    exit 127
+fi
+export SAP_ARGV0="$SELF_NAME"
+exec -a "$SELF_NAME" "$SAP_BIN" "$@"

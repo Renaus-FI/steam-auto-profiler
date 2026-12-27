@@ -1,8 +1,8 @@
 namespace sap
 
-/// Unified multi-call native entrypoint for steam-auto-profiler v3.1 (Blood).
+/// Unified multi-call native entrypoint for SAP v4.0.0 — Steam Auto-Profiler (100% Pure Blood).
 /// Strictly catches and formats all errors at the CLI boundary.
-/// Warm `run` invocations finish without initializing std.tasks.PoolTasks.
+/// Warm `run` invocations finish without initializing std.tasks.PoolTasks or touching Vulkan/wgpu.
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
         let rc_opt = run_main_fast()
@@ -15,7 +15,7 @@ pub fn main() -> u8 {
     }
 }
 
-/// Fast path that executes without PoolTasks (version, help, bench, clean-shaders, warm run).
+/// Fast path that executes without PoolTasks (version, help, --validate-rules, bench, clean-shaders, warm run).
 priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
     let args = std.os.args()
     let argv0 = resolve_argv0_name()
@@ -23,14 +23,18 @@ priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.P
 
     match sub {
         "version" | "--version" | "-V" => {
-            write_stdout("sap ${sap_core.VERSION} (steam-auto-profiler v3.1 in Blood)\n")
+            write_stdout("sap ${sap_core.VERSION} (SAP — Steam Auto-Profiler, 100% Pure Blood)\n")
             return .Some(0u8)
         }
         "help" | "--help" | "-h" => {
             print_sap_help()
             return .Some(0u8)
         }
-        "bench" => return .Some(cmd_bench(rest.view_of()))
+        "--validate-rules" | "validate-rules" => return .Some(cmd_validate_rules(rest.view_of())),
+        "bench" => {
+            let paths = sap_probe.resolve_host_paths()
+            return .Some(cmd_bench(paths, rest.view_of()))
+        }
         _ => ()
     }
 
@@ -58,11 +62,13 @@ priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Pro
     match sub {
         "run" => cmd_run(paths, reg, rest.view_of())
         "doctor" => cmd_doctor(paths, reg, rest.view_of())
-        "vr-run" => cmd_vr_run(paths, reg, rest.view_of())
+        "vr-run" | "vr" => cmd_vr_run(paths, reg, rest.view_of())
         "detect" => cmd_detect(paths, reg, rest.view_of())
         "sync" => cmd_sync(paths, reg, rest.view_of())
         "proton-update" => cmd_proton_update(paths, reg, rest.view_of())
         "db" => cmd_db(paths, reg, rest.view_of())
+        "clean-prefixes" => cmd_clean_prefixes(paths, reg, rest.view_of())
+        "ui" => cmd_ui(paths, reg, rest.view_of())
         "tui" => run_tui_entry(paths, reg)
         other => {
             write_stderr("sap: unknown subcommand '${other}' (run 'sap help')")
@@ -71,21 +77,138 @@ priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Pro
     }
 }
 
+priv fn find_sap_gui_binary(paths: sap_probe.HostPaths) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    if (try std.sys.Process.self_path()) is .Ok(sp) {
+        if (try std.path.parent(sp)) is .Ok(dir) {
+            let sibling = std.path.join(dir, "sap-gui")
+            if std.sys.Fs.exists(sibling) catch { _ => false } {
+                return .Some(sibling)
+            }
+            if (try std.path.parent(dir)) is .Ok(parent) {
+                let b_sib = "${parent}/build/sap-gui"
+                if std.sys.Fs.exists(b_sib) catch { _ => false } {
+                    return .Some(b_sib)
+                }
+            }
+        }
+    }
+    let candidates = [
+        "${paths.home}/.local/bin/sap-gui",
+        "./build/sap-gui",
+        "/usr/local/bin/sap-gui",
+    ]
+    for c in candidates {
+        if std.sys.Fs.exists(c) catch { _ => false } {
+            return .Some(c.clone())
+        }
+    }
+    sap_probe.find_in_path("sap-gui", paths.path_env)
+}
+
+priv fn cmd_ui(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+    let want_tui: bool = false
+    let want_gui: bool = false
+    let want_check: bool = false
+    let want_help: bool = false
+    let lang_arg = ""
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => want_help = true
+            "--tui" => want_tui = true
+            "--gui" => want_gui = true
+            "--check" => want_check = true
+            "--lang" if i + 1 < args.len() => {
+                i += 1
+                lang_arg = sap_core.to_ascii_lower(args[i].trim())
+                if lang_arg != "en" && lang_arg != "ru" {
+                    write_stderr("sap ui: invalid --lang '${args[i]}' (expected en or ru)")
+                    return 2u8
+                }
+            }
+            "--lang" => {
+                write_stderr("sap ui: missing value for --lang (expected en or ru)")
+                return 2u8
+            }
+            _ => ()
+        }
+        i += 1
+    }
+
+    if want_help {
+        write_stdout("Usage: sap ui [OPTIONS]\n\n")
+        write_stdout("Launches native Vulkan `sap-gui` when a graphical session is active, or falls back to `sap tui`.\n\n")
+        write_stdout("Options:\n")
+        write_stdout("  --gui                     Launch the native Vulkan GUI (`sap-gui`)\n")
+        write_stdout("  --tui                     Force the native terminal UI (`sap tui`)\n")
+        write_stdout("  --check                   Emit headless JSON health report and exit\n")
+        write_stdout("  --lang {en,ru}            Initial UI language (en or ru)\n")
+        write_stdout("  --demo                    Run with synthetic zero-PII demo data\n")
+        write_stdout("  --headless-render PATH    Render native Vulkan frames offscreen to PNG\n")
+        write_stdout("  --frames N                Frame count for --headless-render\n")
+        write_stdout("  -h, --help                Show this help message\n")
+        return 0u8
+    }
+
+    if want_tui {
+        return run_tui_entry(paths, reg)
+    }
+
+    let gui_opt = find_sap_gui_binary(paths)
+    if want_check {
+        if gui_opt is .Some(gb) {
+            let cmd = std.sys.command(gb)
+            for ai in 0..args.len() { std.sys.arg(mut cmd, args[ai]) }
+            cmd.stdout = .Inherit
+            cmd.stderr = .Inherit
+            let out = std.sys.Process.run_status(cmd) catch { _ => return 1u8 }
+            return match out.status { .Code { code } => code, _ => 1u8 }
+        }
+        let loc = if !lang_arg.is_empty() { lang_arg } else { sap_core.to_ascii_lower(std.sys.Env.var("LANG") ?? "en") }
+        let active_loc = if loc.starts_with("ru") { "ru" } else { "en" }
+        let body = "{\n  \"ok\": true,\n  \"version\": \"${sap_core.VERSION}\",\n  \"backend\": \"sap-blood-tui\",\n  \"gui_toolkit\": \"unavailable\",\n  \"locales\": [\"en\", \"ru\"],\n  \"active_locale\": \"${active_loc}\"\n}\n"
+        write_stdout(body)
+        return 0u8
+    }
+
+    let has_display = !(std.sys.Env.var_non_empty("WAYLAND_DISPLAY") ?? "").is_empty()
+        || !(std.sys.Env.var_non_empty("DISPLAY") ?? "").is_empty()
+    if gui_opt is .Some(gb) && (want_gui || has_display) {
+        let cmd = std.sys.command(gb)
+        for ai in 0..args.len() { std.sys.arg(mut cmd, args[ai]) }
+        cmd.stdout = .Inherit
+        cmd.stderr = .Inherit
+        let out = std.sys.Process.run_status(cmd) catch { _ => return run_tui_entry(paths, reg) }
+        return match out.status { .Code { code } => code, _ => 1u8 }
+    }
+    run_tui_entry(paths, reg)
+}
+
 priv fn print_sap_help() needs { std.sys.Stdio } {
-    write_stdout("sap ${sap_core.VERSION} — steam-auto-profiler v3.1 multi-call Blood binary\n\n")
-    write_stdout("Subcommands (or invoke via symlink argv[0]):\n")
+    write_stdout("SAP ${sap_core.VERSION} — Steam Auto-Profiler (100% Pure Blood, Zero Python)\n\n")
+    write_stdout("Primary Steam Launch Options:\n")
+    write_stdout("  sap run %command%          (alias: steam-auto-run %command%)\n")
+    write_stdout("  sap vr %command%           (alias: vr-run %command%)\n\n")
+    write_stdout("Subcommands (or invoke via backward-compatible symlink argv[0]):\n")
     write_stdout("  run            (steam-auto-run)           Pre-launch orchestrator, --dry-run, --explain, --doctor\n")
-    write_stdout("  vr-run         (vr-run)                   Isolated WiVRn/XRizer VR launcher\n")
-    write_stdout("  detect         (steam-auto-detect)        Game/upscaler/anti-cheat classifier\n")
-    write_stdout("  db             sync|inspect|diff          Self-updating machine.db SQLite knowledge base\n")
+    write_stdout("  vr / vr-run    (vr-run)                   Isolated WiVRn/XRizer VR launcher\n")
+    write_stdout("  detect         (steam-auto-detect)        Game/upscaler/PE/anti-cheat classifier\n")
+    write_stdout("  db             sync [--online]|inspect|diff  Self-updating machine.db v2 + ETag catalogs\n")
     write_stdout("  stats          [--json] [--limit N]       Launch telemetry, median overhead, and recent diffs\n")
     write_stdout("  recovery       list|clear <APPID|--all>   Inspect and reset crash-recovery tiers\n")
-    write_stdout("  doctor         [--fix] [--json]           System audit, drift check, and user-space repair\n")
-    write_stdout("  bench          (steam-auto-bench)         SIMD MangoHud CSV A/B comparator\n")
+    write_stdout("  doctor         [--fix] [--json]           HDR/LACT/OpenAL/catalog drift audit & repair\n")
+    write_stdout("  bench          [history] [--save]         SIMD MangoHud CSV A/B comparator & history\n")
     write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
-    write_stdout("  sync           (steam-auto-sync)          Span-accurate VDF LaunchOptions sync\n")
+    write_stdout("  clean-prefixes [--report] [--json]        Read-only compatdata/shadercache orphan audit\n")
+    write_stdout("  sync           [--migrate-to-sap]         Span-accurate VDF LaunchOptions sync & migration\n")
     write_stdout("  proton-update  (steam-auto-proton-update) Proton-CachyOS tracker (host curl/gh + sha512sum)\n")
+    write_stdout("  ui             (steam-auto-ui)            Native Vulkan GUI (sap-gui) with TUI fallback\n")
     write_stdout("  tui                                       Native Blood terminal UI (EN + RU)\n")
+    write_stdout("  --validate-rules [RULES] [SCHEMA]         Pure Blood rules.json schema validator\n")
     write_stdout("  version                                   Print version\n")
 }
 
@@ -104,7 +227,7 @@ priv fn run_tui_worker(
         match cmd {
             .None => ()
             .SyncDb => {
-                let out = sap_probe.run_cmd_capture(w_sap_bin, ["db", "sync", "--json"], 30)
+                let out = sap_probe.run_cmd_capture(w_sap_bin, ["db", "sync", "--json"], 60)
                 let msg_txt = if !out.is_empty() {
                     let cur = std.json.Cursor.new(out)
                     let ms = cur.u64_or("elapsed_ms", 0) catch { _ => 0 }
@@ -117,8 +240,20 @@ priv fn run_tui_worker(
                 let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
                 let _ = w_waker.wake()
             }
+            .SyncOnline => {
+                let out = sap_probe.run_cmd_capture(w_sap_bin, ["db", "sync", "--online", "--json"], 180)
+                let msg_txt = if !out.is_empty() {
+                    let cur = std.json.Cursor.new(out)
+                    let ms = cur.u64_or("elapsed_ms", 0) catch { _ => 0 }
+                    "Online catalogs synced in ${ms}ms"
+                } else {
+                    "sap db sync --online failed"
+                }
+                let _ = w_inbox.try_send(.CmdDone { status: msg_txt, cleared_appid: "" })
+                let _ = w_waker.wake()
+            }
             .DoctorFix => {
-                let out = sap_probe.run_cmd_capture(w_sap_bin, ["doctor", "--fix", "--json"], 30)
+                let out = sap_probe.run_cmd_capture(w_sap_bin, ["doctor", "--fix", "--json"], 45)
                 let msg_txt = if !out.is_empty() {
                     let cur = std.json.Cursor.new(out)
                     let pruned = cur.u64_or("fixed_stale_recoveries", 0) catch { _ => 0 }
@@ -167,17 +302,31 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
     let lang = sap_tui.detect_initial_lang(loc)
     let (mf, _, _, _) = sap_probe.load_run_context_fast(paths, reg, "")
     let games: Vec<sap_db.GameRow> = []
+    let intel: Vec<sap_db.GameIntelRow> = []
+    let awacy: Vec<sap_db.ExternalAnticheatRow> = []
+    let pdbs: Vec<sap_db.ProtonDbRatingRow> = []
+    let covs: Vec<sap_db.SaveCoverageRow> = []
     let recs: Vec<sap_db.RecoveryRow> = []
     let tel: Vec<sap_db.TelemetryRow> = []
+    let benches: Vec<sap_db.BenchRunRow> = []
     let chg: Vec<sap_db.ChangelogRow> = []
+    let prefixes: Vec<sap_db.StoragePrefixRow> = []
+    let cf = sap_db.CatalogFreshness {}
     let stats_line = ""
     let _ = try {
         provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
             let _ = try sap_db.init_schema()
             games = (try sap_db.list_games()).ok() ?? []
+            intel = (try sap_db.list_game_intel()).ok() ?? []
+            awacy = (try sap_db.list_external_anticheat()).ok() ?? []
+            pdbs = (try sap_db.list_protondb_ratings()).ok() ?? []
+            covs = (try sap_db.list_save_coverage()).ok() ?? []
             recs = (try sap_db.list_recovery_states()).ok() ?? []
             tel = (try sap_db.list_telemetry(25)).ok() ?? []
+            benches = (try sap_db.list_bench_runs("", 15)).ok() ?? []
             chg = (try sap_db.list_changelog(25)).ok() ?? []
+            prefixes = (try sap_db.list_storage_prefixes()).ok() ?? []
+            cf = (try sap_db.get_catalog_freshness()).ok() ?? sap_db.CatalogFreshness {}
             if (try sap_db.compute_stats(10)) is .Ok(sr) {
                 stats_line = "Launches: ${sr.total_launches} total | ${sr.total_crashes} crashes | median=${sr.median_resolve_us}us | games=${sr.indexed_games} | pkgs=${sr.indexed_packages}"
             }
@@ -185,8 +334,7 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
         }
     }
 
-    // Load existing saved per-game profile toggles for Tab 2 live badges.
-    let saved_profiles: Vec<(str, sap_tui.ProfileToggleState)> = []
+    let saved_profiles: Vec<(str, sap_core.ProfileToggleState)> = []
     let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
     let pentries = std.sys.Fs.list(pdir) catch { _ => [] }
     for pi in 0..pentries.len() {
@@ -196,7 +344,7 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
             if !aid.is_empty() {
                 let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
                 if !txt.is_empty() {
-                    saved_profiles.push((aid, sap_tui.profile_toggles_from_env(txt)))
+                    saved_profiles.push((aid, sap_core.profile_toggles_from_env(txt)))
                 }
             }
         }
@@ -219,20 +367,26 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
                 if !p_txt.is_empty() {
                     let dr = sap_core.audit_proton_contract(reg, b.slot_name, p_path, p_txt)
                     rules_audit.push("[OK] ${dr.slot_name}: ${dr.managed_present.len()} managed / ${dr.total_keys} PROTON_* keys")
-                    if dr.unknown_new_keys.len() > 0 {
-                        rules_audit.push("[WARN] New upstream keys: ${std.text.join(dr.unknown_new_keys, ", ")}")
-                    }
                 }
             }
         }
     }
+    let orphan_n: u64 = 0
+    let prot_n: u64 = 0
+    for pi in 0..prefixes.len() {
+        if prefixes[pi].is_orphan != 0 { orphan_n += 1 }
+        if prefixes[pi].is_protected != 0 { prot_n += 1 }
+    }
+    rules_audit.push("Storage prefixes: ${prefixes.len()} total (${prot_n} protected, ${orphan_n} orphan — read-only)")
 
     let summary: Vec<str> = [
         "DB path:   ${paths.db_path}",
         "Indexed:   ${games.len()} games | ${recs.len()} active recovery | ${chg.len()} changelog rows",
+        "Catalogs:  AWACY=${cf.awacy_count} | UMU=${cf.umu_count} | ProtonDB=${cf.protondb_count} | Saves=${cf.save_backed_up_count}/${cf.save_coverage_count}",
     ]
-    let st = sap_tui.build_tui_state_rich(
-        lang, reg, mf, games.view_of(), recs.view_of(), tel.view_of(), chg.view_of(),
+    let st = sap_tui.build_tui_state_v4(
+        lang, reg, mf, games.view_of(), intel.view_of(), awacy.view_of(), pdbs.view_of(),
+        covs.view_of(), recs.view_of(), tel.view_of(), benches.view_of(), chg.view_of(),
         summary.view_of(), rules_audit.view_of(), saved_profiles.view_of(), blood_ver, stats_line,
     )
 

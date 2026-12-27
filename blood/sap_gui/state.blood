@@ -1,0 +1,606 @@
+namespace sap_gui
+
+@derive(Copy, Eq, Show)
+pub enum GuiLang {
+    En
+    Ru
+}
+
+@derive(Copy, Eq, Show)
+pub enum GuiTab {
+    Dashboard
+    Games
+    Benchmarks
+    RulesStorage
+}
+
+/// Complete EN/RU string table helper with parity verification.
+pub fn tr(lang: GuiLang, key: str) -> str {
+    match lang {
+        .En => match key {
+            "app_title" => "SAP v4.0.0 — Steam Auto-Profiler"
+            "app_subtitle" => "100% Pure Blood · Native Vulkan (wgpu) · machine.db v2"
+            "tab_dashboard" => "Dashboard"
+            "tab_games" => "Games & Profiles"
+            "tab_benchmarks" => "Benchmarks & Telemetry"
+            "tab_rules" => "Rules, Storage & Diag"
+            "btn_lang" => "EN / RU"
+            "btn_refresh" => "Refresh"
+            "btn_sync_db" => "Sync DB"
+            "btn_sync_online" => "Sync Online"
+            "btn_doctor_fix" => "Doctor --fix"
+            "btn_db_diff" => "DB Diff"
+            "btn_reset_recovery" => "Reset Recovery"
+            "btn_reset_profile" => "Reset Profile"
+            "btn_export_diag" => "Export Redacted Diag"
+            "lbl_workstation" => "Workstation & Runtime"
+            "lbl_display_audio" => "Display HDR, Audio & VR"
+            "lbl_catalogs" => "Online Game Intelligence Catalogs"
+            "lbl_actions" => "Quick Actions & Output"
+            "lbl_search" => "Fuzzy filter games (AppID, title, engine, API, tier)..."
+            "lbl_toggles" => "Per-Game Overrides (atomic .env profile)"
+            "lbl_explain" => "Live Policy Decision Trace (--explain)"
+            "lbl_telemetry" => "Launch Telemetry Summary"
+            "lbl_bench_history" => "Benchmark History & A/B Deltas (bench_runs)"
+            "lbl_changelog" => "Recent machine.db Changelog"
+            "lbl_rules" => "Rules Registry & Proton Contract Drift"
+            "lbl_storage" => "Prefix Storage Audit (Read-Only)"
+            "lbl_no_games" => "No games match the current filter."
+            "lbl_no_bench" => "No saved benchmark runs yet. Run: sap bench --save --appid <ID> <csv>"
+            "lbl_no_storage" => "No compatdata/shadercache prefixes indexed yet."
+            "lbl_ready" => "Ready — offline fast path <2ms · zero Python"
+            "lbl_busy" => "Working in background..."
+            "lbl_protected" => "PROTECTED"
+            "lbl_orphan" => "ORPHAN"
+            "lbl_installed" => "INSTALLED"
+            "lbl_save_ok" => "BACKUP OK"
+            "lbl_save_miss" => "NO BACKUP"
+            _ => key.clone()
+        }
+        .Ru => match key {
+            "app_title" => "SAP v4.0.0 — Steam Auto-Profiler"
+            "app_subtitle" => "100% Pure Blood · Нативный Vulkan (wgpu) · machine.db v2"
+            "tab_dashboard" => "Обзор и БД"
+            "tab_games" => "Игры и профили"
+            "tab_benchmarks" => "Бенчмарки и телеметрия"
+            "tab_rules" => "Правила, префиксы и диаг"
+            "btn_lang" => "RU / EN"
+            "btn_refresh" => "Обновить"
+            "btn_sync_db" => "Sync БД"
+            "btn_sync_online" => "Онлайн Sync"
+            "btn_doctor_fix" => "Доктор --fix"
+            "btn_db_diff" => "DB Diff"
+            "btn_reset_recovery" => "Сбросить восст."
+            "btn_reset_profile" => "Сбросить профиль"
+            "btn_export_diag" => "Экспорт диагностики"
+            "lbl_workstation" => "Рабочая станция и рантайм"
+            "lbl_display_audio" => "HDR дисплей, аудио и VR"
+            "lbl_catalogs" => "Онлайн-каталоги игровой аналитики"
+            "lbl_actions" => "Действия и вывод"
+            "lbl_search" => "Нечёткий поиск игр (AppID, название, движок, API)..."
+            "lbl_toggles" => "Переопределения игры (атомарный .env профиль)"
+            "lbl_explain" => "Живая трасса решений (--explain)"
+            "lbl_telemetry" => "Сводка телеметрии запусков"
+            "lbl_bench_history" => "История бенчмарков и дельты A/B (bench_runs)"
+            "lbl_changelog" => "Журнал изменений machine.db"
+            "lbl_rules" => "Реестр правил и аудит контракта Proton"
+            "lbl_storage" => "Аудит хранилища префиксов (только чтение)"
+            "lbl_no_games" => "Нет игр, подходящих под фильтр."
+            "lbl_no_bench" => "Сохранённых бенчмарков пока нет: sap bench --save --appid <ID> <csv>"
+            "lbl_no_storage" => "Префиксы compatdata/shadercache пока не проиндексированы."
+            "lbl_ready" => "Готово — оффлайн-старт <2мс · без Python"
+            "lbl_busy" => "Выполняется в фоне..."
+            "lbl_protected" => "ЗАЩИЩЁН"
+            "lbl_orphan" => "СИРОТА"
+            "lbl_installed" => "УСТАНОВЛЕНА"
+            "lbl_save_ok" => "БЭКАП ЕСТЬ"
+            "lbl_save_miss" => "НЕТ БЭКАПА"
+            _ => key.clone()
+        }
+    }
+}
+
+pub fn all_i18n_keys() -> Vec<str> {
+    [
+        "app_title", "app_subtitle", "tab_dashboard", "tab_games", "tab_benchmarks",
+        "tab_rules", "btn_lang", "btn_refresh", "btn_sync_db", "btn_sync_online",
+        "btn_doctor_fix", "btn_db_diff", "btn_reset_recovery", "btn_reset_profile",
+        "btn_export_diag", "lbl_workstation", "lbl_display_audio", "lbl_catalogs",
+        "lbl_actions", "lbl_search", "lbl_toggles", "lbl_explain", "lbl_telemetry",
+        "lbl_bench_history", "lbl_changelog", "lbl_rules", "lbl_storage",
+        "lbl_no_games", "lbl_no_bench", "lbl_no_storage", "lbl_ready", "lbl_busy",
+        "lbl_protected", "lbl_orphan", "lbl_installed", "lbl_save_ok", "lbl_save_miss",
+    ]
+}
+
+pub fn detect_gui_lang(raw: str) -> GuiLang {
+    let low = sap_core.to_ascii_lower(raw.trim())
+    if low.starts_with("ru") { .Ru } else { .En }
+}
+
+pub struct GuiGameItem {
+    pub row: sap_db.GameRow
+    pub engine_name: str = ""
+    pub graphics_api: str = ""
+    pub has_directstorage: bool = false
+    pub awacy_status: str = ""
+    pub awacy_anticheats: str = ""
+    pub protondb_tier: str = ""
+    pub save_has_manifest: bool = false
+    pub save_has_backup: bool = false
+    pub toggles: sap_core.ProfileToggleState = sap_core.ProfileToggleState {}
+    pub has_custom: bool = false
+    pub recovery_stage: u8 = 0
+    pub recovery_mode: sap_core.RecoveryMode = .None
+    pub recovery_crashes: u64 = 0
+    pub haystack: str = ""
+}
+
+pub enum GuiMsg {
+    PickTab(u64)
+    ToggleLang
+    RefreshAll
+    SelectGame(u64)
+    SearchEdit(ui.FieldChange)
+    ToggleWayland
+    ToggleHdr
+    ToggleFsr4
+    ToggleMlfg
+    ToggleLowLatency
+    ToggleSpatialAudio
+    ToggleSafeBaseline
+    ResetRecovery
+    ResetProfile
+    RunSyncDb
+    RunSyncOnline
+    RunDoctorFix
+    RunDbDiff
+    ExportDiag
+    PollWorker
+}
+
+pub enum GuiCmd {
+    SyncDb
+    SyncOnline
+    DoctorFix
+    DbDiff
+    SaveProfile { appid: str, toggles: sap_core.ProfileToggleState }
+    ClearRecovery { appid: str }
+    ExportDiag { out_path: str, raw: str }
+    ReloadSnapshot
+}
+
+pub struct GuiWorkerResult {
+    pub status: str
+    pub output: str
+    pub reload_needed: bool = false
+    pub cleared_appid: str = ""
+}
+
+pub struct GuiState {
+    pub lang: GuiLang = .En
+    pub tab: GuiTab = .Dashboard
+    pub demo_mode: bool = false
+    pub worker_busy: bool = false
+    pub status_line: str = ""
+    pub action_output: str = ""
+    pub reg: sap_core.RulesRegistry = sap_core.default_rules()
+    pub machine: sap_core.MachineFacts = sap_core.MachineFacts {}
+    pub blood_version: str = ""
+    pub db_path: str = ""
+    pub catalog_freshness: sap_db.CatalogFreshness = sap_db.CatalogFreshness {}
+    pub games: Vec<GuiGameItem> = []
+    pub filtered_indices: Vec<u64> = []
+    pub selected_filtered: u64 = 0
+    pub search_field: ui.TextField = ui.TextField {}
+    pub stats_summary: str = ""
+    pub telemetry_rows: Vec<sap_db.TelemetryRow> = []
+    pub bench_rows: Vec<sap_db.BenchRunRow> = []
+    pub changelog_rows: Vec<sap_db.ChangelogRow> = []
+    pub rules_audit_lines: Vec<str> = []
+    pub storage_rows: Vec<sap_db.StoragePrefixRow> = []
+    pub pending_cmd: Option<GuiCmd> = .None
+}
+
+pub fn make_game_haystack(item: GuiGameItem) -> str {
+    "${item.row.appid} ${item.row.name} ${item.row.game_class} ${item.engine_name} ${item.graphics_api} ${item.row.upscaler_info} ${item.protondb_tier} ${item.awacy_anticheats}"
+}
+
+pub fn rebuild_filter(mut s: GuiState) {
+    s.filtered_indices.clear()
+    let q = s.search_field.value.trim()
+    if q.is_empty() {
+        for i in 0..s.games.len() {
+            s.filtered_indices.push(i)
+        }
+    } else {
+        let hays: Vec<str> = Vec.with_capacity(s.games.len())
+        for i in 0..s.games.len() {
+            hays.push(s.games[i].haystack.clone())
+        }
+        let matcher = fuzzy.Matcher.new(.Smart)
+        let ranked = matcher.rank_lines(q, hays.view_of(), 0, .Fuzzy)
+        for i in 0..ranked.len() {
+            s.filtered_indices.push(ranked[i].index)
+        }
+    }
+    if s.filtered_indices.is_empty() {
+        s.selected_filtered = 0
+    } else if s.selected_filtered >= s.filtered_indices.len() {
+        s.selected_filtered = s.filtered_indices.len() - 1
+    }
+}
+
+pub fn selected_game_index(s: GuiState) -> Option<u64> {
+    if s.filtered_indices.is_empty() || s.selected_filtered >= s.filtered_indices.len() {
+        return .None
+    }
+    let idx = s.filtered_indices[s.selected_filtered]
+    if idx < s.games.len() { .Some(idx) } else { .None }
+}
+
+pub fn build_explain_for_selected(s: GuiState) -> str {
+    let .Some(idx) = selected_game_index(s) else {
+        return tr(s.lang, "lbl_no_games")
+    }
+    let item = s.games[idx]
+    let gf = sap_db.game_row_to_facts(item.row)
+    gf.engine_name = item.engine_name.clone()
+    gf.graphics_api = item.graphics_api.clone()
+    gf.has_directstorage = item.has_directstorage
+    gf.awacy_status = item.awacy_status.clone()
+    gf.awacy_anticheats = item.awacy_anticheats.clone()
+    gf.protondb_tier = item.protondb_tier.clone()
+    let ov = sap_core.toggles_to_overrides(item.toggles)
+    let rec = sap_core.RecoveryState {
+        appid: item.row.appid.clone()
+        stage: item.recovery_stage
+        mode: item.recovery_mode
+        consecutive_crashes: item.recovery_crashes
+        recorded_proton_version: s.machine.proton_version.clone()
+        recorded_mesa_version: s.machine.mesa_version.clone()
+    }
+    let plan = sap_core.resolve_launch_plan(s.reg, s.machine, gf, ov, rec, 0, "sap-gui-live")
+    sap_core.format_plan_explain(plan, s.machine)
+}
+
+pub fn format_bytes_human(bytes: i64) -> str {
+    if bytes <= 0 { return "0 B" }
+    let b = bytes.to_u64()
+    if b >= 1024 * 1024 * 1024 {
+        let gib = b.to_f64() / (1024.0 * 1024.0 * 1024.0)
+        "${sap_core.fmt_2dp(gib)} GiB"
+    } else if b >= 1024 * 1024 {
+        let mib = b.to_f64() / (1024.0 * 1024.0)
+        "${sap_core.fmt_1dp(mib)} MiB"
+    } else if b >= 1024 {
+        "${b / 1024} KiB"
+    } else {
+        "${b} B"
+    }
+}
+
+pub fn format_hdr_headroom(m: sap_core.MachineFacts) -> str {
+    if m.hdr_state != "enabled" {
+        return "SDR (${m.hdr_state})"
+    }
+    let eff_peak = if m.display_peak_override_nits > 0 { m.display_peak_override_nits } else { m.display_peak_nits }
+    if m.display_sdr_nits > 0 && eff_peak > 0 {
+        let ratio = if eff_peak > m.display_sdr_nits { eff_peak - m.display_sdr_nits } else { 0u64 }
+        let warn = if ratio < 100 { " [LOW HEADROOM]" } else { "" }
+        "HDR ${m.display_sdr_nits}/${eff_peak} nits${warn}"
+    } else {
+        "HDR enabled"
+    }
+}
+
+/// Strictly synthetic zero-PII workstation & game catalog state for `--demo` / screenshots / CI tests.
+pub fn build_demo_state(lang: GuiLang) -> GuiState {
+    let mf = sap_core.MachineFacts {
+        kernel: "7.4.0-cachyos-eac"
+        cpu_model: "Generic 8-Core Desktop CPU"
+        cpu_threads: 16
+        cpu_epp: "balance_performance"
+        ntsync_available: true
+        sched_ext_state: "enabled"
+        sched_ext_ops: "cake_1.4"
+        game_performance_available: true
+        gpu_vendor: .Amd
+        gpu_pci_vendor: "1002"
+        gpu_pci_device: "7550"
+        gpu_name: "Discrete RDNA 4 GPU (16 GiB)"
+        gpu_is_rdna4: true
+        gpu_select_token: "1002:7550!"
+        mesa_version: "27.0.0_devel-1"
+        vulkan_api_major: 1
+        vulkan_api_minor: 4
+        radv_experimental_common: ["video_decode", "video_encode", "hic"]
+        radv_perftest_common: ["localbos", "dccmsaa", "cswave32"]
+        vk_has_anti_lag: true
+        vk_has_descriptor_heap: true
+        vk_has_present_timing: true
+        vk_has_video_decode: true
+        vk_has_video_encode: true
+        session: "wayland"
+        display_output: "DP-1"
+        display_width: 3440
+        display_height: 1440
+        display_hz: 240
+        display_sdr_nits: 220
+        display_peak_nits: 465
+        display_wcg_enabled: true
+        hdr_state: "enabled"
+        vrr_state: "Automatic"
+        pipewire_active: true
+        pipewire_rate: 48000
+        pipewire_quantum: 256
+        audio_sink_name: "headphone_peq_sink"
+        audio_form_factor: .Headphone
+        audio_reason: "form-factor"
+        vr_backend: "wivrn"
+        vr_encoder_summary: "vulkan (h265, 10-bit)"
+        vr_openvr_compat: "/opt/xrizer"
+        vr_service_active: true
+        lact_config_present: true
+        lact_has_vr_profile: true
+        proton_flavor: "proton-cachyos-slr"
+        proton_version: "cachyos-11.0-20261204-slr"
+        proton_toolchain: "gcc"
+        proton_supports_spatial_sound: true
+        proton_supports_wayland: true
+        proton_supports_fsr4: true
+        proton_supports_ffx4: true
+        proton_supports_mlfg: true
+        proton_supports_wow64: true
+        proton_supports_dxvk_lowlatency: true
+        proton_supports_vkd3d_lowlatency: true
+        proton_supports_local_shader_cache: true
+        proton_supports_native_ags: true
+        proton_supports_optiscaler: true
+    }
+
+    let g1 = GuiGameItem {
+        row: sap_db.GameRow {
+            appid: "1091500", name: "Sample Action RPG", install_dir: "/games/sample-rpg",
+            is_non_steam: 0, runtime_target: "proton", game_class: "native-fsr4",
+            has_anticheat: 0, anticheat_detail: "", is_vr: 0, has_fsr31_or_4: 1,
+            has_legacy_upscaler: 1, has_dlss: 1, has_xess: 1, has_reflex: 1,
+            has_native_fg: 1, engine_ue: 0, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 0, upscaler_info: "FSR4 + DLSS + DirectStorage",
+            compat_tool_override: "", updated_at: 1798300000,
+        }
+        engine_name: "REDengine", graphics_api: "DX12", has_directstorage: true
+        protondb_tier: "gold", save_has_manifest: true, save_has_backup: true
+    }
+    g1.haystack = make_game_haystack(g1)
+
+    let g2 = GuiGameItem {
+        row: sap_db.GameRow {
+            appid: "594650", name: "Sample Tactical Shooter", install_dir: "/games/shooter",
+            is_non_steam: 0, runtime_target: "proton", game_class: "competitive-anticheat",
+            has_anticheat: 1, anticheat_detail: "awacy:Easy Anti-Cheat", is_vr: 0, has_fsr31_or_4: 0,
+            has_legacy_upscaler: 0, has_dlss: 0, has_xess: 0, has_reflex: 0,
+            has_native_fg: 0, engine_ue: 0, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 1, upscaler_info: "", compat_tool_override: "", updated_at: 1798300000,
+        }
+        engine_name: "CryEngine", graphics_api: "DX11", awacy_status: "Supported"
+        awacy_anticheats: "Easy Anti-Cheat", protondb_tier: "gold"
+        save_has_manifest: true, save_has_backup: false
+    }
+    g2.haystack = make_game_haystack(g2)
+
+    let g3 = GuiGameItem {
+        row: sap_db.GameRow {
+            appid: "548430", name: "Sample Co-op Miner", install_dir: "/games/miner",
+            is_non_steam: 0, runtime_target: "proton", game_class: "legacy-upscaler",
+            has_anticheat: 0, anticheat_detail: "", is_vr: 0, has_fsr31_or_4: 0,
+            has_legacy_upscaler: 1, has_dlss: 1, has_xess: 0, has_reflex: 0,
+            has_native_fg: 0, engine_ue: 1, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 0, upscaler_info: "DLSS", compat_tool_override: "", updated_at: 1798300000,
+        }
+        engine_name: "UE4", graphics_api: "DX12", protondb_tier: "platinum"
+        save_has_manifest: true, save_has_backup: true
+        recovery_stage: 1, recovery_mode: .SafeLayers, recovery_crashes: 1
+    }
+    g3.haystack = make_game_haystack(g3)
+
+    let g4 = GuiGameItem {
+        row: sap_db.GameRow {
+            appid: "546560", name: "Sample VR Adventure", install_dir: "/games/vr",
+            is_non_steam: 0, runtime_target: "proton", game_class: "vr",
+            has_anticheat: 0, anticheat_detail: "", is_vr: 1, has_fsr31_or_4: 0,
+            has_legacy_upscaler: 0, has_dlss: 0, has_xess: 0, has_reflex: 0,
+            has_native_fg: 0, engine_ue: 0, engine_godot: 0, is_tool_or_2d: 0,
+            builtin_binaural: 1, upscaler_info: "", compat_tool_override: "", updated_at: 1798300000,
+        }
+        engine_name: "Source2", graphics_api: "Vulkan", protondb_tier: "platinum"
+        save_has_manifest: true, save_has_backup: true
+    }
+    g4.haystack = make_game_haystack(g4)
+
+    let s = GuiState {
+        lang
+        tab: .Dashboard
+        demo_mode: true
+        status_line: tr(lang, "lbl_ready")
+        action_output: "[OK] machine.db v2 healthy (16 tables) | warm sap run: ~1.1 ms | zero Python"
+        machine: mf
+        blood_version: "blood 0.0.24"
+        db_path: "~/.local/state/steam-auto-profiler/machine.db"
+        catalog_freshness: sap_db.CatalogFreshness {
+            awacy_count: 682, awacy_synced_at: 1798300000, awacy_etag: "\"demo-awacy\""
+            umu_count: 1225, umu_synced_at: 1798300000, umu_etag: "\"demo-umu\""
+            protondb_count: 24, protondb_synced_at: 1798300000
+            ludusavi_total_count: 18420, ludusavi_synced_at: 1798300000, ludusavi_etag: "\"demo-lud\""
+            save_coverage_count: 22, save_backed_up_count: 19
+        }
+        games: [g1, g2, g3, g4]
+        stats_summary: "Launches: 42 total | 1 crash | median=1120us | games=24 | pkgs=48"
+        bench_rows: [
+            sap_db.BenchRunRow {
+                id: 2, appid: "1091500", label: "proton-llvm", kernel: "7.4.0-eac", mesa_version: "27.0-git",
+                proton_version: "11.0-20261204", proton_toolchain: "llvm", sched_ext_ops: "cake_1.4",
+                env_flags: "HDR=1 FSR4=1", samples: 3600, avg_fps: 142.8, low_1_fps: 108.4,
+                low_01_fps: 91.2, p99_ms: 9.4, stutter_pct: 0.4, recorded_at: 1798300000,
+            },
+            sap_db.BenchRunRow {
+                id: 1, appid: "1091500", label: "proton-gcc", kernel: "7.4.0-eac", mesa_version: "27.0-git",
+                proton_version: "11.0-20261204", proton_toolchain: "gcc", sched_ext_ops: "cake_1.4",
+                env_flags: "HDR=1 FSR4=1", samples: 3600, avg_fps: 138.2, low_1_fps: 104.1,
+                low_01_fps: 88.5, p99_ms: 9.8, stutter_pct: 0.6, recorded_at: 1798200000,
+            },
+        ]
+        changelog_rows: [
+            sap_db.ChangelogRow { id: 2, category: "package", item_key: "mesa-git", change_kind: "updated", old_value: "27.0.0-1", new_value: "27.0.0-2", changed_at: 1798300000 },
+            sap_db.ChangelogRow { id: 1, category: "proton", item_key: "proton-cachyos-slr", change_kind: "updated", old_value: "11.0-20261203", new_value: "11.0-20261204", changed_at: 1798200000 },
+        ]
+        rules_audit_lines: [
+            "[OK] share/rules.json v1 validated against schemas/rules.schema.json",
+            "[OK] Proton contract (proton-cachyos-slr): 20 managed / 73 PROTON_* keys",
+            "[OK] Zero retired flags in active launch profiles",
+        ]
+        storage_rows: [
+            sap_db.StoragePrefixRow { appid: "1091500", game_name: "Sample Action RPG", compatdata_bytes: 620 * 1024 * 1024, shadercache_bytes: 280 * 1024 * 1024, is_installed: 1, is_protected: 0, is_orphan: 0, compat_path: "", shader_path: "", updated_at: 1798300000 },
+            sap_db.StoragePrefixRow { appid: "2147483649", game_name: "Non-Steam Protected Prefix", compatdata_bytes: 1850 * 1024 * 1024, shadercache_bytes: 0, is_installed: 0, is_protected: 1, is_orphan: 0, compat_path: "", shader_path: "", updated_at: 1798300000 },
+            sap_db.StoragePrefixRow { appid: "999111", game_name: "", compatdata_bytes: 340 * 1024 * 1024, shadercache_bytes: 95 * 1024 * 1024, is_installed: 0, is_protected: 0, is_orphan: 1, compat_path: "", shader_path: "", updated_at: 1798300000 },
+        ]
+    }
+    rebuild_filter(mut s)
+    s
+}
+
+/// Load real machine.db v2 + rules + saved profiles into GuiState.
+pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, lang: GuiLang) -> GuiState needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let (mf, _, _, cs) = sap_probe.load_run_context_fast(paths, reg, "")
+    let s = GuiState {
+        lang
+        tab: .Dashboard
+        demo_mode: false
+        reg: reg.clone()
+        machine: mf.clone()
+        db_path: paths.db_path.clone()
+        status_line: "${tr(lang, "lbl_ready")} (${cs})"
+    }
+
+    let raw_games: Vec<sap_db.GameRow> = []
+    let gi_map: Map<str, sap_db.GameIntelRow> = Map.new<str, sap_db.GameIntelRow>()
+    let ac_map: Map<str, sap_db.ExternalAnticheatRow> = Map.new<str, sap_db.ExternalAnticheatRow>()
+    let pdb_map: Map<str, sap_db.ProtonDbRatingRow> = Map.new<str, sap_db.ProtonDbRatingRow>()
+    let cov_map: Map<str, sap_db.SaveCoverageRow> = Map.new<str, sap_db.SaveCoverageRow>()
+    let rec_map: Map<str, sap_db.RecoveryRow> = Map.new<str, sap_db.RecoveryRow>()
+
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            let _ = try sap_db.init_schema()
+            raw_games = (try sap_db.list_games()).ok() ?? []
+            let gis = (try sap_db.list_game_intel()).ok() ?? []
+            for i in 0..gis.len() { gi_map.insert(gis[i].appid.clone(), gis[i].clone()) }
+            let acs = (try sap_db.list_external_anticheat()).ok() ?? []
+            for i in 0..acs.len() { ac_map.insert(acs[i].steam_appid.clone(), acs[i].clone()) }
+            let pdbs = (try sap_db.list_protondb_ratings()).ok() ?? []
+            for i in 0..pdbs.len() { pdb_map.insert(pdbs[i].appid.clone(), pdbs[i].clone()) }
+            let covs = (try sap_db.list_save_coverage()).ok() ?? []
+            for i in 0..covs.len() { cov_map.insert(covs[i].appid.clone(), covs[i].clone()) }
+            let recs = (try sap_db.list_recovery_states()).ok() ?? []
+            for i in 0..recs.len() { rec_map.insert(recs[i].appid.clone(), recs[i].clone()) }
+            s.catalog_freshness = (try sap_db.get_catalog_freshness()).ok() ?? sap_db.CatalogFreshness {}
+            s.telemetry_rows = (try sap_db.list_telemetry(20)).ok() ?? []
+            s.bench_rows = (try sap_db.list_bench_runs("", 30)).ok() ?? []
+            s.changelog_rows = (try sap_db.list_changelog(20)).ok() ?? []
+            s.storage_rows = (try sap_db.list_storage_prefixes()).ok() ?? []
+            if (try sap_db.compute_stats(10)) is .Ok(sr) {
+                s.stats_summary = "Launches: ${sr.total_launches} total | ${sr.total_crashes} crashes | median=${sr.median_resolve_us}us | games=${sr.indexed_games} | pkgs=${sr.indexed_packages}"
+            }
+            true
+        }
+    }
+
+    // Load saved per-game .env profile toggles.
+    let prof_map: Map<str, sap_core.ProfileToggleState> = Map.new<str, sap_core.ProfileToggleState>()
+    let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
+    let pentries = std.sys.Fs.list(pdir) catch { _ => [] }
+    for i in 0..pentries.len() {
+        let fname = pentries[i].name
+        if fname.ends_with(".env") && fname.len() > 4 {
+            let aid = sap_core.normalize_appid(fname[0..(fname.len() - 4)])
+            if !aid.is_empty() {
+                let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
+                if !txt.is_empty() {
+                    prof_map.insert(aid, sap_core.profile_toggles_from_env(txt))
+                }
+            }
+        }
+    }
+
+    for i in 0..raw_games.len() {
+        let g = raw_games[i]
+        let item = GuiGameItem { row: g.clone() }
+        if gi_map.lookup(g.appid) is .Some(gi) {
+            item.engine_name = gi.engine_name
+            item.graphics_api = gi.graphics_api
+            item.has_directstorage = gi.has_directstorage != 0
+        }
+        if ac_map.lookup(g.appid) is .Some(ac) {
+            item.awacy_status = ac.status
+            item.awacy_anticheats = ac.anticheats
+        }
+        if pdb_map.lookup(g.appid) is .Some(pdb) {
+            item.protondb_tier = pdb.tier
+        }
+        if cov_map.lookup(g.appid) is .Some(cov) {
+            item.save_has_manifest = cov.has_manifest != 0
+            item.save_has_backup = cov.has_local_backup != 0
+        }
+        if rec_map.lookup(g.appid) is .Some(r) {
+            item.recovery_stage = std.num.clamp(r.stage, 0i64, 3i64).to_u8()
+            item.recovery_mode = sap_core.parse_recovery_mode(r.mode)
+            item.recovery_crashes = std.num.max(r.consecutive_crashes, 0i64).to_u64()
+        }
+        if prof_map.lookup(g.appid) is .Some(pt) {
+            item.toggles = pt
+            item.has_custom = !sap_core.is_all_auto(pt)
+        }
+        item.haystack = make_game_haystack(item)
+        s.games.push(item)
+    }
+    rebuild_filter(mut s)
+
+    if sap_probe.find_blood_binary(paths) is .Some(bb) {
+        s.blood_version = sap_probe.run_cmd_capture(bb, ["--version"], 3).trim()
+    }
+    s.rules_audit_lines.push("Rules schema v${reg.schema_version} | per-AppID=${reg.per_appid_rules.len()} | managed=${reg.managed_proton_vars.len()} | retired=${reg.retired_proton_vars.len()}")
+    s.rules_audit_lines.push("vkBasalt presets: ${std.text.join(reg.vkbasalt_presets, ", ")}")
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    if roots.len() > 0 {
+        let builds = sap_probe.probe_proton_builds(roots[0])
+        for bi in 0..builds.len() {
+            let b = builds[bi]
+            if sap_core.contains_ci(b.slot_name, "cachyos") && !sap_core.contains_ci(b.slot_name, "native") {
+                let p_path = "${b.install_path}/proton"
+                let p_txt = std.sys.Fs.read_text(p_path) catch { _ => "" }
+                if !p_txt.is_empty() {
+                    let dr = sap_core.audit_proton_contract(reg, b.slot_name, p_path, p_txt)
+                    s.rules_audit_lines.push("[OK] ${dr.slot_name}: ${dr.managed_present.len()} managed / ${dr.total_keys} PROTON_* keys")
+                }
+            }
+        }
+    }
+    s
+}
+
+/// Atomically persist per-game toggles from GUI.
+pub fn persist_gui_profile(config_home: str, appid: str, t: sap_core.ProfileToggleState) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "${config_home}/steam-auto-profiler/profiles"
+    let path = "${dir}/${appid}.env"
+    if sap_core.is_all_auto(t) {
+        if std.sys.Fs.exists(path) catch { _ => false } {
+            let _ = try std.sys.Fs.remove(path)
+        }
+        return path
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let tmp = "${path}.sap.tmp"
+    std.sys.write_text(tmp, sap_core.format_profile_toggles_env(t))?
+    std.sys.Fs.rename(tmp, path)?
+    path
+}

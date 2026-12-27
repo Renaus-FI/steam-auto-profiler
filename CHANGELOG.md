@@ -4,6 +4,29 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.0.0] - 2026-12-27
+
+### Highlights
+- **100% Pure Blood (Zero Python):** Eliminated every Python file from the repository (`find . -name '*.py'` = 0 files). Replaced PyQt6 `bin/steam-auto-ui` with a POSIX dispatch shim to `sap ui`, ported all 8 `tests/*.py` suites into pure Blood tests under `blood/sap/`, and removed all `python3` invocations from `scripts/check.sh`, `Makefile`, `install.sh`, and `.github/workflows/ci.yml`.
+- **Archived Last Python-Hybrid Milestone:** Preserved `v3.1.0` permanently at branch `archive/v3.1-last-python` and annotated tag `v3.1-last-python`.
+- **Dedicated Native Vulkan GPU GUI (`sap-gui`):** Added `blood/sap_gui/` built on Blood `pkg/ui` + `wgpu-native v29` (EN + RU, 4 views, `--check`, `--demo`, `--headless-test`, `--headless-render`). Strictly separated from core `sap`, which continues linking **ONLY `libc.so.6` and `libm.so.6`**.
+- **SAP-First Branding & Steam Migration:** Canonical Launch Options are now `sap run %command%` and `sap vr %command%`. Added `sap sync --migrate-to-sap [--dry-run]`, `bin/sap`, `completions/{bash/sap,zsh/_sap,fish/sap.fish}`, and `docs/man/sap.1`, while preserving all 8 legacy `argv[0]` compatibility symlinks.
+- **Expanded `machine.db` v2 (16 Tables, auto-migrated from v1):**
+  - `external_anticheat` (`AreWeAntiCheatYet`), `umu_catalog` (`umu-database`), `protondb_ratings` (installed AppIDs only, 7-day TTL), and `save_coverage` (streaming SIMD `ludusavi-manifest` scan) synced strictly in `sap db sync --online` and daily `sap-db-online-sync.timer` via host `curl --proto =https` with `ETag` caching.
+  - `game_intel` — bounded SIMD PE/ELF executable/DLL scanner detecting true engines, graphics APIs, DirectStorage, and upscalers with Chromium/CEF `.pak` non-UE protection.
+  - `bench_runs` — persistent `sap bench --save` and `sap bench history [APPID] [--json]` stamped with live Kernel, Mesa, Proton (`gcc`/`llvm`), and `sched_ext` metadata.
+  - `storage_prefixes` — strictly read-only `sap clean-prefixes --report [--json]` disk usage and orphan audit protecting Non-Steam IDs (`>= 2147483648`), `SAP_PROTECTED_PREFIXES`, `protected_prefixes.txt`, and `ignored_appids`.
+- **Enhanced `sap doctor` Drift Sensors:** KDE HDR headroom sanity check (`SDR brightness` vs effective `Peak brightness`), read-only LACT `"VR"` power profile check, OpenAL Soft user config vs PipeWire sink form-factor check, and online catalog freshness reporting.
+- **Formal Verification & Strict Rules Validation:** Expanded `PolicySafetyModel` with `EvalAwacyAnticheat` and a 3rd `verify.breaks` mutation gate (`planted_awacy_bypass`), plus Chromium/CEF non-UE safety, `ProfileToggleState` round-trip property test, and pure Blood `sap --validate-rules`.
+- **CI Modernization:** Updated `.github/workflows/ci.yml` to install Linux Vulkan/Wayland/Fontconfig dev dependencies, cache `wgpu-native v29.0.1.1` in `/usr/local`, and run the entire zero-Python `./scripts/check.sh` suite.
+
+### Benchmarks (v3.1.0 vs v4.0.0)
+- Warm launch resolution (`sap run --dry-run --json 1091500`, 5 runs): **1.91 ms → 1.67 ms** median (min **1.55 ms**, 100% offline with 16-table `machine.db` v2 enrichment).
+- `SAP_NO_CACHE=1` volatile refresh (5 runs): **13.73 ms → 13.65 ms** median (min **13.31 ms**).
+- `blood profile` wall / RSS / allocs: **0.98 ms / 11.1 MiB / 934** → **1.27 ms / 11.4 MiB / 1.4K** (`1007.8 KiB`, `38` buf-copies, `5.06M` insns / `3.03M` cycles, IPC `1.67`).
+- Online catalog sync (`sap db sync --online --json`): **10,496 ms** cold (`749 ms` local PE/ELF scan + `9,747 ms` online) → **212 ms** cached (`14 ms` local + `198 ms` `304-cached` / 7-day TTL, **49.5× faster**).
+- `sap` dynamic libs: `libc.so.6` + `libm.so.6` only (`sap-gui` strictly separate).
+
 ## [3.1.0] - 2026-12-27
 
 ### Benchmarks (BEFORE v3.0.0 vs AFTER v3.1.0)

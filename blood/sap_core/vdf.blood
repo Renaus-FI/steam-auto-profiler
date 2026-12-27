@@ -464,7 +464,7 @@ pub fn compute_shortcut_appid(exe: str, app_name: str) -> str {
     s
 }
 
-/// Compute sanitized target LaunchOptions for steam-auto-sync.
+/// Compute sanitized target LaunchOptions for steam-auto-sync / sap sync.
 pub fn compute_synced_launch_options(
     current: str,
     is_vr: bool,
@@ -473,37 +473,63 @@ pub fn compute_synced_launch_options(
     migrate_cachy: bool,
     sanitize: bool,
 ) -> str {
+    compute_synced_launch_options_v4(current, is_vr, is_ignored, remove_mode, migrate_cachy, false, sanitize)
+}
+
+/// v4 launch-options synchronizer supporting both `sap run`/`sap vr` and legacy
+/// `steam-auto-run`/`vr-run` wrappers, plus explicit `--migrate-to-sap`.
+pub fn compute_synced_launch_options_v4(
+    current: str,
+    is_vr: bool,
+    is_ignored: bool,
+    remove_mode: bool,
+    migrate_cachy: bool,
+    migrate_to_sap: bool,
+    sanitize: bool,
+) -> str {
     let s = current.trim()
     if is_ignored {
-        // Strip managed wrappers from ignored runtime/tool AppIDs.
-        return s.replace("steam-auto-run %command%", "")
+        return s.replace("sap run %command%", "")
+            .replace("sap vr %command%", "")
+            .replace("steam-auto-run %command%", "")
             .replace("vr-run %command%", "")
             .replace("cachy-run %command%", "")
             .trim()
     }
     if remove_mode {
-        return s.replace("steam-auto-run ", "")
+        return s.replace("sap run ", "")
+            .replace("sap vr ", "")
+            .replace("steam-auto-run ", "")
             .replace("vr-run ", "")
             .replace("cachy-run ", "")
             .trim()
     }
     let work = s
     if migrate_cachy {
-        work = work.replace("cachy-run %command%", "steam-auto-run %command%")
-        work = work.replace("cachy-run ", "steam-auto-run ")
+        let repl = if migrate_to_sap { "sap run" } else { "steam-auto-run" }
+        work = work.replace("cachy-run %command%", "${repl} %command%")
+        work = work.replace("cachy-run ", "${repl} ")
     }
-    let desired = if is_vr { "vr-run %command%" } else { "steam-auto-run %command%" }
+    if migrate_to_sap {
+        work = work.replace("steam-auto-run %command%", "sap run %command%")
+        work = work.replace("steam-auto-run ", "sap run ")
+        work = work.replace("vr-run %command%", "sap vr %command%")
+        work = work.replace("vr-run ", "sap vr ")
+    }
+    let flat_prefix = if migrate_to_sap { "sap run" } else { "steam-auto-run" }
+    let vr_prefix = if migrate_to_sap { "sap vr" } else { "vr-run" }
+    let desired = if is_vr { "${vr_prefix} %command%" } else { "${flat_prefix} %command%" }
     if work.is_empty() {
         return desired
     }
     if is_vr {
-        if work.contains("vr-run") {
+        if work.contains("sap vr") || work.contains("vr-run") {
             return work
         }
-        return work.replace("steam-auto-run %command%", "vr-run %command%")
+        return work.replace("sap run %command%", "${vr_prefix} %command%")
+            .replace("steam-auto-run %command%", "${vr_prefix} %command%")
     }
     if sanitize {
-        // Strip retired Proton flags from inline launch options.
         let tokens = work.split(" ")
         let kept: Vec<str> = []
         for t in move tokens {
@@ -524,11 +550,11 @@ pub fn compute_synced_launch_options(
         }
         work = std.text.join(kept, " ")
     }
-    if work.contains("steam-auto-run") {
+    if work.contains("sap run") || work.contains("steam-auto-run") {
         return work
     }
     if work.contains("%command%") {
-        return "steam-auto-run ${work}"
+        return "${flat_prefix} ${work}"
     }
-    "${work} steam-auto-run %command%"
+    "${work} ${flat_prefix} %command%"
 }

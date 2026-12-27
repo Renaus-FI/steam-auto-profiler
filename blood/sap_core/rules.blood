@@ -468,3 +468,88 @@ pub fn audit_proton_contract(
         unknown_new_keys
     }
 }
+
+priv fn find_duplicate_strs(xs: [str]) -> Vec<str> {
+    let seen: Set<str> = Set.new<str>()
+    let dupes: Vec<str> = []
+    for i in 0..xs.len() {
+        let item = xs[i]
+        if seen.contains(item) {
+            vec_push_unique(mut dupes, item)
+        } else {
+            let _ = seen.insert(item.clone())
+        }
+    }
+    dupes
+}
+
+/// Strictly validate share/rules.json against schemas/rules.schema.json in pure Blood.
+/// Returns a list of validation error strings (empty means valid).
+pub fn validate_rules_json_strict(rules_json: str, schema_json: str) -> Vec<str> {
+    let errs: Vec<str> = []
+    let rb: [u8] = rules_json
+    let sb: [u8] = schema_json
+    let top_keys = scan_json_object_keys(rb)
+    let dup_top = find_duplicate_strs(top_keys.view_of())
+    for i in 0..dup_top.len() {
+        errs.push("duplicate top-level key: ${dup_top[i]}")
+    }
+
+    let r_cur = std.json.Cursor.new(rb)
+    let s_cur = std.json.Cursor.new(sb)
+    let required = read_str_array(s_cur, "required")
+    for i in 0..required.len() {
+        if !vec_has_str(top_keys.view_of(), required[i]) {
+            errs.push("missing required key: ${required[i]}")
+        }
+    }
+
+    let sv = r_cur.u64_or("schema_version", 0) catch { _ => 0 }
+    if sv != 1 {
+        errs.push("expected schema_version=1, got ${sv}")
+    }
+
+    let managed = read_str_array(r_cur, "managed_proton_vars")
+    let retired = read_str_array(r_cur, "retired_proton_vars")
+    for i in 0..managed.len() {
+        if vec_has_str(retired.view_of(), managed[i]) {
+            errs.push("variable in both managed and retired: ${managed[i]}")
+        }
+    }
+
+    let par_opt = r_cur.opt_field("per_appid_rules") catch { _ => .None }
+    let .Some(par_c) = par_opt else {
+        errs.push("missing or invalid per_appid_rules object")
+        return errs
+    }
+    let par_raw = par_c.raw() catch { _ => [] }
+    let app_keys = scan_json_object_keys(par_raw)
+    let dup_apps = find_duplicate_strs(app_keys.view_of())
+    for i in 0..dup_apps.len() {
+        errs.push("duplicate per_appid_rules key: ${dup_apps[i]}")
+    }
+    for i in 0..app_keys.len() {
+        let ak = app_keys[i]
+        if parse_appid(ak) is .None {
+            errs.push("non-numeric per_appid_rules key: ${ak}")
+            continue
+        }
+        let ec_opt = par_c.opt_field(ak) catch { _ => .None }
+        let .Some(ec) = ec_opt else {
+            errs.push("invalid object for per_appid_rules.${ak}")
+            continue
+        }
+        let regex_s = ec.str_or("affected_version_regex", "") catch { _ => "" }
+        let issue_s = ec.str_or("issue", "") catch { _ => "" }
+        let src_s = ec.str_or("spatial_audio_source", "") catch { _ => "" }
+        let api_s = ec.str_or("spatial_audio_api", "") catch { _ => "" }
+        let binaural = ec.bool_or("builtin_binaural", false) catch { _ => false }
+        if !regex_s.is_empty() && issue_s.is_empty() && src_s.is_empty() {
+            errs.push("per_appid_rules.${ak} has affected_version_regex without issue or spatial_audio_source")
+        }
+        if (!api_s.is_empty() || binaural) && src_s.is_empty() {
+            errs.push("per_appid_rules.${ak} has spatial audio rule without spatial_audio_source")
+        }
+    }
+    errs
+}

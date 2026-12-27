@@ -11,6 +11,7 @@ _steam_auto_sync() {
         '--sanitize[Sanitize stale or conflicting launch options]' \
         '--clean[Alias for --sanitize]' \
         '--migrate-cachy-run[Migrate legacy cachy-run wrappers to steam-auto-run]' \
+        '--migrate-to-sap[Migrate steam-auto-run/vr-run wrappers to sap run/sap vr]' \
         '--install-systemd[Install systemd user auto-sync watcher units]' \
         '--keep-backups[Number of localconfig backups to keep (0 keeps all)]:count:(0 5 10 20)' \
         '--print-library-paths[Print discovered Steam library paths and exit]' \

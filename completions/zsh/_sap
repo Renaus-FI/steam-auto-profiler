@@ -1,0 +1,102 @@
+#compdef sap
+
+_sap() {
+    local -a subcommands
+    subcommands=(
+        'run:Pre-launch orchestrator (--dry-run, --explain, --doctor)'
+        'vr:Isolated WiVRn/XRizer VR launcher'
+        'vr-run:Alias for vr'
+        'detect:Game, upscaler, PE/ELF, and anti-cheat classifier'
+        'db:Self-updating machine.db v2 and ETag catalog sync'
+        'stats:Launch telemetry, median overhead, and recent diffs'
+        'recovery:Inspect and reset crash-recovery tiers'
+        'doctor:HDR/LACT/OpenAL/catalog drift audit and repair'
+        'bench:SIMD MangoHud CSV A/B comparator and history'
+        'clean-shaders:Safe Mesa/RADV shader cache cleaner'
+        'clean-prefixes:Read-only compatdata/shadercache orphan audit'
+        'sync:Span-accurate VDF LaunchOptions sync and migration'
+        'proton-update:Proton-CachyOS tracker (host curl/gh + sha512sum)'
+        'ui:Native Vulkan GUI (sap-gui) with sap tui fallback'
+        'tui:Native Blood terminal UI (EN + RU)'
+        'version:Print version'
+        'help:Show help message'
+        '--validate-rules:Pure Blood rules.json schema validator'
+    )
+
+    if (( CURRENT == 2 )); then
+        _describe -t subcommands 'sap subcommand' subcommands
+        return
+    fi
+
+    case "$words[2]" in
+        ui)
+            _arguments -s \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--gui[Launch native Vulkan GUI (sap-gui)]' \
+                '--tui[Force native terminal UI (sap tui)]' \
+                '--check[Emit headless JSON health report]' \
+                '--lang[Initial UI language]:lang:(en ru)' \
+                '--demo[Run with synthetic zero-PII demo data]' \
+                '--headless-render[Render Vulkan frames offscreen to PNG]:path:_files' \
+                '--frames[Frame count for --headless-render]:frames:(1 3 5)'
+            ;;
+        sync)
+            _arguments -s \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--report[Report sync status]' \
+                '--dry-run[Preview changes without writing]' \
+                '--sanitize[Sanitize launch options]' \
+                '--clean[Alias for --sanitize]' \
+                '--remove[Remove managed launch options]' \
+                '--migrate-cachy-run[Migrate cachy-run wrappers]' \
+                '--migrate-to-sap[Migrate steam-auto-run/vr-run to sap run/sap vr]' \
+                '--print-library-paths[Print Steam library paths]' \
+                '--install-systemd[Install systemd user watcher]' \
+                '--keep-backups[Backups to keep]:count:(0 5 10 20)' \
+                '--wait-for-steam-exit[Wait for Steam to exit]' \
+                '--steam-exit-timeout[Wait timeout in seconds]:seconds:(60 120 300 600)'
+            ;;
+        db)
+            _arguments -s \
+                '1:action:(sync inspect diff)' \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--online[Fetch ETag-cached AWACY/UMU/ProtonDB/Ludusavi catalogs]' \
+                '--force[Bypass ETag/TTL caches]' \
+                '--json[Output JSON]' \
+                '--limit[Limit changelog rows]:limit:(10 25 50)'
+            ;;
+        bench)
+            _arguments -s \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--json[Output JSON]' \
+                '--markdown[Output Markdown table]' \
+                '--baseline-label[Baseline label]:label:' \
+                '--candidate-label[Candidate label]:label:' \
+                '--stutter-factor[Spike factor]:factor:' \
+                '--save[Persist run to machine.db]' \
+                '--appid[Stamp AppID and persist run]:appid:' \
+                '--label[Label run and persist]:label:' \
+                '--env-flags[Record env flags]:flags:' \
+                '--limit[Limit history rows]:limit:(10 25 50)' \
+                '*:CSV or history:_files -g "*.csv"'
+            ;;
+        clean-prefixes)
+            _arguments -s \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--report[Read-only disk and orphan report]' \
+                '--json[Output JSON]'
+            ;;
+        doctor)
+            _arguments -s \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--fix[Run safe user-space maintenance]' \
+                '--clean-stale[Alias for --fix]' \
+                '--json[Output JSON]'
+            ;;
+        *)
+            _arguments -s '(-h --help)'{-h,--help}'[Show help message]'
+            ;;
+    esac
+}
+
+_sap "$@"

@@ -45,19 +45,31 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
             recorded_mesa_version: "27.0", recorded_epoch: 1000, updated_at: 1000,
         },
     ]
-    let state = build_tui_state_rich(
-        .En, sap_core.default_rules(), mf, games.view_of(), recs, [], [],
+    let state = build_tui_state_v4(
+        .En, sap_core.default_rules(), mf, games.view_of(),
+        [sap_db.GameIntelRow { appid: "1091500", engine_name: "REDengine", graphics_api: "DX12", upscaler_dlls: "FSR4", has_directstorage: 1, pe_exe: "game.exe", scanned_at: 1000 }],
+        [sap_db.ExternalAnticheatRow { steam_appid: "594650", name: "Hunt", anticheats: "Easy Anti-Cheat", status: "Supported", updated_at: 1000 }],
+        [sap_db.ProtonDbRatingRow { appid: "1091500", tier: "gold", trending_tier: "platinum", confidence: "strong", total_reports: 2000, fetched_at: 1000 }],
+        [sap_db.SaveCoverageRow { appid: "1091500", game_name: "Cyberpunk 2077", has_manifest: 1, has_local_backup: 1, updated_at: 1000 }],
+        recs, [], [], [],
         ["[OK] Ready"], ["[OK] Proton contract clean"], [], "blood 0.0.24", "Launches: 0 total",
     )
-    let app = tui.TestApp.new<Msg>(110, 34)
+    let app = tui.TestApp.new<Msg>(120, 34)
     app.draw { mut v => draw(state, mut v) }
-    assert app.contains("Steam Auto-Profiler v3.1")
+    assert app.contains("SAP v4.0.0")
     assert app.contains("Sample GPU")
 
     let _ = update(mut state, .SelectTab(.Games))
     app.draw { mut v => draw(state, mut v) }
     assert app.contains("Cyberpunk 2077")
     assert app.contains("[REC:S1]")
+    assert app.contains("[REDengine DX12]")
+    assert app.contains("[PDB:gold]")
+    assert app.contains("[SAVE:OK]")
+
+    let _ = update(mut state, .RequestOnlineSync)
+    let cmd = take_pending_command(mut state)
+    assert cmd is .SyncOnline
 
     let _ = update(mut state, .SelectTab(.Telemetry))
     app.draw { mut v => draw(state, mut v) }

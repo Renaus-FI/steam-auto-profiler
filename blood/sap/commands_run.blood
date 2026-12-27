@@ -333,27 +333,14 @@ priv fn execute_run_with_context(
     }
 
     if want_ui {
-        let ui_bin = sap_probe.find_in_path("steam-auto-ui", paths.path_env) ?? "steam-auto-ui"
-        let cmd = std.sys.command(ui_bin)
+        let sap_self = (try std.sys.Process.self_path()).ok() ?? "sap"
+        let cmd = std.sys.command(sap_self)
+        std.sys.arg(mut cmd, "ui")
         cmd.stdout = .Inherit
         cmd.stderr = .Inherit
         let out = std.sys.Process.run_status(cmd) catch {
             e => {
-                write_stderr("steam-auto-run: failed to launch steam-auto-ui: $e")
-                return 1
-            }
-        }
-        return exit_code_u8(out.status)
-    }
-
-    if want_ui {
-        let ui_bin = sap_probe.find_in_path("steam-auto-ui", paths.path_env) ?? "steam-auto-ui"
-        let cmd = std.sys.command(ui_bin)
-        cmd.stdout = .Inherit
-        cmd.stderr = .Inherit
-        let out = std.sys.Process.run_status(cmd) catch {
-            e => {
-                write_stderr("steam-auto-run: failed to launch steam-auto-ui: $e")
+                write_stderr("sap: failed to launch UI: $e")
                 return 1
             }
         }
@@ -416,6 +403,9 @@ priv fn execute_run_with_context(
         let user = std.sys.Env.var("USER") ?? ""
         let host = std.sys.Env.var("HOSTNAME") ?? sap_probe.read_trimmed("/etc/hostname")
         let redacted = sap_core.redact_pii(raw, user, host, [mf.audio_sink_name.clone(), mf.audio_parent_sink.clone()])
+        if !paths.home.is_empty() && paths.home != "/home/user" {
+            redacted = redacted.replace(paths.home, "~")
+        }
         if !diag_output.is_empty() {
             write_text_atomic(diag_output, redacted) catch {
                 e => {
@@ -443,7 +433,7 @@ priv fn execute_run_with_context(
         if want_json {
             write_stdout(sap_core.format_plan_json(plan))
         } else {
-            write_stdout("Steam Auto-Profiler v3.1 (Blood) dry run\n")
+            write_stdout("SAP v4.0.0 — Steam Auto-Profiler (Pure Blood) dry run\n")
             write_stdout("AppID: ${plan.appid} (${plan.game_name}) | Class: ${plan.game_class} | Runtime: ${plan.runtime_target}\n")
             write_stdout("Exported variables:\n")
             for ei in 0..plan.env_set.len() {
@@ -560,7 +550,7 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     let keep_video = (std.sys.Env.var("VR_KEEP_RADV_VIDEO_FLAGS") ?? "0") == "1"
     let plan = sap_core.resolve_vr_plan(mf, keep_video)
     if dry_run {
-        write_stdout("Steam Auto-Profiler v3.1 (Blood) VR dry run\n")
+        write_stdout("SAP v4.0.0 — Steam Auto-Profiler (Pure Blood) VR dry run\n")
         write_stdout("GPU: ${plan.gpu}\n")
         write_stdout("VR backend: ${mf.vr_backend}\n")
         write_stdout("VR service active: ${mf.vr_service_active}\n")
@@ -623,6 +613,12 @@ pub struct DoctorJsonReport {
     pub blood_update: str = ""
     pub path_conflicts: Vec<sap_probe.PathShadowReport> = []
     pub proton_drift: Vec<sap_core.ProtonDriftReport> = []
+    pub hdr_status: str = ""
+    pub hdr_warning: bool = false
+    pub lact_status: str = ""
+    pub openal_status: str = ""
+    pub openal_warning: bool = false
+    pub catalog_freshness: sap_db.CatalogFreshness = sap_db.CatalogFreshness {}
     pub fixed_stale_recoveries: u64 = 0
     pub fixed_symlinks: u64 = 0
     pub db_integrity: str = ""
@@ -637,8 +633,59 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         db_status: cs.clone()
     }
 
+    // Load online catalog freshness (read-only).
+    let cf = sap_db.CatalogFreshness {}
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            cf = (try sap_db.get_catalog_freshness()).ok() ?? sap_db.CatalogFreshness {}
+            true
+        }
+    }
+    report.catalog_freshness = cf.clone()
+
+    // Drift check 1: KDE Display HDR headroom sanity (read-only).
+    if mf.hdr_state == "enabled" {
+        let eff_peak = if mf.display_peak_override_nits > 0 { mf.display_peak_override_nits } else { mf.display_peak_nits }
+        if mf.display_sdr_nits > 0 && eff_peak > 0 {
+            let headroom = if eff_peak > mf.display_sdr_nits { eff_peak - mf.display_sdr_nits } else { 0u64 }
+            if headroom < 80 {
+                report.hdr_warning = true
+                report.hdr_status = "collapsed headroom (SDR=${mf.display_sdr_nits} nits vs effective Peak=${eff_peak} nits, native=${mf.display_peak_nits} nits)"
+            } else {
+                report.hdr_status = "OK (SDR=${mf.display_sdr_nits} nits, Peak=${eff_peak} nits, headroom=+${headroom} nits)"
+            }
+        } else {
+            report.hdr_status = "enabled (nits unavailable)"
+        }
+    } else {
+        report.hdr_status = "HDR ${mf.hdr_state}"
+    }
+
+    // Drift check 2: LACT "VR" power profile (read-only).
+    report.lact_status = if mf.lact_has_vr_profile {
+        "VR power profile present"
+    } else if mf.lact_config_present {
+        "active (optional 'VR' profile not defined)"
+    } else {
+        "not installed/configured"
+    }
+
+    // Drift check 3: OpenAL Soft config vs active PipeWire sink form-factor.
+    if !mf.user_alsoft_path.is_empty() {
+        if mf.user_alsoft_forces_hrtf && mf.audio_form_factor == .Speaker {
+            report.openal_warning = true
+            report.openal_status = "drift: ${mf.user_alsoft_path} forces HRTF while active sink is speaker"
+        } else if mf.user_alsoft_forces_basic {
+            report.openal_status = "OK (${mf.user_alsoft_path}: speaker-safe basic, pipewire=${mf.user_alsoft_has_pipewire})"
+        } else {
+            report.openal_status = "OK (${mf.user_alsoft_path}, pipewire=${mf.user_alsoft_has_pipewire})"
+        }
+    } else {
+        report.openal_status = "OK (no user override; cached ALSOFT_CONF managed)"
+    }
+
     if !want_json {
-        write_stdout("=== Steam Auto-Profiler v3.1 (Blood): System Doctor ===\n")
+        write_stdout("=== SAP v4.0.0 — Steam Auto-Profiler (Pure Blood): System Doctor ===\n")
         write_stdout("[INFO] DB status: ${paths.db_path} (${cs})\n")
         write_stdout("[INFO] Kernel: ${mf.kernel}\n")
         if mf.ntsync_available {
@@ -654,9 +701,21 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         write_stdout("[OK] RADV ELF common perftest: ${std.text.join(mf.radv_perftest_common, ",")}\n")
         write_stdout("[OK] Vulkan key extensions: anti_lag=${mf.vk_has_anti_lag} descriptor_heap=${mf.vk_has_descriptor_heap} present_timing=${mf.vk_has_present_timing} vcn_dec=${mf.vk_has_video_decode} vcn_enc=${mf.vk_has_video_encode}\n")
         write_stdout("[INFO] Display: ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}\n")
+        if report.hdr_warning {
+            write_stdout("[WARN] HDR headroom: ${report.hdr_status}\n")
+        } else {
+            write_stdout("[OK] HDR headroom: ${report.hdr_status}\n")
+        }
         write_stdout("[INFO] PipeWire: active=${mf.pipewire_active} ${mf.pipewire_rate}Hz/${mf.pipewire_quantum} sink=${mf.audio_sink_name} (${mf.audio_form_factor.as_str()})\n")
+        if report.openal_warning {
+            write_stdout("[WARN] OpenAL Soft: ${report.openal_status}\n")
+        } else {
+            write_stdout("[OK] OpenAL Soft: ${report.openal_status}\n")
+        }
         write_stdout("[INFO] Proton default: ${mf.proton_flavor} (${mf.proton_version}) [${mf.proton_toolchain}]\n")
         write_stdout("[INFO] VR: backend=${mf.vr_backend} active=${mf.vr_service_active} encoder=${mf.vr_encoder_summary} openvr=${mf.vr_openvr_compat}\n")
+        write_stdout("[INFO] LACT: ${report.lact_status}\n")
+        write_stdout("[INFO] Online catalogs: AWACY=${cf.awacy_count} (ts=${cf.awacy_synced_at}) | UMU=${cf.umu_count} (ts=${cf.umu_synced_at}) | ProtonDB=${cf.protondb_count} (ts=${cf.protondb_synced_at}) | Ludusavi=${cf.save_backed_up_count}/${cf.save_coverage_count} backed up (manifest=${cf.ludusavi_total_count})\n")
         write_stdout("[INFO] Optional layers: afmf=${mf.afmf_installed} lsfg=${mf.lsfg_installed} discord_ipc=${mf.discord_ipc_active}\n")
         if mf.steam_controller_present {
             write_stdout("[INFO] Steam Controller 2026 / Puck detected: ${mf.steam_controller_vidpid}\n")
@@ -664,7 +723,7 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
     }
 
     // 1. Realpath-aware PATH shadowing check.
-    let shadow_cmds = ["steam-auto-run", "steam-auto-ui", "vr-run"]
+    let shadow_cmds = ["sap", "sap-gui", "steam-auto-run", "steam-auto-ui", "vr-run"]
     for sc in shadow_cmds {
         let rep = sap_probe.inspect_path_shadowing(sc, paths.path_env)
         if rep.has_conflict {
@@ -723,7 +782,7 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
     }
 
     // 4. User systemd units status.
-    let units = ["sap-db-sync.path", "sap-db-sync.timer", "steam-auto-profiler-sync.path", "steam-auto-proton-update.timer"]
+    let units = ["sap-db-sync.path", "sap-db-sync.timer", "sap-db-online-sync.timer", "steam-auto-profiler-sync.path", "steam-auto-proton-update.timer"]
     for u in units {
         let st = sap_probe.run_cmd_capture("systemctl", ["--user", "is-enabled", u.clone()], 2).trim()
         let label = if st.is_empty() { "not-installed" } else { st }
@@ -778,7 +837,7 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         let fixed_links: u64 = 0
         if std.sys.Fs.exists(sap_bin) catch { _ => false } {
             let links = [
-                "steam-auto-run", "vr-run", "steam-auto-detect", "steam-auto-bench",
+                "steam-auto-run", "vr-run", "steam-auto-ui", "steam-auto-detect", "steam-auto-bench",
                 "steam-auto-clean-shaders", "steam-auto-sync", "steam-auto-proton-update",
             ]
             let sap_resolved = std.sys.Fs.resolve(sap_bin) catch { _ => sap_bin.clone() }

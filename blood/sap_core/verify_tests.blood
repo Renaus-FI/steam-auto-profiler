@@ -26,6 +26,7 @@ struct PolicyCase {
     want_reflex_layer: bool
     want_bleeding_edge: bool
     want_spatial: bool
+    awacy_external: bool
 }
 
 @derive(Copy, Eq, Ord, Hash)
@@ -33,6 +34,7 @@ enum PolicyAct {
     EvalAcSpeaker
     EvalAcHeadphone
     EvalAcLsfg
+    EvalAwacyAnticheat
     EvalRdna4Mlfg
     EvalRdna4Afmf
     EvalRdna4Lsfg
@@ -50,6 +52,7 @@ enum PolicyAct {
 struct PolicySafetyModel {
     plant_bug: bool = false
     plant_lsfg_ll_bug: bool = false
+    plant_awacy_bug: bool = false
 }
 
 fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
@@ -79,15 +82,24 @@ fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
         proton_supports_ffx4: true
         lsfg_installed: true
     }
-    let gf = GameFacts {
-        appid: "999999"
-        name: "TestTitle"
-        runtime_target: if c.native_linux { .Native } else { .Proton }
-        game_class: if c.anticheat { .CompetitiveAnticheat } else { .LegacyUpscaler }
-        has_anticheat_files: c.anticheat
-        has_legacy_upscaler: true
-        has_reflex: true
-        builtin_binaural: c.builtin_binaural
+    let awacy_hint: Option<ExternalAnticheatHint> = if c.awacy_external && !m.plant_awacy_bug {
+        .Some(ExternalAnticheatHint { status: "Supported", anticheats: "Easy Anti-Cheat" })
+    } else {
+        .None
+    }
+    let gf = if c.awacy_external {
+        classify_game_enriched(reg, "888888", "AwacyOnlyTitle", ["game.exe"], "", false, PeScanResult {}, awacy_hint)
+    } else {
+        GameFacts {
+            appid: "999999"
+            name: "TestTitle"
+            runtime_target: if c.native_linux { .Native } else { .Proton }
+            game_class: if c.anticheat { .CompetitiveAnticheat } else { .LegacyUpscaler }
+            has_anticheat_files: c.anticheat
+            has_legacy_upscaler: true
+            has_reflex: true
+            builtin_binaural: c.builtin_binaural
+        }
     }
     let ov = ProfileOverrides {
         mlfg: if c.want_mlfg { .On } else { .Auto }
@@ -98,7 +110,7 @@ fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
         bleeding_edge: if c.want_bleeding_edge { .On } else { .Auto }
         spatial_sound: if c.want_spatial { .On } else { .Auto }
     }
-    let p = resolve_launch_plan(reg, mf, gf, ov, RecoveryState { appid: "999999" }, 1000, "mem")
+    let p = resolve_launch_plan(reg, mf, gf, ov, RecoveryState { appid: gf.appid.clone() }, 1000, "mem")
     if m.plant_bug && c.anticheat {
         env_set_kv(mut p.env_set, "PROTON_USE_OPTISCALER", "1")
     }
@@ -114,12 +126,13 @@ fn case_for_action(a: PolicyAct) -> PolicyCase {
         anticheat: false, native_linux: false, rdna4: true, speaker_sink: false,
         builtin_binaural: false, want_mlfg: false, want_afmf: false, want_lsfg: false,
         want_optiscaler: false, want_reflex_layer: false, want_bleeding_edge: false,
-        want_spatial: false,
+        want_spatial: false, awacy_external: false,
     }
     match a {
         .EvalAcSpeaker => PolicyCase { anticheat: true, speaker_sink: true, want_optiscaler: true, want_mlfg: true, want_afmf: true, want_reflex_layer: true, want_bleeding_edge: true, ..base }
         .EvalAcHeadphone => PolicyCase { anticheat: true, want_optiscaler: true, want_lsfg: true, ..base }
         .EvalAcLsfg => PolicyCase { anticheat: true, want_lsfg: true, want_afmf: true, ..base }
+        .EvalAwacyAnticheat => PolicyCase { awacy_external: true, want_optiscaler: true, want_mlfg: true, want_lsfg: true, want_bleeding_edge: true, ..base }
         .EvalRdna4Mlfg => PolicyCase { want_mlfg: true, want_afmf: true, want_lsfg: true, ..base }
         .EvalRdna4Afmf => PolicyCase { want_afmf: true, want_optiscaler: false, ..base }
         .EvalRdna4Lsfg => PolicyCase { want_lsfg: true, ..base }
@@ -140,6 +153,7 @@ impl verify.Named<PolicyAct> for PolicySafetyModel {
             .EvalAcSpeaker => "ac_speaker"
             .EvalAcHeadphone => "ac_headphone"
             .EvalAcLsfg => "ac_lsfg"
+            .EvalAwacyAnticheat => "awacy_anticheat"
             .EvalRdna4Mlfg => "rdna4_mlfg"
             .EvalRdna4Afmf => "rdna4_afmf"
             .EvalRdna4Lsfg => "rdna4_lsfg"
@@ -162,6 +176,7 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
             speaker_sink: false, builtin_binaural: false, want_mlfg: false,
             want_afmf: false, want_lsfg: false, want_optiscaler: false,
             want_reflex_layer: false, want_bleeding_edge: false, want_spatial: false,
+            awacy_external: false,
         })
     }
     fn actions(_m: Self, s: PolicyCase, mut out: Vec<PolicyAct>) {
@@ -169,6 +184,7 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
             out.push(.EvalAcSpeaker)
             out.push(.EvalAcHeadphone)
             out.push(.EvalAcLsfg)
+            out.push(.EvalAwacyAnticheat)
             out.push(.EvalRdna4Mlfg)
             out.push(.EvalRdna4Afmf)
             out.push(.EvalRdna4Lsfg)
@@ -190,9 +206,10 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
         let p = eval_case(m, s)
         let ev = p.env_set.view_of()
 
-        // Invariant 1: Anti-cheat isolation.
-        if s.anticheat {
-            if env_get(ev, "PROTON_USE_OPTISCALER") == .Some("1")
+        // Invariant 1: Anti-cheat isolation (local files, registry, or AWACY external hint).
+        if s.anticheat || s.awacy_external {
+            if p.anticheat != 1
+                || env_get(ev, "PROTON_USE_OPTISCALER") == .Some("1")
                 || env_get(ev, "PROTON_MLFG_UPGRADE") == .Some("1")
                 || env_get(ev, "AFMF_ENABLE") == .Some("1")
                 || env_get(ev, "ENABLE_LSFG") == .Some("1")
@@ -255,15 +272,70 @@ test "verify: policy safety invariants hold across all cases" {
     let _ = sp.explore(.{ name: "policy_safety", deadlock: false })
 }
 
-test "verify: mutation gate catches anti-cheat unsafe tweak and LSFG low-latency conflict" {
+test "verify: mutation gate catches anti-cheat, LSFG conflict, and AWACY bypass" {
     let mutant = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_bug: true })
         .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
     let mutant_lsfg = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_lsfg_ll_bug: true })
         .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    let mutant_awacy = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_awacy_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
     verify.assert_all_break([
         verify.breaks("planted_ac_optiscaler", mutant, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
         verify.breaks("planted_lsfg_vkd3d_ll", mutant_lsfg, op: .Some("policy"), kind: .Some(.Custom("fg_with_vkd3d_lowlatency"))),
+        verify.breaks("planted_awacy_bypass", mutant_awacy, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
     ])
+}
+
+test "verify: chromium CEF pak never triggers false-positive Unreal Engine classification" {
+    let reg = default_rules()
+    let cef_only = classify_game_enriched(
+        reg,
+        "777001",
+        "BrowserApp",
+        ["app.exe", "libcef.dll", "chrome_100_percent.pak", "resources.pak", "app.pak"],
+        "",
+        false,
+        PeScanResult { is_chromium_cef: true, graphics_api: "DX11" },
+        .None,
+    )
+    assert !cef_only.engine_ue
+    assert cef_only.engine_name.is_empty()
+
+    let ue5_game = classify_game_enriched(
+        reg,
+        "777002",
+        "RealUE5",
+        ["game-win64-shipping.exe", "content.ucas", "content.utoc", "libcef.dll"],
+        "",
+        false,
+        PeScanResult { engine_name: "UE5", graphics_api: "DX12", is_chromium_cef: true },
+        .None,
+    )
+    assert ue5_game.engine_ue
+    assert ue5_game.engine_name == "UE5"
+}
+
+test "verify: profile toggle serializer round-trips cleanly through allowlisted env parser" {
+    verify.property(seed: 4001, trials: 100) { mut t =>
+        let pick = {
+            let v = t.uint_span(0, 2)
+            match v { 0 => TriBool.Auto, 1 => TriBool.On, _ => TriBool.Off }
+        }
+        let st = ProfileToggleState {
+            xwayland: pick
+            hdr: if t.uint_span(0, 1) == 1 { .On } else { .Off }
+            fsr4: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
+            mlfg: if t.uint_span(0, 1) == 1 { .Off } else { .Auto }
+            low_latency: if t.uint_span(0, 1) == 1 { .On } else { .Off }
+            spatial_audio: if t.uint_span(0, 1) == 1 { .Off } else { .On }
+            safe_baseline: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
+        }
+        let env_txt = format_profile_toggles_env(st)
+        let safe = !env_txt.contains("$(") && !env_txt.contains("`") && !env_txt.contains(";")
+        let round = profile_toggles_from_env(env_txt)
+        safe && round == st
+    }
+    assert format_profile_toggles_env(ProfileToggleState {}) == ""
 }
 
 // === Model 2: Exhaustive Self-Healing Recovery Convergence ===

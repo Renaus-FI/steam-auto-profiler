@@ -320,10 +320,35 @@ pub fn sync_machine_db(
         report.proton_count = existing_pb.len()
     }
 
-    // Persist games.
+    // Persist games, PE/ELF game_intel, and read-only storage_prefixes.
     if need_games {
         for i in 0..games_res.len() {
-            sap_db.upsert_game(games_res[i], now_s)?
+            let gf = games_res[i]
+            // Preserve external AWACY classification if already cached in machine.db.
+            if (sap_db.find_external_anticheat(gf.appid)?) is .Some(ac) {
+                gf.awacy_status = ac.status.clone()
+                gf.awacy_anticheats = ac.anticheats.clone()
+                if !ac.anticheats.is_empty() {
+                    gf.has_anticheat_files = true
+                    gf.game_class = .CompetitiveAnticheat
+                    if gf.anticheat_detail.is_empty() {
+                        gf.anticheat_detail = "awacy:${ac.anticheats}"
+                    }
+                }
+            }
+            sap_db.upsert_game(gf, now_s)?
+            let pe_row = sap_core.PeScanResult {
+                engine_name: gf.engine_name.clone()
+                graphics_api: gf.graphics_api.clone()
+                upscaler_dlls: if gf.upscaler_info.is_empty() { [] } else { gf.upscaler_info.split(" + ") }
+                has_directstorage: gf.has_directstorage
+                pe_exe: gf.pe_exe.clone()
+            }
+            sap_db.upsert_game_intel(gf.appid, pe_row, now_s)?
+        }
+        let pref_rows = probe_storage_prefixes(paths, reg, steam_root, games_res.view_of(), now_s)
+        if pref_rows.len() > 0 {
+            sap_db.replace_storage_prefixes(pref_rows.view_of())?
         }
         sap_db.set_meta("fp_games", fp_games, now_s)?
         report.games_refreshed = true
@@ -340,7 +365,8 @@ pub fn sync_machine_db(
     let (usb_devs, sc_present, sc_vidpid) = probe_usb_devices(reg)
     let storage = probe_nvme_storage()
     let (afmf_ok, lsfg_ok) = probe_vulkan_layers(paths.data_home)
-    let (alsoft_path, alsoft_basic) = probe_user_alsoft(paths.home, paths.config_home)
+    let (alsoft_path, alsoft_basic, alsoft_hrtf, alsoft_pw) = probe_user_alsoft_v4(paths.home, paths.config_home)
+    let (lact_present, lact_vr) = probe_lact_vr_profile()
     let gp_ok = find_in_path("game-performance", paths.path_env) is .Some(_)
     let discord_ok = probe_discord_ipc(paths.runtime_dir)
 
@@ -436,6 +462,10 @@ pub fn sync_machine_db(
         display_width: disp_res.width
         display_height: disp_res.height
         display_hz: disp_res.hz
+        display_sdr_nits: disp_res.sdr_nits
+        display_peak_nits: disp_res.peak_nits
+        display_peak_override_nits: disp_res.peak_override_nits
+        display_wcg_enabled: disp_res.wcg_enabled
         hdr_state: disp_res.hdr_state
         vrr_state: disp_res.vrr_state
         kscreen_doctor_available: find_in_path("kscreen-doctor", paths.path_env) is .Some(_)
@@ -449,6 +479,10 @@ pub fn sync_machine_db(
         known_audio_sinks: audio_res.known_sinks
         user_alsoft_path: alsoft_path
         user_alsoft_forces_basic: alsoft_basic
+        user_alsoft_forces_hrtf: alsoft_hrtf
+        user_alsoft_has_pipewire: alsoft_pw
+        lact_config_present: lact_present
+        lact_has_vr_profile: lact_vr
         steam_controller_present: sc_present
         steam_controller_vidpid: sc_vidpid
         discord_ipc_active: discord_ok
@@ -601,6 +635,10 @@ pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) n
         mf.display_width = disp_res.width
         mf.display_height = disp_res.height
         mf.display_hz = disp_res.hz
+        mf.display_sdr_nits = disp_res.sdr_nits
+        mf.display_peak_nits = disp_res.peak_nits
+        mf.display_peak_override_nits = disp_res.peak_override_nits
+        mf.display_wcg_enabled = disp_res.wcg_enabled
         mf.hdr_state = disp_res.hdr_state
         mf.vrr_state = disp_res.vrr_state
     }
@@ -620,9 +658,14 @@ pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) n
     mf.sched_ext_state = scx_state
     mf.sched_ext_ops = scx_ops
     mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
-    let (alsoft_path, alsoft_basic) = probe_user_alsoft(paths.home, paths.config_home)
+    let (alsoft_path, alsoft_basic, alsoft_hrtf, alsoft_pw) = probe_user_alsoft_v4(paths.home, paths.config_home)
     mf.user_alsoft_path = alsoft_path
     mf.user_alsoft_forces_basic = alsoft_basic
+    mf.user_alsoft_forces_hrtf = alsoft_hrtf
+    mf.user_alsoft_has_pipewire = alsoft_pw
+    let (lact_present, lact_vr) = probe_lact_vr_profile()
+    mf.lact_config_present = lact_present
+    mf.lact_has_vr_profile = lact_vr
     mf.session = sap_core.to_ascii_lower(std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland")
     mf.gamescope_session = (std.sys.Env.var("GAMESCOPE_WAYLAND_DISPLAY") ?? "") != ""
 }

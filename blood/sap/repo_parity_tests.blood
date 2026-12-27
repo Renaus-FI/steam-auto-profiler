@@ -1,0 +1,327 @@
+namespace sap
+
+// Repository parity, zero-Python, shellcheck, groff, completions, rules, and EN/RU doc tests
+// (ported from tests/test_cli_parity.py, test_i18n_docs.py, test_shellscripts.py, test_ui.py).
+
+priv fn t_is_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn t_is_alnum(b: u8) -> bool {
+    t_is_alpha(b) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn t_extract_flags_from_help(text: str) -> Vec<str> {
+    let flags: Vec<str> = []
+    let lines = text.split("\n")
+    for raw in move lines {
+        let s = raw.trim()
+        let is_opt_line = s.starts_with("--")
+            || (s.len() >= 2 && s.byte(0) == 45u8 && t_is_alpha(s.byte(1)))
+        if !is_opt_line {
+            continue
+        }
+        // Only scan the left option column (stop before double-space description).
+        let cut: u64 = s.len()
+        if (try s.find("  ")) is .Ok(idx) { cut = idx }
+        let col = s[0..cut]
+        let i: u64 = 0
+        while i < col.len() {
+            if col.byte(i) == 45u8 {
+                let prev_ok = i == 0 || !t_is_alnum(col.byte(i - 1))
+                if prev_ok && i + 1 < col.len() && col.byte(i + 1) == 45u8 {
+                    let j: u64 = i + 2
+                    while j < col.len() && (t_is_alnum(col.byte(j)) || col.byte(j) == 45u8) {
+                        j += 1
+                    }
+                    if j > i + 2 {
+                        let tok = col[i..j]
+                        sap_core.vec_push_unique(mut flags, tok.clone())
+                    }
+                    i = j
+                    continue
+                } else if prev_ok && i + 1 < col.len() && t_is_alpha(col.byte(i + 1)) {
+                    let after_ok = (i + 2 >= col.len()) || (!t_is_alnum(col.byte(i + 2)) && col.byte(i + 2) != 45u8)
+                    if after_ok {
+                        sap_core.vec_push_unique(mut flags, col[i..(i + 2)].clone())
+                    }
+                    i += 2
+                    continue
+                }
+            }
+            i += 1
+        }
+    }
+    flags
+}
+
+priv fn t_check_local_md_links(doc_path: str, doc_dir: str, text: str) needs { std.sys.Fs, std.sys.Stdio } {
+    let i: u64 = 0
+    while i < text.len() {
+        let open = text.find_from("](", i) catch { _ => break }
+        let close = text.find_from(")", open + 2) catch { _ => break }
+        let raw = text[(open + 2)..close].trim()
+        i = close + 1
+        if raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("#") || raw.starts_with("mailto:") {
+            continue
+        }
+        let target = raw
+        if (try raw.find("#")) is .Ok(h) { target = raw[0..h] }
+        if target.is_empty() { continue }
+        let resolved = std.path.normalize("${doc_dir}/${target}")
+        if !(std.sys.Fs.exists(resolved) catch { _ => false }) {
+            let _ = std.sys.Stdio.eprintln("Broken local link '${raw}' in ${doc_path} -> ${resolved}")
+            assert false
+        }
+    }
+}
+
+priv fn t_strip_man_escapes(s: str) -> str {
+    s.replace("\\fB", "").replace("\\fR", "").replace("\\fI", "").replace("\\-", "-")
+}
+
+priv fn t_is_shell_script(path: str) -> bool needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(path) catch { _ => return false }
+    let nl = txt.find("\n") catch { _ => txt.len() }
+    let first = txt[0..nl]
+    first.starts_with("#!/bin/sh")
+        || first.starts_with("#!/bin/bash")
+        || first.starts_with("#!/usr/bin/env bash")
+        || first.starts_with("#!/usr/bin/env sh")
+}
+
+test "repo: zero Python files and zero tracked bytecode" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let r_py = t_run_proc("find", [root.clone(), "-name", "*.py", "-not", "-path", "*/.git/*"], .None)
+        assert t_exit_code(r_py) == 0
+        assert r_py.stdout.trim().is_empty()
+
+        let r_ls = t_run_proc("git", ["-C", root.clone(), "ls-files"], .None)
+        if t_exit_code(r_ls) == 0 {
+            let lines = r_ls.stdout.split("\n")
+            for raw in move lines {
+                let f = raw.trim()
+                if f.is_empty() { continue }
+                assert !f.ends_with(".py")
+                assert !f.ends_with(".pyc")
+                assert !f.ends_with(".pyo")
+                assert !f.contains("__pycache__/")
+            }
+        }
+    }
+}
+
+test "repo: shellcheck passes on all POSIX scripts including bin/sap and bin/steam-auto-ui" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sc = t_run_proc("which", ["shellcheck"], .None)
+        if t_exit_code(sc) != 0 { return }
+        let scripts: Vec<str> = ["${root}/install.sh", "${root}/scripts/check.sh", "${root}/scripts/prepare-release.sh"]
+        let bin_entries = std.sys.Fs.list("${root}/bin")?
+        let saw_ui: bool = false
+        let saw_sap: bool = false
+        let saw_vr: bool = false
+        let saw_sync: bool = false
+        for i in 0..bin_entries.len() {
+            let name = bin_entries[i].name
+            let full = "${root}/bin/${name}"
+            if t_is_shell_script(full) {
+                scripts.push(full)
+                if name == "steam-auto-ui" { saw_ui = true }
+                if name == "sap" { saw_sap = true }
+                if name == "vr-run" { saw_vr = true }
+                if name == "steam-auto-sync" { saw_sync = true }
+            }
+        }
+        assert saw_ui
+        assert saw_sap
+        assert saw_vr
+        assert saw_sync
+        let args: Vec<str> = ["-x"]
+        for i in 0..scripts.len() { args.push(scripts[i].clone()) }
+        let r = t_run_proc("shellcheck", args.view_of(), .None)
+        if t_exit_code(r) != 0 {
+            let _ = std.sys.Stdio.eprintln("shellcheck failed: ${r.stdout}${r.stderr}")
+            assert false
+        }
+    }
+}
+
+test "repo: CLI help options match completions and man pages; rules fallbacks preserved" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let commands = [
+            "sap", "steam-auto-bench", "steam-auto-clean-shaders", "steam-auto-detect",
+            "steam-auto-proton-update", "steam-auto-run", "steam-auto-sync",
+            "steam-auto-ui", "steam-net-boost", "vr-run",
+        ]
+        let has_sc = t_exit_code(t_run_proc("which", ["shellcheck"], .None)) == 0
+        let has_zsh = t_exit_code(t_run_proc("which", ["zsh"], .None)) == 0
+        let has_fish = t_exit_code(t_run_proc("which", ["fish"], .None)) == 0
+        let has_groff = t_exit_code(t_run_proc("which", ["groff"], .None)) == 0
+
+        for ci in 0..commands.len() {
+            let cmd = commands[ci]
+            let r_help = t_run_proc("${root}/bin/${cmd}", ["--help"], .None)
+            if t_exit_code(r_help) != 0 {
+                let _ = std.sys.Stdio.eprintln("${cmd} --help failed: ${r_help.stderr}")
+                assert false
+            }
+            let flags = t_extract_flags_from_help("${r_help.stdout}\n${r_help.stderr}")
+
+            let b_path = "${root}/completions/bash/${cmd}"
+            let z_path = "${root}/completions/zsh/_${cmd}"
+            let f_path = "${root}/completions/fish/${cmd}.fish"
+            let m_path = "${root}/docs/man/${cmd}.1"
+            let b_txt = std.sys.Fs.read_text(b_path)?
+            let z_txt = std.sys.Fs.read_text(z_path)?
+            let f_txt = std.sys.Fs.read_text(f_path)?
+            let m_txt = t_strip_man_escapes(std.sys.Fs.read_text(m_path)?)
+            let comp_all = "${b_txt}\n${z_txt}\n${f_txt}"
+            for fi in 0..flags.len() {
+                let fl = flags[fi]
+                if !comp_all.contains(fl) {
+                    let _ = std.sys.Stdio.eprintln("${cmd}: missing ${fl} in completions")
+                    assert false
+                }
+                if !m_txt.contains(fl) {
+                    let _ = std.sys.Stdio.eprintln("${cmd}: missing ${fl} in man page")
+                    assert false
+                }
+            }
+
+            assert t_exit_code(t_run_proc("bash", ["-n", b_path.clone()], .None)) == 0
+            if has_sc {
+                let rs = t_run_proc("shellcheck", ["-s", "bash", b_path.clone()], .None)
+                if t_exit_code(rs) != 0 {
+                    let _ = std.sys.Stdio.eprintln("shellcheck ${b_path}: ${rs.stdout}${rs.stderr}")
+                    assert false
+                }
+            }
+            if has_zsh {
+                assert t_exit_code(t_run_proc("zsh", ["-n", z_path], .None)) == 0
+            }
+            if has_fish {
+                assert t_exit_code(t_run_proc("fish", ["-n", f_path], .None)) == 0
+            }
+            if has_groff {
+                let rg = t_run_proc("groff", ["-man", "-Tutf8", "-ww", "-z", m_path.clone()], .None)
+                if t_exit_code(rg) != 0 || !rg.stderr.trim().is_empty() {
+                    let _ = std.sys.Stdio.eprintln("groff ${m_path}: ${rg.stderr}")
+                    assert false
+                }
+            }
+        }
+
+        // rules.json strict validation & sync_engine fallback preservation
+        let rules_txt = std.sys.Fs.read_text("${root}/share/rules.json")?
+        let schema_txt = std.sys.Fs.read_text("${root}/schemas/rules.schema.json")?
+        assert sap_core.validate_rules_json_strict(rules_txt, schema_txt).is_empty()
+
+        let se_txt = std.sys.Fs.read_text("${root}/blood/sap_probe/sync_engine.blood")?
+        let fallbacks = [
+            "share/rules.json",
+            "$${data_home}/steam-auto-profiler/rules.json",
+            "/usr/local/share/steam-auto-profiler/rules.json",
+            "/usr/share/steam-auto-profiler/rules.json",
+        ]
+        for fi in 0..fallbacks.len() {
+            if !se_txt.contains(fallbacks[fi]) {
+                let _ = std.sys.Stdio.eprintln("Missing fallback ${fallbacks[fi]}")
+                assert false
+            }
+        }
+    }
+}
+
+test "repo: EN/RU guides synced, clean, and FAQ/TROUBLESHOOTING links valid" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let r_find = t_run_proc("find", ["${root}/docs/i18n", "-name", "USER_GUIDE.*.md"], .None)
+        assert t_exit_code(r_find) == 0
+        assert r_find.stdout.trim() == "${root}/docs/i18n/cis/USER_GUIDE.ru.md"
+
+        let retired = [
+            "PROTON_ENABLE_HDR", "PROTON_VKREFLEX", "PROTON_MEDIA_USE_GST",
+            "PROTON_MEDIA_FORCE_GST", "PROTON_ENABLE_MEDIACONV", "PROTON_FSR3_UPGRADE",
+            "PROTON_VKD3D_HEAP", "WINEPULSE_FAST_POLLING",
+        ]
+        let obsolete = [
+            "RADV_PERFTEST=sam,transfer_queue", "RADV_PERFTEST=sam",
+            "Steam Auto-Profiler v2.1", "Steam Auto-Profiler v2.0", "AUTO_AFMF=1",
+        ]
+        let required = [
+            "sap run", "sap vr", "sap ui", "sap-gui", "sap tui",
+            "sap db sync --online", "sap bench history", "sap clean-prefixes",
+            "sap sync --migrate-to-sap", "machine.db", "sap db", "sap stats",
+            "sap recovery", "--fix", "share/rules.json", "SAP_NO_CACHE=1",
+            "PROTON_SPATIAL_SOUND", "LOW_LATENCY_LAYER=0", "RADV_EXP_COMPUTE",
+            "sharp-taa.conf", "VKBASALT_TOGGLE_KEY=Pause", "--dry-run --json",
+            "--explain", "--export-diag", "--doctor", "steam-auto-proton-update",
+            "steam-auto-clean-shaders",
+        ]
+
+        let guides = [
+            ("${root}/docs/USER_GUIDE.md", "${root}/docs"),
+            ("${root}/docs/i18n/cis/USER_GUIDE.ru.md", "${root}/docs/i18n/cis"),
+        ]
+        for gi in 0..guides.len() {
+            let (gp, gd) = guides[gi]
+            let txt = std.sys.Fs.read_text(gp)?
+            assert txt.split("\n").len() >= 100
+            for ri in 0..retired.len() {
+                if txt.contains(retired[ri]) {
+                    let _ = std.sys.Stdio.eprintln("Retired flag ${retired[ri]} in ${gp}")
+                    assert false
+                }
+            }
+            for oi in 0..obsolete.len() {
+                if txt.contains(obsolete[oi]) {
+                    let _ = std.sys.Stdio.eprintln("Obsolete marker ${obsolete[oi]} in ${gp}")
+                    assert false
+                }
+            }
+            for qi in 0..required.len() {
+                if !txt.contains(required[qi]) {
+                    let _ = std.sys.Stdio.eprintln("Missing marker ${required[qi]} in ${gp}")
+                    assert false
+                }
+            }
+            assert !txt.contains("TODO") && !txt.contains("TBD") && !txt.contains("FIXME")
+            t_check_local_md_links(gp, gd, txt)
+        }
+
+        let readme = std.sys.Fs.read_text("${root}/README.md")?
+        assert readme.contains("docs/TROUBLESHOOTING.md")
+        assert readme.contains("docs/FAQ.md")
+
+        let ts_path = "${root}/docs/TROUBLESHOOTING.md"
+        let ts_txt = std.sys.Fs.read_text(ts_path)?
+        let ts_tokens = [
+            "low_latency_layer#39", "2073850", "#369", "wmma_rdna3_workaround",
+            "#364", "594650", "CrySpatial", "sharp-taa.conf", "toggleKey = Pause",
+            "depthCapture = off", "#251", "SDR brightness", "Peak brightness",
+            "capture.props", "device.form-factor", "VR_PATHREG_OVERRIDE",
+            "SUDO_USER", "visudo",
+        ]
+        for ti in 0..ts_tokens.len() {
+            if !ts_txt.contains(ts_tokens[ti]) {
+                let _ = std.sys.Stdio.eprintln("Missing TS token ${ts_tokens[ti]}")
+                assert false
+            }
+        }
+        t_check_local_md_links(ts_path, "${root}/docs", ts_txt)
+
+        let faq_path = "${root}/docs/FAQ.md"
+        let faq_txt = std.sys.Fs.read_text(faq_path)?
+        let faq_tokens = ["SAP_NO_CACHE=1", "USE_OPENAL_HRTF", "--toolchain", "--export-diag"]
+        for fi in 0..faq_tokens.len() {
+            if !faq_txt.contains(faq_tokens[fi]) {
+                let _ = std.sys.Stdio.eprintln("Missing FAQ token ${faq_tokens[fi]}")
+                assert false
+            }
+        }
+        t_check_local_md_links(faq_path, "${root}/docs", faq_txt)
+    }
+}

@@ -35,6 +35,12 @@ pub fn resolve_launch_plan(
         cache_status: cache_status.clone()
         engine_unreal: g.engine_ue
         engine_godot: g.engine_godot
+        engine_name: g.engine_name.clone()
+        graphics_api: g.graphics_api.clone()
+        upscaler_info: g.upscaler_info.clone()
+        directstorage: g.has_directstorage
+        awacy_status: g.awacy_status.clone()
+        protondb_tier: g.protondb_tier.clone()
         recovery_stage: rec.stage
         recovery_mode: rec.mode.as_str()
         recovery_crashes: rec.consecutive_crashes
@@ -981,7 +987,17 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
     b.push_str(if p.engine_unreal { "true" } else { "false" })
     b.push_str(",\n    \"godot\": ")
     b.push_str(if p.engine_godot { "true" } else { "false" })
+    b.push_str(",\n    \"name\": ")
+    push_json_str(mut b, p.engine_name)
+    b.push_str(",\n    \"graphics_api\": ")
+    push_json_str(mut b, p.graphics_api)
+    b.push_str(",\n    \"upscalers\": ")
+    push_json_str(mut b, p.upscaler_info)
+    b.push_str(",\n    \"directstorage\": ")
+    b.push_str(if p.directstorage { "true" } else { "false" })
     b.push_str("\n  },\n")
+    json_kv_str(mut b, "awacy_status", p.awacy_status, true)
+    json_kv_str(mut b, "protondb_tier", p.protondb_tier, true)
     b.push_str("  \"recovery\": {\n")
     b.push_str("    \"stage\": ")
     b.push_u64(p.recovery_stage.to_u64())
@@ -1047,10 +1063,19 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
 
 /// Format rich human-readable --explain decision trace.
 pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
-    let out = "=== Steam Auto-Profiler v3.1 (Blood) — Decision Trace ===\n"
+    let out = "=== SAP v4.0.0 — Steam Auto-Profiler (Pure Blood) — Decision Trace ===\n"
     out.push("[1] Target\n")
     out.push("  AppID:           ${p.appid} (${p.game_name})\n")
     out.push("  Runtime / Class: ${p.runtime_target} / ${p.game_class}\n")
+    if !p.engine_name.is_empty() || !p.graphics_api.is_empty() {
+        out.push("  Engine / API:    ${if p.engine_name.is_empty() { "unknown" } else { p.engine_name }} / ${if p.graphics_api.is_empty() { "unknown" } else { p.graphics_api }}\n")
+    }
+    if !p.upscaler_info.is_empty() {
+        out.push("  Upscalers / IO:  ${p.upscaler_info}${if p.directstorage && !p.upscaler_info.contains("DirectStorage") { " + DirectStorage" } else { "" }}\n")
+    }
+    if !p.awacy_status.is_empty() || !p.protondb_tier.is_empty() {
+        out.push("  Intel Catalogs:  AWACY=${if p.awacy_status.is_empty() { "n/a" } else { p.awacy_status }} | ProtonDB=${if p.protondb_tier.is_empty() { "n/a" } else { p.protondb_tier }}\n")
+    }
     out.push("  Proton:          ${p.proton_flavor} (${p.proton_version}) [${p.proton_toolchain}]\n")
     out.push("  Anti-Cheat:      ${p.anticheat} | Profile Source: ${p.profile_source}\n\n")
     out.push("[2] Workstation & Display (machine.db)\n")

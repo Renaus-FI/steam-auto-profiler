@@ -1,6 +1,6 @@
 namespace sap_db
 
-pub const SCHEMA_VERSION: i64 = 1
+pub const SCHEMA_VERSION: i64 = 2
 
 pub const SCHEMA_DDL: str = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -105,6 +105,82 @@ CREATE TABLE IF NOT EXISTS changelog (
     old_value TEXT NOT NULL,
     new_value TEXT NOT NULL,
     changed_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS game_intel (
+    appid TEXT PRIMARY KEY,
+    engine_name TEXT NOT NULL,
+    graphics_api TEXT NOT NULL,
+    upscaler_dlls TEXT NOT NULL,
+    has_directstorage INTEGER NOT NULL,
+    pe_exe TEXT NOT NULL,
+    scanned_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS external_anticheat (
+    steam_appid TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    anticheats TEXT NOT NULL,
+    status TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS umu_catalog (
+    umu_id TEXT NOT NULL,
+    store TEXT NOT NULL,
+    codename TEXT NOT NULL,
+    title TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (umu_id, store, codename)
+);
+
+CREATE TABLE IF NOT EXISTS protondb_ratings (
+    appid TEXT PRIMARY KEY,
+    tier TEXT NOT NULL,
+    trending_tier TEXT NOT NULL,
+    confidence TEXT NOT NULL,
+    total_reports INTEGER NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS save_coverage (
+    appid TEXT PRIMARY KEY,
+    game_name TEXT NOT NULL,
+    has_manifest INTEGER NOT NULL,
+    has_local_backup INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bench_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    appid TEXT NOT NULL,
+    label TEXT NOT NULL,
+    kernel TEXT NOT NULL,
+    mesa_version TEXT NOT NULL,
+    proton_version TEXT NOT NULL,
+    proton_toolchain TEXT NOT NULL,
+    sched_ext_ops TEXT NOT NULL,
+    env_flags TEXT NOT NULL,
+    samples INTEGER NOT NULL,
+    avg_fps REAL NOT NULL,
+    low_1_fps REAL NOT NULL,
+    low_01_fps REAL NOT NULL,
+    p99_ms REAL NOT NULL,
+    stutter_pct REAL NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS storage_prefixes (
+    appid TEXT PRIMARY KEY,
+    game_name TEXT NOT NULL,
+    compatdata_bytes INTEGER NOT NULL,
+    shadercache_bytes INTEGER NOT NULL,
+    is_installed INTEGER NOT NULL,
+    is_protected INTEGER NOT NULL,
+    is_orphan INTEGER NOT NULL,
+    compat_path TEXT NOT NULL,
+    shader_path TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
 );
 """
 
@@ -217,6 +293,105 @@ pub struct ChangelogRow {
     pub old_value: str
     pub new_value: str
     pub changed_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct GameIntelRow {
+    pub appid: str
+    pub engine_name: str
+    pub graphics_api: str
+    pub upscaler_dlls: str
+    pub has_directstorage: i64
+    pub pe_exe: str
+    pub scanned_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct ExternalAnticheatRow {
+    pub steam_appid: str
+    pub name: str
+    pub anticheats: str
+    pub status: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct UmuCatalogRow {
+    pub umu_id: str
+    pub store: str
+    pub codename: str
+    pub title: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct ProtonDbRatingRow {
+    pub appid: str
+    pub tier: str
+    pub trending_tier: str
+    pub confidence: str
+    pub total_reports: i64
+    pub fetched_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct SaveCoverageRow {
+    pub appid: str
+    pub game_name: str
+    pub has_manifest: i64
+    pub has_local_backup: i64
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct BenchRunRow {
+    pub id: i64
+    pub appid: str
+    pub label: str
+    pub kernel: str
+    pub mesa_version: str
+    pub proton_version: str
+    pub proton_toolchain: str
+    pub sched_ext_ops: str
+    pub env_flags: str
+    pub samples: i64
+    pub avg_fps: f64
+    pub low_1_fps: f64
+    pub low_01_fps: f64
+    pub p99_ms: f64
+    pub stutter_pct: f64
+    pub recorded_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct StoragePrefixRow {
+    pub appid: str
+    pub game_name: str
+    pub compatdata_bytes: i64
+    pub shadercache_bytes: i64
+    pub is_installed: i64
+    pub is_protected: i64
+    pub is_orphan: i64
+    pub compat_path: str
+    pub shader_path: str
+    pub updated_at: i64
+}
+
+@derive(Show, std.Json)
+pub struct CatalogFreshness {
+    pub awacy_count: i64 = 0
+    pub awacy_synced_at: i64 = 0
+    pub awacy_etag: str = ""
+    pub umu_count: i64 = 0
+    pub umu_synced_at: i64 = 0
+    pub umu_etag: str = ""
+    pub protondb_count: i64 = 0
+    pub protondb_synced_at: i64 = 0
+    pub ludusavi_total_count: i64 = 0
+    pub ludusavi_synced_at: i64 = 0
+    pub ludusavi_etag: str = ""
+    pub save_coverage_count: i64 = 0
+    pub save_backed_up_count: i64 = 0
 }
 
 pub fn init_schema() needs { sql.Db, std.sys.Clock } fails { sql.Error } {

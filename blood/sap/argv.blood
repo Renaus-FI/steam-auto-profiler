@@ -44,6 +44,10 @@ pub fn dispatch_subcommand(argv0: str, args: [str]) -> (str, Vec<str>) {
             for i in 0..args.len() { rest.push(args[i].clone()) }
             return ("vr-run", rest)
         }
+        "steam-auto-ui" => {
+            for i in 0..args.len() { rest.push(args[i].clone()) }
+            return ("ui", rest)
+        }
         "steam-auto-detect" => {
             for i in 0..args.len() { rest.push(args[i].clone()) }
             return ("detect", rest)

@@ -1,0 +1,279 @@
+namespace sap_core
+
+// Pure zero-I/O parsers for external game intelligence catalogs:
+// AreWeAntiCheatYet (games.json), umu-database (CSV), ProtonDB (summary JSON),
+// and Ludusavi Manifest (streaming YAML line scan using std.simd.u8x32).
+
+/// Parse AreWeAntiCheatYet games.json and retain entries with numeric Steam AppIDs.
+pub fn parse_awacy_json(raw: str) -> Vec<AwacyEntry> {
+    let out: Vec<AwacyEntry> = []
+    let bytes: [u8] = raw
+    let root = std.json.Cursor.new(bytes)
+    while true {
+        let elem = root.next_elem() catch { _ => break }
+        let .Some(item) = elem else { break }
+        let store_opt = item.opt_field("storeIds") catch { _ => .None }
+        let .Some(store_c) = store_opt else { continue }
+        let steam_raw = store_c.str_or("steam", "") catch { _ => "" }
+        let steam_id = normalize_appid(steam_raw)
+        if steam_id.is_empty() {
+            continue
+        }
+        let name = item.str_or("name", "") catch { _ => "" }
+        let status = item.str_or("status", "") catch { _ => "" }
+        let ac_list: Vec<str> = []
+        let ac_opt = item.opt_field("anticheats") catch { _ => .None }
+        if ac_opt is .Some(arr_in) {
+            let arr = arr_in
+            while true {
+                let ae = arr.next_elem() catch { _ => break }
+                let .Some(a_item) = ae else { break }
+                let s = a_item.as_str() catch { _ => continue }
+                vec_push_unique(mut ac_list, s.trim())
+            }
+        }
+        let ac_joined = std.text.join(ac_list, ", ")
+        out.push(AwacyEntry {
+            steam_appid: steam_id
+            name
+            anticheats: ac_joined
+            status
+        })
+    }
+    out
+}
+
+/// Split a single RFC-4180 CSV line supporting quoted fields and escaped `""`.
+pub fn parse_csv_line(line: str) -> Vec<str> {
+    let fields: Vec<str> = []
+    let b: [u8] = line
+    let n = b.len()
+    let i: u64 = 0
+    let cur = std.bytes.Bytes.with_capacity(64)
+    let in_quotes: bool = false
+    while i < n {
+        let ch = b[i]
+        if in_quotes {
+            if ch == '"' {
+                if i + 1 < n && b[i + 1] == '"' {
+                    cur.push_byte('"')
+                    i += 2
+                    continue
+                }
+                in_quotes = false
+            } else {
+                cur.push_byte(ch)
+            }
+        } else {
+            if ch == '"' {
+                in_quotes = true
+            } else if ch == ',' {
+                let s = cur.to_str() catch { _ => "" }
+                fields.push(s)
+                cur.clear()
+            } else {
+                cur.push_byte(ch)
+            }
+        }
+        i += 1
+    }
+    let last = cur.to_str() catch { _ => "" }
+    fields.push(last)
+    fields
+}
+
+/// Parse Open-Wine-Components/umu-database CSV (`TITLE,STORE,CODENAME,UMU_ID,...`).
+pub fn parse_umu_csv(raw: str) -> Vec<UmuEntry> {
+    let out: Vec<UmuEntry> = []
+    let data: [u8] = raw
+    let n = data.len()
+    let pos: u64 = 0
+    let saw_header: bool = false
+    while pos < n {
+        let eol = simd_find_byte(data, pos, '\n')
+        let end = if eol > pos && data[eol - 1] == '\r' { eol - 1 } else { eol }
+        let line = std.text.from_utf8_slice(data[pos..end]) catch { _ => "" }
+        pos = if eol < n { eol + 1 } else { n }
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        if !saw_header {
+            saw_header = true
+            let low = to_ascii_lower(trimmed)
+            if low.starts_with("title,") && low.contains("umu_id") {
+                continue
+            }
+        }
+        let cols = parse_csv_line(trimmed)
+        if cols.len() < 4 {
+            continue
+        }
+        let title = cols[0].trim()
+        let store = cols[1].trim()
+        let codename = cols[2].trim()
+        let umu_id = cols[3].trim()
+        if umu_id.is_empty() || store.is_empty() {
+            continue
+        }
+        out.push(UmuEntry {
+            umu_id
+            store
+            codename
+            title
+        })
+    }
+    out
+}
+
+/// Parse a ProtonDB v1 summary JSON response for a single Steam AppID.
+pub fn parse_protondb_summary(appid: str, raw: str) -> Option<ProtonDbEntry> {
+    let aid = normalize_appid(appid)
+    if aid.is_empty() || raw.trim().is_empty() {
+        return .None
+    }
+    let bytes: [u8] = raw
+    let root = std.json.Cursor.new(bytes)
+    let tier = root.str_or("tier", "") catch { _ => return .None }
+    if tier.is_empty() {
+        return .None
+    }
+    let trending = root.str_or("trendingTier", tier) catch { _ => tier.clone() }
+    let confidence = root.str_or("confidence", "") catch { _ => "" }
+    let total = root.u64_or("total", 0) catch { _ => 0 }
+    .Some(ProtonDbEntry {
+        appid: aid
+        tier: to_ascii_lower(tier)
+        trending_tier: to_ascii_lower(trending)
+        confidence: to_ascii_lower(confidence)
+        total_reports: total.to_i64()
+    })
+}
+
+priv fn unquote_yaml_title(raw_key: str) -> str {
+    let s = raw_key.trim()
+    let b: [u8] = s
+    let n = b.len()
+    if n >= 2 && b[0] == '"' && b[n - 1] == '"' {
+        let inner = s[1..(n - 1)].clone().replace("\\\"", "\"").replace("\\\\", "\\")
+        return inner
+    }
+    if n >= 2 && b[0] == '\'' && b[n - 1] == '\'' {
+        return s[1..(n - 1)].clone().replace("''", "'")
+    }
+    s
+}
+
+/// Streaming zero-DOM SIMD scanner for Ludusavi's manifest.yaml.
+/// Returns `(total_steam_entries, matched_entries_for_wanted_appids)`.
+pub fn parse_ludusavi_manifest_for_appids(raw: [u8], wanted_appids: [str]) -> (u64, Vec<LudusaviEntry>) {
+    let wanted: Set<str> = Set.new<str>()
+    for i in 0..wanted_appids.len() {
+        let aid = normalize_appid(wanted_appids[i])
+        if !aid.is_empty() {
+            let _ = wanted.insert(aid)
+        }
+    }
+    let matches: Vec<LudusaviEntry> = []
+    let seen_match: Set<str> = Set.new<str>()
+    let total_steam: u64 = 0
+    let n = raw.len()
+    let pos: u64 = 0
+    let cur_title = ""
+    let in_steam: bool = false
+
+    while pos < n {
+        let eol = simd_find_byte(raw, pos, '\n')
+        let end = if eol > pos && raw[eol - 1] == '\r' { eol - 1 } else { eol }
+        let line_bytes = raw[pos..end]
+        pos = if eol < n { eol + 1 } else { n }
+        if line_bytes.is_empty() {
+            continue
+        }
+        let first = line_bytes[0]
+        // Ignore YAML document marker and comments.
+        if first == '#' || (line_bytes.len() == 3 && first == '-' && line_bytes[1] == '-' && line_bytes[2] == '-') {
+            continue
+        }
+        if first != ' ' && first != '\t' {
+            // Top-level game entry line ending with ':'.
+            if line_bytes[line_bytes.len() - 1] == ':' {
+                let key_s = std.text.from_utf8_slice(line_bytes[0..(line_bytes.len() - 1)]) catch { _ => "" }
+                cur_title = unquote_yaml_title(key_s)
+            } else {
+                cur_title = ""
+            }
+            in_steam = false
+            continue
+        }
+        if cur_title.is_empty() {
+            continue
+        }
+        // Check 2-space indent section header `  steam:`.
+        if line_bytes.len() >= 8 && line_bytes[0] == ' ' && line_bytes[1] == ' ' && line_bytes[2] != ' ' {
+            in_steam = line_bytes.len() == 8
+                && line_bytes[2] == 's' && line_bytes[3] == 't' && line_bytes[4] == 'e'
+                && line_bytes[5] == 'a' && line_bytes[6] == 'm' && line_bytes[7] == ':'
+            continue
+        }
+        if in_steam && line_bytes.len() >= 9 && line_bytes[0] == ' ' && line_bytes[1] == ' ' && line_bytes[2] == ' ' && line_bytes[3] == ' ' {
+            let sub = std.text.from_utf8_slice(line_bytes[4..line_bytes.len()]) catch { _ => "" }
+            let trimmed = sub.trim()
+            if trimmed.starts_with("id:") {
+                let val_raw = trimmed[3..trimmed.len()].trim()
+                let aid = normalize_appid(unquote_yaml_title(val_raw))
+                if !aid.is_empty() {
+                    total_steam += 1
+                    if wanted.contains(aid) && !seen_match.contains(aid) {
+                        let _ = seen_match.insert(aid.clone())
+                        matches.push(LudusaviEntry {
+                            appid: aid
+                            game_name: cur_title.clone()
+                            has_manifest: true
+                        })
+                    }
+                }
+            }
+        }
+    }
+    (total_steam, matches)
+}
+
+/// Sanitize a game title matching Ludusavi's local backup directory naming convention.
+pub fn sanitize_backup_dirname(name: str) -> str {
+    let b: [u8] = name
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for i in 0..b.len() {
+        let ch = b[i]
+        if ch == ':' || ch == '/' || ch == '\\' || ch == '*' || ch == '?'
+            || ch == '"' || ch == '<' || ch == '>' || ch == '|'
+        {
+            out.push_byte('_')
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    let res = out.to_str() catch { _ => name.clone() }
+    res.trim()
+}
+
+/// Extract ludusavi backup.path from ~/.config/ludusavi/config.yaml text.
+pub fn parse_ludusavi_backup_path(config_yaml: str) -> str {
+    let lines = config_yaml.replace("\r\n", "\n").split("\n")
+    let in_backup: bool = false
+    for raw in move lines {
+        if raw.trim().is_empty() || raw.trim().starts_with("#") {
+            continue
+        }
+        let b: [u8] = raw
+        if b[0] != ' ' && b[0] != '\t' {
+            in_backup = raw.trim() == "backup:"
+            continue
+        }
+        if in_backup && raw.starts_with("  path:") {
+            let v = raw[7..raw.len()].trim()
+            return unquote_yaml_title(v)
+        }
+    }
+    ""
+}

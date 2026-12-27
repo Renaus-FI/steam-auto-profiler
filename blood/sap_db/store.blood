@@ -79,6 +79,66 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
                 compat_tool_override: cell_str(g_rows, 20)
             })
         }
+        // Enrich from v2 Game Intelligence & External Catalog tables (fail-open on v1 DBs).
+        if (try db.query_params(
+            "SELECT engine_name, graphics_api, has_directstorage, pe_exe FROM game_intel WHERE appid = ?1",
+            aid_param,
+        )) is .Ok(gi_rows) {
+            if !gi_rows.is_empty() {
+                if game is .Some(gf_in) {
+                    let gf = gf_in.clone()
+                    gf.engine_name = cell_str(gi_rows, 0)
+                    gf.graphics_api = cell_str(gi_rows, 1)
+                    gf.has_directstorage = cell_i64(gi_rows, 2) != 0
+                    gf.pe_exe = cell_str(gi_rows, 3)
+                    game = .Some(gf)
+                }
+            }
+        }
+        if (try db.query_params(
+            "SELECT anticheats, status FROM external_anticheat WHERE steam_appid = ?1",
+            aid_param,
+        )) is .Ok(ac_rows) {
+            if !ac_rows.is_empty() {
+                let acs = cell_str(ac_rows, 0)
+                let st = cell_str(ac_rows, 1)
+                if game is .Some(gf_in) {
+                    let gf = gf_in.clone()
+                    gf.awacy_anticheats = acs.clone()
+                    gf.awacy_status = st.clone()
+                    if !acs.is_empty() {
+                        gf.has_anticheat_files = true
+                        gf.game_class = .CompetitiveAnticheat
+                        if gf.anticheat_detail.is_empty() {
+                            gf.anticheat_detail = "awacy:${acs}"
+                        }
+                    }
+                    game = .Some(gf)
+                } else if !acs.is_empty() {
+                    game = .Some(sap_core.GameFacts {
+                        appid: appid.clone()
+                        runtime_target: .Proton
+                        game_class: .CompetitiveAnticheat
+                        has_anticheat_files: true
+                        anticheat_detail: "awacy:${acs}"
+                        awacy_status: st
+                        awacy_anticheats: acs
+                    })
+                }
+            }
+        }
+        if (try db.query_params(
+            "SELECT tier FROM protondb_ratings WHERE appid = ?1",
+            aid_param,
+        )) is .Ok(pdb_rows) {
+            if !pdb_rows.is_empty() {
+                if game is .Some(gf_in) {
+                    let gf = gf_in.clone()
+                    gf.protondb_tier = cell_str(pdb_rows, 0)
+                    game = .Some(gf)
+                }
+            }
+        }
         let r_rows = db.query_params(
             "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch FROM recovery_states WHERE appid = ?1",
             aid_param,
@@ -665,6 +725,36 @@ pub fn format_db_inspect_json(section: str) -> str needs { sql.Db } fails { sql.
         b.push_str(",\n  \"telemetry\": ")
         b.push_str(std.json.encode(tel))
     }
+    if want_all || section == "game_intel" {
+        let gi = list_game_intel()?
+        b.push_str(",\n  \"game_intel\": ")
+        b.push_str(std.json.encode(gi))
+    }
+    if want_all || section == "protondb" {
+        let pdb = list_protondb_ratings()?
+        b.push_str(",\n  \"protondb_ratings\": ")
+        b.push_str(std.json.encode(pdb))
+    }
+    if want_all || section == "save_coverage" {
+        let sc = list_save_coverage()?
+        b.push_str(",\n  \"save_coverage\": ")
+        b.push_str(std.json.encode(sc))
+    }
+    if want_all || section == "bench_runs" {
+        let br = list_bench_runs("", 50)?
+        b.push_str(",\n  \"bench_runs\": ")
+        b.push_str(std.json.encode(br))
+    }
+    if want_all || section == "storage_prefixes" {
+        let sp = list_storage_prefixes()?
+        b.push_str(",\n  \"storage_prefixes\": ")
+        b.push_str(std.json.encode(sp))
+    }
+    if want_all || section == "catalog_freshness" {
+        let cf = get_catalog_freshness()?
+        b.push_str(",\n  \"catalog_freshness\": ")
+        b.push_str(std.json.encode(cf))
+    }
     b.push_str("\n}\n")
     b.to_str() catch { _ => "{}" }
 }
@@ -679,4 +769,226 @@ pub fn format_changelog_text(rows: [ChangelogRow]) -> str {
         out.push("[${r.change_kind}] ${r.category}/${r.item_key}: ${r.old_value} -> ${r.new_value}\n")
     }
     out
+}
+
+// === v4.0.0 Game Intelligence, External Catalogs, Benchmarks & Storage Prefixes ===
+
+pub fn upsert_game_intel(
+    appid: str,
+    pe: sap_core.PeScanResult,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let ds: i64 = if pe.has_directstorage { 1 } else { 0 }
+    let upsc = std.text.join(pe.upscaler_dlls, " + ")
+    let _ = sql"""
+        INSERT INTO game_intel(appid, engine_name, graphics_api, upscaler_dlls, has_directstorage, pe_exe, scanned_at)
+        VALUES($appid, ${pe.engine_name}, ${pe.graphics_api}, $upsc, $ds, ${pe.pe_exe}, $now_s)
+        ON CONFLICT(appid) DO UPDATE SET
+            engine_name = excluded.engine_name,
+            graphics_api = excluded.graphics_api,
+            upscaler_dlls = excluded.upscaler_dlls,
+            has_directstorage = excluded.has_directstorage,
+            pe_exe = excluded.pe_exe,
+            scanned_at = excluded.scanned_at
+    """.exec()?
+}
+
+pub fn list_game_intel() -> Vec<GameIntelRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT appid, engine_name, graphics_api, upscaler_dlls, has_directstorage, pe_exe, scanned_at FROM game_intel ORDER BY appid ASC".query_as<GameIntelRow>()?
+}
+
+pub fn replace_external_anticheat_batch(
+    entries: [sap_core.AwacyEntry],
+    now_s: i64,
+) -> u64 needs { sql.Db } fails { sql.Error } {
+    let n = sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM external_anticheat")?
+        for i in 0..entries.len() {
+            let e = entries[i]
+            let _ = tx.exec(sql"""
+                INSERT INTO external_anticheat(steam_appid, name, anticheats, status, updated_at)
+                VALUES(${e.steam_appid}, ${e.name}, ${e.anticheats}, ${e.status}, $now_s)
+                ON CONFLICT(steam_appid) DO UPDATE SET
+                    name = excluded.name,
+                    anticheats = excluded.anticheats,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at
+            """)?
+        }
+        entries.len()
+    }?
+    n
+}
+
+pub fn find_external_anticheat(steam_appid: str) -> Option<ExternalAnticheatRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT steam_appid, name, anticheats, status, updated_at FROM external_anticheat WHERE steam_appid = $steam_appid".query_opt<ExternalAnticheatRow>()?
+}
+
+pub fn list_external_anticheat() -> Vec<ExternalAnticheatRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT steam_appid, name, anticheats, status, updated_at FROM external_anticheat ORDER BY steam_appid ASC".query_as<ExternalAnticheatRow>()?
+}
+
+pub fn replace_umu_catalog_batch(
+    entries: [sap_core.UmuEntry],
+    now_s: i64,
+) -> u64 needs { sql.Db } fails { sql.Error } {
+    let n = sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM umu_catalog")?
+        for i in 0..entries.len() {
+            let e = entries[i]
+            let _ = tx.exec(sql"""
+                INSERT INTO umu_catalog(umu_id, store, codename, title, updated_at)
+                VALUES(${e.umu_id}, ${e.store}, ${e.codename}, ${e.title}, $now_s)
+                ON CONFLICT(umu_id, store, codename) DO UPDATE SET
+                    title = excluded.title,
+                    updated_at = excluded.updated_at
+            """)?
+        }
+        entries.len()
+    }?
+    n
+}
+
+pub fn list_umu_catalog(limit: i64) -> Vec<UmuCatalogRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT umu_id, store, codename, title, updated_at FROM umu_catalog ORDER BY umu_id ASC LIMIT $limit".query_as<UmuCatalogRow>()?
+}
+
+pub fn upsert_protondb_rating(
+    entry: sap_core.ProtonDbEntry,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO protondb_ratings(appid, tier, trending_tier, confidence, total_reports, fetched_at)
+        VALUES(${entry.appid}, ${entry.tier}, ${entry.trending_tier}, ${entry.confidence}, ${entry.total_reports}, $now_s)
+        ON CONFLICT(appid) DO UPDATE SET
+            tier = excluded.tier,
+            trending_tier = excluded.trending_tier,
+            confidence = excluded.confidence,
+            total_reports = excluded.total_reports,
+            fetched_at = excluded.fetched_at
+    """.exec()?
+}
+
+pub fn list_protondb_ratings() -> Vec<ProtonDbRatingRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT appid, tier, trending_tier, confidence, total_reports, fetched_at FROM protondb_ratings ORDER BY appid ASC".query_as<ProtonDbRatingRow>()?
+}
+
+pub fn replace_save_coverage_batch(
+    entries: [(sap_core.LudusaviEntry, bool)],
+    now_s: i64,
+) -> (u64, u64) needs { sql.Db } fails { sql.Error } {
+    let res = sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM save_coverage")?
+        let has_manifest_n: u64 = 0
+        let has_backup_n: u64 = 0
+        for i in 0..entries.len() {
+            let e = entries[i].0
+            let bkp = entries[i].1
+            let hm: i64 = if e.has_manifest { has_manifest_n += 1; 1 } else { 0 }
+            let hb: i64 = if bkp { has_backup_n += 1; 1 } else { 0 }
+            let _ = tx.exec(sql"""
+                INSERT INTO save_coverage(appid, game_name, has_manifest, has_local_backup, updated_at)
+                VALUES(${e.appid}, ${e.game_name}, $hm, $hb, $now_s)
+                ON CONFLICT(appid) DO UPDATE SET
+                    game_name = excluded.game_name,
+                    has_manifest = excluded.has_manifest,
+                    has_local_backup = excluded.has_local_backup,
+                    updated_at = excluded.updated_at
+            """)?
+        }
+        (has_manifest_n, has_backup_n)
+    }?
+    res
+}
+
+pub fn list_save_coverage() -> Vec<SaveCoverageRow> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT appid, game_name, has_manifest, has_local_backup, updated_at FROM save_coverage ORDER BY appid ASC".query_as<SaveCoverageRow>()?
+}
+
+pub fn record_bench_run(
+    appid: str,
+    summary: sap_core.BenchSummary,
+    kernel: str,
+    mesa_version: str,
+    proton_version: str,
+    proton_toolchain: str,
+    sched_ext_ops: str,
+    env_flags: str,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let smp = summary.samples.to_i64()
+    let _ = sql"""
+        INSERT INTO bench_runs(
+            appid, label, kernel, mesa_version, proton_version, proton_toolchain,
+            sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
+            p99_ms, stutter_pct, recorded_at
+        ) VALUES(
+            $appid, ${summary.label}, $kernel, $mesa_version, $proton_version, $proton_toolchain,
+            $sched_ext_ops, $env_flags, $smp, ${summary.avg_fps}, ${summary.low_1_fps}, ${summary.low_01_fps},
+            ${summary.p99_ms}, ${summary.stutter_pct}, $now_s
+        )
+    """.exec()?
+}
+
+pub fn list_bench_runs(appid_filter: str, limit: i64) -> Vec<BenchRunRow> needs { sql.Db } fails { sql.Error } {
+    let cap = if limit <= 0 { 50i64 } else { limit }
+    if appid_filter.is_empty() {
+        sql"""
+            SELECT id, appid, label, kernel, mesa_version, proton_version, proton_toolchain,
+                   sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
+                   p99_ms, stutter_pct, recorded_at
+            FROM bench_runs ORDER BY id DESC LIMIT $cap
+        """.query_as<BenchRunRow>()?
+    } else {
+        sql"""
+            SELECT id, appid, label, kernel, mesa_version, proton_version, proton_toolchain,
+                   sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
+                   p99_ms, stutter_pct, recorded_at
+            FROM bench_runs WHERE appid = $appid_filter ORDER BY id DESC LIMIT $cap
+        """.query_as<BenchRunRow>()?
+    }
+}
+
+pub fn replace_storage_prefixes(rows: [StoragePrefixRow]) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write { mut tx =>
+        let _ = tx.exec(sql"DELETE FROM storage_prefixes")?
+        for i in 0..rows.len() {
+            let r = rows[i]
+            let _ = tx.exec(sql"""
+                INSERT INTO storage_prefixes(
+                    appid, game_name, compatdata_bytes, shadercache_bytes,
+                    is_installed, is_protected, is_orphan, compat_path, shader_path, updated_at
+                ) VALUES(
+                    ${r.appid}, ${r.game_name}, ${r.compatdata_bytes}, ${r.shadercache_bytes},
+                    ${r.is_installed}, ${r.is_protected}, ${r.is_orphan}, ${r.compat_path}, ${r.shader_path}, ${r.updated_at}
+                )
+            """)?
+        }
+    }?
+}
+
+pub fn list_storage_prefixes() -> Vec<StoragePrefixRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, game_name, compatdata_bytes, shadercache_bytes,
+               is_installed, is_protected, is_orphan, compat_path, shader_path, updated_at
+        FROM storage_prefixes ORDER BY (compatdata_bytes + shadercache_bytes) DESC
+    """.query_as<StoragePrefixRow>()?
+}
+
+pub fn get_catalog_freshness() -> CatalogFreshness needs { sql.Db } fails { sql.Error } {
+    let cf = CatalogFreshness {}
+    cf.awacy_count = std.num.parse_i64(get_meta("awacy_count")? ?? "0") catch { _ => 0 }
+    cf.awacy_synced_at = std.num.parse_i64(get_meta("sync_awacy_at")? ?? "0") catch { _ => 0 }
+    cf.awacy_etag = get_meta("etag_awacy")? ?? ""
+    cf.umu_count = std.num.parse_i64(get_meta("umu_count")? ?? "0") catch { _ => 0 }
+    cf.umu_synced_at = std.num.parse_i64(get_meta("sync_umu_at")? ?? "0") catch { _ => 0 }
+    cf.umu_etag = get_meta("etag_umu")? ?? ""
+    cf.protondb_count = std.num.parse_i64(get_meta("protondb_count")? ?? "0") catch { _ => 0 }
+    cf.protondb_synced_at = std.num.parse_i64(get_meta("sync_protondb_at")? ?? "0") catch { _ => 0 }
+    cf.ludusavi_total_count = std.num.parse_i64(get_meta("ludusavi_total_count")? ?? "0") catch { _ => 0 }
+    cf.ludusavi_synced_at = std.num.parse_i64(get_meta("sync_ludusavi_at")? ?? "0") catch { _ => 0 }
+    cf.ludusavi_etag = get_meta("etag_ludusavi")? ?? ""
+    cf.save_coverage_count = std.num.parse_i64(get_meta("save_coverage_count")? ?? "0") catch { _ => 0 }
+    cf.save_backed_up_count = std.num.parse_i64(get_meta("save_backed_up_count")? ?? "0") catch { _ => 0 }
+    cf
 }

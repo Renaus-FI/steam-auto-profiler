@@ -5,10 +5,11 @@ namespace sap
 pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let action = if args.len() > 0 { args[0].clone() } else { "inspect" }
     if action == "--help" || action == "-h" || action == "help" {
-        write_stdout("Usage: sap db <sync|inspect|diff> [--force] [--section NAME] [--limit N] [--json]\n")
+        write_stdout("Usage: sap db <sync|inspect|diff> [--online] [--force] [--section NAME] [--limit N] [--json]\n")
         return 0
     }
     let force: bool = false
+    let online: bool = false
     let want_json: bool = false
     let section = "all"
     let limit: i64 = 30
@@ -16,6 +17,7 @@ pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [st
     while i < args.len() {
         match args[i] {
             "--force" => force = true
+            "--online" => online = true
             "--json" => want_json = true
             "--section" if i + 1 < args.len() => {
                 i += 1
@@ -26,7 +28,7 @@ pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [st
                 limit = std.num.parse_i64(args[i]) catch { _ => 30 }
             }
             "--help" | "-h" => {
-                write_stdout("Usage: sap db <sync|inspect|diff> [--force] [--section NAME] [--limit N] [--json]\n")
+                write_stdout("Usage: sap db <sync|inspect|diff> [--online] [--force] [--section NAME] [--limit N] [--json]\n")
                 return 0
             }
             _ => ()
@@ -37,12 +39,29 @@ pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [st
     ensure_parent_dir(paths.db_path)
     let rc: u8 = 0
     try {
-        provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions { busy_ms: 5000 }) } {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
             sap_db.init_schema()?
             match action {
                 "sync" => {
                     let rep = sap_probe.sync_machine_db(paths, reg, force)?
-                    if want_json {
+                    if online {
+                        let orep = sap_probe.sync_online_catalogs(paths, force)?
+                        if want_json {
+                            write_stdout("{\"local\": ${std.json.encode(rep)}, \"online\": ${std.json.encode(orep)}, \"elapsed_ms\": ${rep.elapsed_ms + orep.elapsed_ms}}\n")
+                        } else {
+                            write_stdout("machine.db synced in ${rep.elapsed_ms}ms (${rep.db_path})\n")
+                            write_stdout("  packages: ${rep.packages_count} (refreshed=${rep.packages_refreshed})\n")
+                            write_stdout("  driver:   refreshed=${rep.driver_refreshed}\n")
+                            write_stdout("  proton:   ${rep.proton_count} (refreshed=${rep.proton_refreshed})\n")
+                            write_stdout("  games:    ${rep.games_count} (refreshed=${rep.games_refreshed})\n")
+                            write_stdout("  hardware: refreshed=${rep.hardware_refreshed}\n")
+                            write_stdout("Online catalogs synced in ${orep.elapsed_ms}ms:\n")
+                            write_stdout("  AWACY:    ${orep.awacy_status} (${orep.awacy_count} entries)\n")
+                            write_stdout("  UMU:      ${orep.umu_status} (${orep.umu_count} entries)\n")
+                            write_stdout("  ProtonDB: fetched=${orep.protondb_fetched} cached=${orep.protondb_cached}\n")
+                            write_stdout("  Ludusavi: ${orep.ludusavi_status} (manifest=${orep.ludusavi_total}, backed_up=${orep.save_backed_up_count}/${orep.save_coverage_count})\n")
+                        }
+                    } else if want_json {
                         write_stdout("${std.json.encode(rep)}\n")
                     } else {
                         write_stdout("machine.db synced in ${rep.elapsed_ms}ms (${rep.db_path})\n")
@@ -101,6 +120,84 @@ pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [st
         }
     }
     rc
+}
+
+/// Strictly read-only compatdata/shadercache disk usage & orphan report (`sap clean-prefixes --report`).
+pub fn cmd_clean_prefixes(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap clean-prefixes [--report] [--json]\n\nStrictly read-only by default. Never deletes compatdata, saves, or protected/non-Steam prefixes.\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--report" => ()
+            _ => ()
+        }
+    }
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if roots.len() > 0 { roots[0].clone() } else { "" }
+    let installed = if !steam_root.is_empty() { sap_probe.probe_all_games(reg, steam_root) } else { [] }
+    let now_s = sap_db.now_unix_s()
+    let rows = sap_probe.probe_storage_prefixes(paths, reg, steam_root, installed.view_of(), now_s)
+    ensure_parent_dir(paths.db_path)
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            sap_db.replace_storage_prefixes(rows.view_of())?
+            true
+        }
+    }
+    if want_json {
+        write_stdout("${std.json.encode(rows)}\n")
+    } else {
+        write_stdout("=== Storage Prefix Audit (${rows.len()} entries — READ-ONLY) ===\n")
+        for i in 0..rows.len() {
+            let r = rows[i]
+            let tag = if r.is_protected != 0 { "PROTECTED" } else if r.is_orphan != 0 { "ORPHAN" } else { "INSTALLED" }
+            let c_mib = r.compatdata_bytes / (1024 * 1024)
+            let s_mib = r.shadercache_bytes / (1024 * 1024)
+            write_stdout("  [${tag}] ${r.appid} ${if r.game_name.is_empty() { "(uninstalled)" } else { r.game_name }} | compatdata=${c_mib} MiB | shadercache=${s_mib} MiB\n")
+        }
+    }
+    0
+}
+
+/// Pure Blood validator for share/rules.json against schemas/rules.schema.json.
+pub fn cmd_validate_rules(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let rules_p = if args.len() >= 1 { args[0].clone() } else { "share/rules.json" }
+    let schema_p = if args.len() >= 2 { args[1].clone() } else { "schemas/rules.schema.json" }
+    let rules_txt = std.sys.Fs.read_text(rules_p) catch {
+        std.sys.IoError { kind, .. } => {
+            write_stderr("sap --validate-rules: cannot read '${rules_p}': $kind")
+            return 1
+        }
+        std.Malformed { .. } => {
+            write_stderr("sap --validate-rules: invalid UTF-8 in '${rules_p}'")
+            return 1
+        }
+    }
+    let schema_txt = std.sys.Fs.read_text(schema_p) catch {
+        std.sys.IoError { kind, .. } => {
+            write_stderr("sap --validate-rules: cannot read '${schema_p}': $kind")
+            return 1
+        }
+        std.Malformed { .. } => {
+            write_stderr("sap --validate-rules: invalid UTF-8 in '${schema_p}'")
+            return 1
+        }
+    }
+    let errs = sap_core.validate_rules_json_strict(rules_txt, schema_txt)
+    if errs.is_empty() {
+        write_stdout("OK: ${rules_p} valid against ${schema_p}\n")
+        0
+    } else {
+        for i in 0..errs.len() {
+            write_stderr("INVALID: ${errs[i]}")
+        }
+        1
+    }
 }
 
 pub fn cmd_detect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
@@ -176,10 +273,16 @@ priv fn file_stem(p: str) -> str {
     }
 }
 
-pub fn cmd_bench(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+pub fn cmd_bench(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if args.len() > 0 && args[0] == "history" {
+        return cmd_bench_history(paths, args[1..args.len()])
+    }
     let files: Vec<str> = []
     let base_label = ""
     let cand_label = ""
+    let appid = ""
+    let save_flag: bool = false
+    let env_flags = ""
     let stutter_factor: f64 = 2.0
     let want_json: bool = false
     let want_md: bool = false
@@ -187,11 +290,26 @@ pub fn cmd_bench(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     while i < args.len() {
         match args[i] {
             "--help" | "-h" => {
-                write_stdout("Usage: steam-auto-bench [--json] [--markdown] [--baseline-label L] [--candidate-label L] [--stutter-factor F] <csv1> [csv2]\n")
+                write_stdout("Usage:\n  sap bench [--json] [--markdown] [--baseline-label L] [--candidate-label L] [--stutter-factor F] [--save] [--appid ID] [--label L] [--env-flags FLAGS] <csv1> [csv2]\n  sap bench history [APPID] [--json] [--limit N]\n")
                 return 0
             }
             "--json" => want_json = true
             "--markdown" => want_md = true
+            "--save" => save_flag = true
+            "--appid" if i + 1 < args.len() => {
+                i += 1
+                appid = sap_core.normalize_appid(args[i])
+                save_flag = true
+            }
+            "--label" if i + 1 < args.len() => {
+                i += 1
+                base_label = args[i].clone()
+                save_flag = true
+            }
+            "--env-flags" if i + 1 < args.len() => {
+                i += 1
+                env_flags = args[i].clone()
+            }
             "--baseline-label" if i + 1 < args.len() => {
                 i += 1
                 base_label = args[i].clone()
@@ -221,7 +339,7 @@ pub fn cmd_bench(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         i += 1
     }
     if files.is_empty() {
-        write_stderr("steam-auto-bench: pass one or two MangoHud CSV files")
+        write_stderr("steam-auto-bench: pass one or two MangoHud CSV files (or 'sap bench history')")
         return 2
     }
     if base_label.is_empty() {
@@ -243,6 +361,9 @@ pub fn cmd_bench(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         return 1
     }
     let s1 = sap_core.summarize_frametimes(base_label, ft1, stutter_factor)
+    if save_flag {
+        persist_bench_summary(paths, appid, s1, env_flags)
+    }
     if files.len() == 1 {
         if want_json { write_stdout(sap_core.format_bench_single_json(s1)) }
         else if want_md { write_stdout(sap_core.format_bench_single_markdown(s1)) }
@@ -270,12 +391,83 @@ pub fn cmd_bench(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         return 1
     }
     let s2 = sap_core.summarize_frametimes(cand_label, ft2, stutter_factor)
+    if save_flag {
+        persist_bench_summary(paths, appid, s2, env_flags)
+    }
     let cmp = sap_core.compare_benchmarks(s1, s2)
     if want_json { write_stdout(sap_core.format_bench_json(cmp)) }
     else {
         write_stdout(sap_core.format_bench_markdown(cmp))
     }
     0
+}
+
+priv fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core.BenchSummary, env_flags: str) needs { std.sys.Fs, std.sys.Clock } {
+    ensure_parent_dir(paths.db_path)
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let mf = (try sap_db.load_machine_facts()).ok() ?? .None
+            let kernel = if mf is .Some(m) { m.kernel.clone() } else { sap_probe.probe_kernel_release() }
+            let mesa = if mf is .Some(m) { m.mesa_version.clone() } else { "" }
+            let pver = if mf is .Some(m) { m.proton_version.clone() } else { "" }
+            let ptc = if mf is .Some(m) { m.proton_toolchain.clone() } else { "gcc" }
+            let scx = if mf is .Some(m) { m.sched_ext_ops.clone() } else { "" }
+            sap_db.record_bench_run(appid, s, kernel, mesa, pver, ptc, scx, env_flags, sap_db.now_unix_s())?
+            true
+        }
+    }
+}
+
+priv fn cmd_bench_history(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let appid = ""
+    let limit: i64 = 25
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap bench history [APPID] [--json] [--limit N]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--limit" if i + 1 < args.len() => {
+                i += 1
+                limit = std.num.parse_i64(args[i]) catch { _ => 25 }
+            }
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+    ensure_parent_dir(paths.db_path)
+    let rc: u8 = 0
+    try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let rows = sap_db.list_bench_runs(appid, limit)?
+            if want_json {
+                write_stdout("${std.json.encode(rows)}\n")
+            } else if rows.is_empty() {
+                write_stdout("No saved benchmark runs in machine.db yet.\n")
+            } else {
+                write_stdout("=== Benchmark History (${rows.len()} runs) ===\n")
+                for ri in 0..rows.len() {
+                    let r = rows[ri]
+                    write_stdout("  #${r.id} appid=${r.appid} label=${r.label} avg=${sap_core.fmt_2dp(r.avg_fps)} FPS | 1%=${sap_core.fmt_2dp(r.low_1_fps)} | 0.1%=${sap_core.fmt_2dp(r.low_01_fps)} | p99=${sap_core.fmt_2dp(r.p99_ms)}ms | stutter=${sap_core.fmt_2dp(r.stutter_pct)}% | kernel=${r.kernel} mesa=${r.mesa_version} proton=${r.proton_version}[${r.proton_toolchain}] scx=${r.sched_ext_ops}\n")
+                }
+            }
+        }
+    } catch {
+        e => {
+            write_stderr("sap bench history error: $e")
+            rc = 1
+        }
+    }
+    rc
 }
 
 pub fn cmd_clean_shaders(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
@@ -344,6 +536,7 @@ pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [
     let sanitize: bool = false
     let remove_mode: bool = false
     let migrate_cachy: bool = false
+    let migrate_to_sap: bool = false
     let print_libs: bool = false
     let wait_exit: bool = false
     let install_systemd: bool = false
@@ -353,7 +546,7 @@ pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [
     while i < args.len() {
         match args[i] {
             "--help" | "-h" => {
-                write_stdout("Usage: steam-auto-sync [--report] [--dry-run] [--sanitize|--clean] [--remove] [--migrate-cachy-run] [--print-library-paths] [--install-systemd] [--keep-backups N] [--wait-for-steam-exit] [--steam-exit-timeout SEC]\n")
+                write_stdout("Usage: sap sync [--report] [--dry-run] [--sanitize|--clean] [--remove] [--migrate-cachy-run] [--migrate-to-sap] [--print-library-paths] [--install-systemd] [--keep-backups N] [--wait-for-steam-exit] [--steam-exit-timeout SEC]\n")
                 return 0
             }
             "--report" => report_only = true
@@ -361,6 +554,7 @@ pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [
             "--sanitize" | "--clean" => sanitize = true
             "--remove" => remove_mode = true
             "--migrate-cachy-run" => migrate_cachy = true
+            "--migrate-to-sap" => migrate_to_sap = true
             "--print-library-paths" => print_libs = true
             "--install-systemd" => install_systemd = true
             "--wait-for-steam-exit" => wait_exit = true
@@ -459,9 +653,9 @@ pub fn cmd_sync(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [
             } else {
                 false
             }
-            let target = sap_core.compute_synced_launch_options(sp.current_value, is_vr, is_ign, remove_mode, migrate_cachy, sanitize)
+            let target = sap_core.compute_synced_launch_options_v4(sp.current_value, is_vr, is_ign, remove_mode, migrate_cachy, migrate_to_sap, sanitize)
             if report_only {
-                let status = if sp.current_value.contains("steam-auto-run") || sp.current_value.contains("vr-run") { "synced" } else { "unmanaged" }
+                let status = if sp.current_value.contains("sap run") || sp.current_value.contains("sap vr") || sp.current_value.contains("steam-auto-run") || sp.current_value.contains("vr-run") { "synced" } else { "unmanaged" }
                 write_stdout("  ${sp.appid} [${status}] ${sp.current_value}\n")
             } else if target != sp.current_value {
                 edits.push((sp.value_start, sp.value_end, target.clone()))

@@ -1,0 +1,88 @@
+# shellcheck shell=bash
+# Bash completion for sap (SAP — Steam Auto-Profiler v4.0.0)
+
+_sap_completions() {
+    local cur prev subcmds opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    subcmds="run vr vr-run detect db stats recovery doctor bench clean-shaders clean-prefixes sync proton-update ui tui version help --validate-rules"
+    opts="-h --help -V --version --validate-rules"
+
+    if ((COMP_CWORD == 1)); then
+        if [[ "$cur" == -* ]]; then
+            mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+        else
+            mapfile -t COMPREPLY < <(compgen -W "$subcmds" -- "$cur")
+        fi
+        return 0
+    fi
+
+    case "${COMP_WORDS[1]}" in
+        run)
+            opts="-h --help -i --inspect --dry-run --json --explain --export-diag --output --vr --reset --list-profiles --last-log --doctor --check-system --fix --clean-stale --reapply-input --ui"
+            ;;
+        vr|vr-run)
+            opts="-h --help --dry-run"
+            ;;
+        detect)
+            opts="-h --help -i --inspect --json --audio-info"
+            ;;
+        db)
+            if ((COMP_CWORD == 2)); then
+                mapfile -t COMPREPLY < <(compgen -W "sync inspect diff --help" -- "$cur")
+                return 0
+            fi
+            opts="-h --help --online --force --json --limit"
+            ;;
+        stats)
+            opts="-h --help --json --limit"
+            ;;
+        recovery)
+            if ((COMP_CWORD == 2)); then
+                mapfile -t COMPREPLY < <(compgen -W "list clear --help" -- "$cur")
+                return 0
+            fi
+            opts="-h --help --all --json"
+            ;;
+        doctor)
+            opts="-h --help --fix --clean-stale --json"
+            ;;
+        bench)
+            if ((COMP_CWORD == 2)) && [[ "$cur" != -* ]]; then
+                mapfile -t COMPREPLY < <(compgen -W "history" -f -X '!*.csv' -- "$cur")
+                return 0
+            fi
+            opts="-h --help --json --markdown --baseline-label --candidate-label --stutter-factor --save --appid --label --env-flags --limit"
+            ;;
+        clean-shaders)
+            opts="-h --help --dry-run --report --json --user --hook"
+            ;;
+        clean-prefixes)
+            opts="-h --help --report --json"
+            ;;
+        sync)
+            opts="-h --help --report --dry-run --sanitize --clean --remove --migrate-cachy-run --migrate-to-sap --print-library-paths --install-systemd --keep-backups --wait-for-steam-exit --steam-exit-timeout"
+            ;;
+        proton-update)
+            opts="-h --help --check --dry-run --apply --json --channel --set-channel --toolchain --set-toolchain --rollback --cleanup-only --audit-contract --releases-file --ignore-running"
+            ;;
+        ui)
+            if [[ "$prev" == "--lang" ]]; then
+                mapfile -t COMPREPLY < <(compgen -W "en ru" -- "$cur")
+                return 0
+            fi
+            opts="-h --help --gui --tui --check --lang --demo --headless-render --frames"
+            ;;
+        *)
+            opts="-h --help"
+            ;;
+    esac
+
+    if [[ "$cur" == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W "$opts" -- "$cur")
+    fi
+}
+
+complete -F _sap_completions sap

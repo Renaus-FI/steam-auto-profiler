@@ -1,0 +1,209 @@
+namespace sap
+
+// Shared test helpers (private to namespace sap) for pure Blood CLI/repo/install tests.
+
+priv fn t_repo_root() -> str needs { std.sys.Fs } {
+    if std.sys.Fs.exists("share/rules.json") catch { _ => false } {
+        return std.sys.Fs.resolve(".") catch { _ => "." }
+    }
+    if std.sys.Fs.exists("../share/rules.json") catch { _ => false } {
+        return std.sys.Fs.resolve("..") catch { _ => ".." }
+    }
+    "."
+}
+
+priv fn t_run_proc(prog: str, args: [str], env_opt: Option<Vec<str>>) -> std.sys.Output needs { std.sys.Process } {
+    let cmd = std.sys.command(prog)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    cmd.env = env_opt.clone()
+    cmd.timeout_ns = 30000000000u64
+    std.sys.Process.run_status(cmd) catch {
+        _ => std.sys.Output { status: .Unknown, stdout: "", stderr: "spawn failed: ${prog}", timed_out: false, elapsed_ms: 0 }
+    }
+}
+
+priv fn t_exit_code(out: std.sys.Output) -> u8 {
+    match out.status {
+        .Code { code } => code
+        .Signal { number } => (128u8 + (number & 127u8))
+        .Unknown => 255u8
+    }
+}
+
+priv fn t_env_with_overrides(pairs: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<sap_core.EnvPair> = []
+    let ambient = std.sys.Env.vars()
+    for i in 0..ambient.len() {
+        sap_core.env_set_kv(mut entries, ambient[i].0, ambient[i].1)
+    }
+    for i in 0..pairs.len() {
+        sap_core.env_set_kv(mut entries, pairs[i].0, pairs[i].1)
+    }
+    let out: Vec<str> = Vec.with_capacity(entries.len())
+    for i in 0..entries.len() {
+        out.push("${entries[i].key}=${entries[i].value}")
+    }
+    out
+}
+
+priv fn t_env_drop_key(base: [str], drop_key: str) -> Vec<str> {
+    let prefix = "${drop_key}="
+    let out: Vec<str> = []
+    for i in 0..base.len() {
+        if !base[i].starts_with(prefix) {
+            out.push(base[i].clone())
+        }
+    }
+    out
+}
+
+priv fn t_isolated_env(tmp_dir: str, extra: [(str, str)]) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    let home = "${tmp_dir}/home"
+    let _ = try std.sys.Fs.make_dir_all(home)
+    let pairs: Vec<(str, str)> = [
+        ("HOME", home.clone()),
+        ("XDG_CONFIG_HOME", "${home}/.config"),
+        ("XDG_DATA_HOME", "${home}/.local/share"),
+        ("XDG_STATE_HOME", "${home}/.local/state"),
+        ("XDG_CACHE_HOME", "${home}/.cache"),
+        ("SAP_NO_CACHE", "1"),
+    ]
+    for i in 0..extra.len() {
+        pairs.push((extra[i].0.clone(), extra[i].1.clone()))
+    }
+    t_env_with_overrides(pairs.view_of())
+}
+
+priv fn t_chmod_exec(path: str) needs { std.sys.Process } {
+    let _ = t_run_proc("chmod", ["755", path.clone()], .None)
+}
+
+priv fn t_abs_f64(x: f64) -> f64 {
+    if x < 0.0 { -x } else { x }
+}
+
+priv fn t_approx(a: f64, b: f64, tol: f64) -> bool {
+    t_abs_f64(a - b) <= tol
+}
+
+// MangoHud CSV comparator + v4 bench history/save tests (ported from tests/test_bench.py).
+
+test "bench: MangoHud preamble A/B comparison JSON, Markdown, and table" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let bench_bin = "${root}/bin/steam-auto-bench"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-bench")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let b_path = "${dir}/base.csv"
+        let c_path = "${dir}/cand.csv"
+        let base_csv = "os,cpu,gpu,ram,kernel,driver,cpuscheduler\nLinux,Generic CPU,Generic GPU,32G,6.12,graphics-driver,scheduler\nfps,frametime,cpu_load,gpu_load\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n100,10.0,30,95\n40,25.0,30,95\n"
+        let cand_csv = "os,cpu,gpu,ram,kernel,driver,cpuscheduler\nLinux,Generic CPU,Generic GPU,32G,6.12,graphics-driver,scheduler\nfps,frametime,cpu_load,gpu_load\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n125,8.0,30,95\n100,10.0,30,95\n"
+        std.sys.write_text(b_path, base_csv)?
+        std.sys.write_text(c_path, cand_csv)?
+
+        let r_json = t_run_proc(bench_bin, ["--json", "--baseline-label", "gcc", "--candidate-label", "llvm", b_path.clone(), c_path.clone()], .None)
+        assert t_exit_code(r_json) == 0
+        let cur = std.json.Cursor.new(r_json.stdout)
+        assert (cur.u64_or("schema_version", 0)?) == 1
+        let base_c = cur.field("baseline")?
+        assert (base_c.str_or("label", "")?) == "gcc"
+        let bm = base_c.field("metrics")?
+        assert (bm.u64_or("samples", 0)?) == 10
+        assert t_approx(bm.f64_or("avg_fps", 0.0)?, 86.96, 0.02)
+        assert (bm.u64_or("stutter_spikes", 99)?) == 1
+        assert t_approx(bm.f64_or("low_1pct_fps", 0.0)?, 40.0, 0.02)
+        let cand_c = cur.field("candidate")?
+        assert (cand_c.str_or("label", "")?) == "llvm"
+        let cm = cand_c.field("metrics")?
+        assert t_approx(cm.f64_or("avg_fps", 0.0)?, 121.95, 0.02)
+        assert (cm.u64_or("stutter_spikes", 99)?) == 0
+        let delta_c = cur.field("delta_pct")?
+        assert (delta_c.f64_or("avg_fps", 0.0)?) > 40.0
+        assert t_approx(delta_c.f64_or("stutter_spikes", 0.0)?, -100.0, 0.01)
+
+        let r_md = t_run_proc(bench_bin, ["--markdown", "--baseline-label", "gcc", "--candidate-label", "llvm", b_path.clone(), c_path.clone()], .None)
+        assert t_exit_code(r_md) == 0
+        assert r_md.stdout.contains("| Metric | gcc | llvm | Delta |")
+        assert r_md.stdout.contains("| Avg FPS | 86.96 | 121.95 |")
+
+        let r_tbl = t_run_proc(bench_bin, [b_path.clone(), c_path.clone()], .None)
+        assert t_exit_code(r_tbl) == 0
+        assert r_tbl.stdout.contains("base")
+        assert r_tbl.stdout.contains("cand")
+        assert r_tbl.stdout.contains("Delta")
+    }
+}
+
+test "bench: header variations, single run, errors, and BOM/NaN determinism" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let bench_bin = "${root}/bin/steam-auto-bench"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-bench-edge")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+
+        let ft_alt = "${dir}/alt.csv"
+        std.sys.write_text(ft_alt, "# comment\nframe_time\n16.67\n16.67\nbad\n0\n-1\n16.67\n")?
+        let r_alt = t_run_proc(bench_bin, ["--json", ft_alt.clone()], .None)
+        assert t_exit_code(r_alt) == 0
+        let ca = std.json.Cursor.new(r_alt.stdout)
+        assert (ca.get_field("candidate")?) is .None
+        let bam = ca.field("baseline")?.field("metrics")?
+        assert (bam.u64_or("samples", 0)?) == 3
+        assert t_approx(bam.f64_or("avg_fps", 0.0)?, 59.99, 0.1)
+
+        let fps_only = "${dir}/fps.csv"
+        std.sys.write_text(fps_only, "FPS\n100\n200\n")?
+        let r_fps = t_run_proc(bench_bin, ["--json", fps_only], .None)
+        assert t_exit_code(r_fps) == 0
+        let cf = std.json.Cursor.new(r_fps.stdout)
+        let bfm = cf.field("baseline")?.field("metrics")?
+        assert (bfm.u64_or("samples", 0)?) == 2
+        assert t_approx(bfm.f64_or("avg_fps", 0.0)?, 133.33, 0.02)
+
+        let empty = "${dir}/empty.csv"
+        std.sys.write_text(empty, "# only comments\n")?
+        assert t_exit_code(t_run_proc(bench_bin, [empty], .None)) != 0
+        assert t_exit_code(t_run_proc(bench_bin, ["${dir}/nope.csv"], .None)) != 0
+        assert t_exit_code(t_run_proc(bench_bin, ["--stutter-factor", "1.0", ft_alt.clone()], .None)) == 2
+
+        let bom_csv = "${dir}/bom.csv"
+        let contents = "\u{feff} frametime_ms , fps\nNaN,0\nInf,0\n0,0\n-1,0\n\"unterminated,0\n16.0,60\n"
+        std.sys.write_text(bom_csv, contents)?
+        let r1 = t_run_proc(bench_bin, ["--json", bom_csv.clone(), bom_csv.clone()], .None)
+        let r2 = t_run_proc(bench_bin, ["--json", bom_csv.clone(), bom_csv.clone()], .None)
+        assert t_exit_code(r1) == 0
+        assert r1.stdout == r2.stdout
+        let cb = std.json.Cursor.new(r1.stdout)
+        let bbm = cb.field("baseline")?.field("metrics")?
+        assert (bbm.u64_or("samples", 0)?) == 1
+        assert t_approx(bbm.f64_or("avg_fps", 0.0)?, 62.5, 0.01)
+        let md_bom = t_run_proc(bench_bin, ["--markdown", bom_csv.clone(), bom_csv.clone()], .None)
+        assert t_exit_code(md_bom) == 0
+        assert md_bom.stdout.contains("| Stutter (%) | 0.00% | 0.00% | N/A |")
+    }
+}
+
+test "bench: v4 --save persists into machine.db and history lists it" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-bench-db")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [])
+        let csv_p = "${dir}/run.csv"
+        std.sys.write_text(csv_p, "fps,frametime\n120,8.33\n120,8.33\n100,10.0\n")?
+
+        let r_save = t_run_proc(sap_bin, ["bench", "--save", "--appid", "1091500", "--label", "test-run", "--json", csv_p], .Some(env.clone()))
+        assert t_exit_code(r_save) == 0
+
+        let r_hist = t_run_proc(sap_bin, ["bench", "history", "1091500", "--json"], .Some(env))
+        assert t_exit_code(r_hist) == 0
+        assert r_hist.stdout.contains("1091500")
+        assert r_hist.stdout.contains("test-run")
+    }
+}

@@ -14,16 +14,44 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       BLOOD_VERSION: "0.0.24"
+      WGPU_NATIVE_VERSION: "29.0.1.1"
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install system build and lint tools
+      - name: Install system build, lint, and Vulkan GUI dev tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld shellcheck desktop-file-utils groff
+          sudo apt-get install -y \
+            clang lld shellcheck desktop-file-utils groff jq unzip \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev \
+            libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
+            mesa-vulkan-drivers
+
+      - name: Cache wgpu-native ${{ env.WGPU_NATIVE_VERSION }}
+        id: cache-wgpu
+        uses: actions/cache@v5
+        with:
+          path: ~/.cache/wgpu-native-${{ env.WGPU_NATIVE_VERSION }}
+          key: wgpu-native-${{ env.WGPU_NATIVE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install wgpu-native ${{ env.WGPU_NATIVE_VERSION }} to /usr/local
+        run: |
+          WGPU_CACHE="${HOME}/.cache/wgpu-native-${WGPU_NATIVE_VERSION}"
+          if [ ! -f "${WGPU_CACHE}/lib/libwgpu_native.so" ]; then
+            mkdir -p "${WGPU_CACHE}"
+            curl -fsSL --proto =https \
+              "https://github.com/gfx-rs/wgpu-native/releases/download/v${WGPU_NATIVE_VERSION}/wgpu-linux-x86_64-release.zip" \
+              -o "${WGPU_CACHE}/wgpu.zip"
+            unzip -q -o "${WGPU_CACHE}/wgpu.zip" -d "${WGPU_CACHE}"
+            rm -f "${WGPU_CACHE}/wgpu.zip"
+          fi
+          sudo mkdir -p /usr/local/include/webgpu /usr/local/lib
+          sudo cp -a "${WGPU_CACHE}/include/webgpu/." /usr/local/include/webgpu/
+          sudo cp -a "${WGPU_CACHE}/lib/libwgpu_native."* /usr/local/lib/
+          sudo ldconfig
 
       - name: Cache Blood toolchain and package store
         id: cache-blood
@@ -51,5 +79,5 @@ jobs:
           "${HOME}/.blood/bin/blood" --version
           (cd blood && "${HOME}/.blood/bin/blood" pkg fetch)
 
-      - name: Run unified checks
+      - name: Run unified pure-Blood checks
         run: ./scripts/check.sh

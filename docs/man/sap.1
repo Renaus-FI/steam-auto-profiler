@@ -1,4 +1,4 @@
-.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.2" "User Commands"
+.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.3" "User Commands"
 .SH NAME
 sap \- SAP \(em Steam Auto-Profiler (100% Pure Blood, Zero Python)
 .SH SYNOPSIS
@@ -53,11 +53,15 @@ Launch telemetry, median overhead, and recent changelog diffs.
 Inspect and reset per-game crash-recovery tiers.
 .TP
 .B doctor \fR[\fB\-\-fix\fR] [\fB\-\-json\fR]
-Readiness audit including HDR headroom, LACT VR profile, OpenAL drift,
-Proton contract drift, online catalog freshness, and PATH shadowing.
+Readiness audit including Perf / Wayland Refresh Audit (EDID preferred mode,
+KWin VRR/AllowTearing/commit\-timing, legacy headless pacman hook, global env
+and MangoHud leak scan, GPU DPM/power profile), HDR headroom, LACT VR profile,
+OpenAL drift, Proton contract drift, online catalog freshness, and PATH shadowing.
 .TP
-.B bench \fR[\fBarm\fR|\fBstatus\fR|\fBcancel\fR|\fBrun\fR|\fBcompare\fR|\fBhistory\fR] ...
-SIMD MangoHud CSV A/B comparator, Steam-native 2-launch orchestrator, and exact
+.B bench \fR[\fBarm\fR|\fBbisect\fR|\fBstatus\fR|\fBcancel\fR|\fBrun\fR|\fBcompare\fR|\fBhistory\fR] ...
+SIMD MangoHud CSV A/B comparator, Steam-native 2-launch orchestrator with
+\fB\-\-preset\fR bisection (\fIminimal\-vs\-full\fR, \fIhdr\-on\-vs\-off\fR,
+\fIwayland\-vs\-xwayland\fR, \fIpacers\fR, \fIwayland\-55fps\fR), and exact
 Welch's t-test significance history (\fIbench_runs\fR + \fIbench_run_stats\fR).
 .TP
 .B rules update \fR[\fB\-\-check\fR] [\fB\-\-json\fR]

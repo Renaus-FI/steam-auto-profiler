@@ -322,3 +322,101 @@ test "welch t-test accuracy and edge cases" {
     assert fmt_p_value(0.00001) == "<0.0001"
     assert fmt_p_value(0.0234) == "0.0234"
 }
+
+test "v4.1.3 zero-throttle defaults: Squad/OW2, SAP_MINIMAL=1, VRR_CAP=0/off, unprobed guard, DXVK LL opt-in" {
+    let reg = default_rules()
+    let mf_240 = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, gpu_select_token: "1002:7550!"
+        ntsync_available: true, session: "wayland"
+        display_output: "DP-1", display_width: 3440, display_height: 1440, display_hz: 240
+        display_edid_preferred_hz: 60, display_edid_preferred_mode: "3440x1440@59.97"
+        hdr_state: "enabled", vrr_state: "Automatic"
+        proton_flavor: "proton-cachyos-slr", proton_version: "11.0-20261204-slr"
+        proton_supports_wayland: true, proton_supports_dxvk_lowlatency: true, proton_supports_vkd3d_lowlatency: true
+    }
+
+    // 1. Competitive AC defaults (Squad 393380 / OW2 2357570): Wayland-only + HDR, zero silent pacers, zero speculative dxr12.
+    let ac_ids = ["393380", "2357570"]
+    for i in 0..ac_ids.len() {
+        let gf = GameFacts { appid: ac_ids[i].clone(), name: "AcTitle", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+        let p = resolve_launch_plan(reg, mf_240, gf, ProfileOverrides { vrr_minus_margin: .On }, RecoveryState { appid: ac_ids[i].clone() }, 100, "db=hit")
+        let ev = p.env_set.view_of()
+        assert p.display_mode == "wayland"
+        assert env_get(ev, "PROTON_ENABLE_WAYLAND") == .Some("1")
+        assert env_get(ev, "DXVK_HDR") == .Some("1")
+        assert env_get(ev, "PROTON_DXVK_LOWLATENCY") == .Some("0")
+        assert env_get(ev, "PROTON_VKD3D_LOWLATENCY") == .Some("0")
+        assert env_get(ev, "DXVK_FRAME_PACE") is .None
+        assert env_get(ev, "VKD3D_CONFIG") is .None
+        assert vec_has_str(p.env_unset.view_of(), "DXVK_FRAME_PACE")
+        assert vec_has_str(p.env_unset.view_of(), "VKD3D_CONFIG")
+        assert p.vrr_cap == 225u16
+    }
+
+    // 2. SAP_MINIMAL=1: lean Wayland-only + optional HDR core; zero caps, zero pacers, zero VKD3D/RADV overrides.
+    let gf_sq = GameFacts { appid: "393380", name: "Squad", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+    let ov_min = ProfileOverrides {}
+    apply_env_pairs_with_layer(mut ov_min, parse_env_text_allowlisted("SAP_MINIMAL=1\n", false).view_of(), "env")
+    let p_min = resolve_launch_plan(reg, mf_240, gf_sq, ov_min, RecoveryState { appid: "393380" }, 100, "db=hit")
+    assert p_min.minimal_mode
+    assert p_min.vrr_cap == 0u16
+    assert env_get(p_min.env_set.view_of(), "PROTON_ENABLE_WAYLAND") == .Some("1")
+    assert env_get(p_min.env_set.view_of(), "DXVK_HDR") == .Some("1")
+    assert env_get(p_min.env_set.view_of(), "DXVK_FRAME_RATE") is .None
+    assert env_get(p_min.env_set.view_of(), "VKD3D_FRAME_RATE") is .None
+    assert env_get(p_min.env_set.view_of(), "DXVK_FRAME_PACE") is .None
+    assert env_get(p_min.env_set.view_of(), "VKD3D_CONFIG") is .None
+    assert env_get(p_min.env_set.view_of(), "RADV_EXPERIMENTAL") is .None
+    assert env_get(p_min.env_set.view_of(), "WINE_DISABLE_VULKAN_OPWR") is .None
+    assert env_get(p_min.env_set.view_of(), "PROTON_DXVK_LOWLATENCY") == .Some("0")
+    assert env_get(p_min.env_set.view_of(), "PROTON_VKD3D_LOWLATENCY") == .Some("0")
+
+    // 3. VRR_CAP=0 and VRR_CAP=off omit & unset DXVK_FRAME_RATE, VKD3D_FRAME_RATE, DXVK_FRAME_PACE.
+    let specs = ["VRR_CAP=0\n", "VRR_CAP=off\n"]
+    for si in 0..specs.len() {
+        let ov_cap = ProfileOverrides { vrr_minus_margin: .On }
+        apply_env_pairs_with_layer(mut ov_cap, parse_env_text_allowlisted(specs[si], false).view_of(), "env")
+        let p_cap = resolve_launch_plan(reg, mf_240, gf_sq, ov_cap, RecoveryState { appid: "393380" }, 100, "db=hit")
+        assert p_cap.vrr_cap == 0u16
+        assert env_get(p_cap.env_set.view_of(), "DXVK_FRAME_RATE") is .None
+        assert env_get(p_cap.env_set.view_of(), "VKD3D_FRAME_RATE") is .None
+        assert env_get(p_cap.env_set.view_of(), "DXVK_FRAME_PACE") is .None
+        assert vec_has_str(p_cap.env_unset.view_of(), "DXVK_FRAME_RATE")
+        assert vec_has_str(p_cap.env_unset.view_of(), "VKD3D_FRAME_RATE")
+    }
+
+    // 4. Unprobed 0x0@60Hz display with VRR_MINUS_MARGIN=1 skips automatic 56 FPS cap.
+    let mf_unp = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland"
+        display_output: "", display_width: 0, display_height: 0, display_hz: 60
+        hdr_state: "unknown", vrr_state: "unknown"
+        proton_flavor: "proton-cachyos-slr", proton_version: "11.0-20261204-slr"
+        proton_supports_wayland: true, proton_supports_dxvk_lowlatency: true
+    }
+    let p_unp = resolve_launch_plan(reg, mf_unp, gf_sq, ProfileOverrides { vrr_minus_margin: .On }, RecoveryState { appid: "393380" }, 100, "db=hit")
+    assert p_unp.vrr_cap == 0u16
+    assert p_unp.vrr_cap_source == "guard:unprobed-display"
+    assert env_get(p_unp.env_set.view_of(), "DXVK_FRAME_RATE") is .None
+    assert env_get(p_unp.env_set.view_of(), "VKD3D_FRAME_RATE") is .None
+
+    // 5. Explicit USE_DXVK_LOWLATENCY=1 on probed 240Hz display with 60Hz EDID pref emits explicit cap + guard note.
+    let ov_ll = ProfileOverrides { dxvk_low_latency: .On, dxvk_ll_source: "env:USE_DXVK_LOWLATENCY=1", vrr_minus_margin: .On }
+    let p_ll = resolve_launch_plan(reg, mf_240, gf_sq, ov_ll, RecoveryState { appid: "393380" }, 100, "db=hit")
+    assert env_get(p_ll.env_set.view_of(), "PROTON_DXVK_LOWLATENCY") == .Some("1")
+    assert env_get(p_ll.env_set.view_of(), "DXVK_FRAME_RATE") == .Some("225")
+    assert env_get(p_ll.env_set.view_of(), "DXVK_FRAME_PACE") == .Some("low-latency-vrr")
+    let exp_ll = format_plan_explain(p_ll, mf_240)
+    assert exp_ll.contains("EDID pref=60Hz")
+    assert exp_ll.contains("DXVK low-latency opt-in pinned to explicit DXVK_FRAME_RATE=225")
+
+    // 6. Non-AC Reflex+FG title (Cyberpunk 2077 class 1091500) also keeps both low-latency forks opt-in OFF by default,
+    // and HDR_MODE=off disables DXVK_HDR cleanly without disabling Wayland.
+    let gf_cp = GameFacts { appid: "1091500", name: "Cyberpunk 2077", runtime_target: .Proton, game_class: .NativeFsr4, has_fsr31_or_4: true, has_reflex: true, has_native_fg: true }
+    let p_cp = resolve_launch_plan(reg, mf_240, gf_cp, ProfileOverrides { hdr_mode: .Off, hdr_source: "profile:HDR_MODE=off", vrr_minus_margin: .On }, RecoveryState { appid: "1091500" }, 100, "db=hit")
+    assert env_get(p_cp.env_set.view_of(), "PROTON_ENABLE_WAYLAND") == .Some("1")
+    assert env_get(p_cp.env_set.view_of(), "DXVK_HDR") is .None
+    assert env_get(p_cp.env_set.view_of(), "PROTON_DXVK_LOWLATENCY") == .Some("0")
+    assert env_get(p_cp.env_set.view_of(), "PROTON_VKD3D_LOWLATENCY") == .Some("0")
+    assert env_get(p_cp.env_set.view_of(), "DXVK_FRAME_PACE") is .None
+    assert p_cp.vkd3d_ll_source == "policy:opt-in-off"
+}

@@ -5,7 +5,8 @@ pub fn is_allowed_profile_key(key: str) -> bool {
     match key {
         "USE_XWAYLAND" | "XWAYLAND" | "USE_SAFEDX12" | "SAFEDX12"
         | "USE_BLEEDING_EDGE" | "BLEEDING_EDGE" | "USE_CONSERVATIVE" | "CONSERVATIVE"
-        | "USE_SAFE_BASELINE" | "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE"
+        | "USE_SAFE_BASELINE" | "SAP_MINIMAL" | "MINIMAL_MODE" | "USE_MINIMAL"
+        | "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE"
         | "PROTON_FSR4_MODEL" | "FSR4_MODEL" | "USE_FSR_HUD" | "FSR_HUD"
         | "PROTON_FFX4_UPGRADE" | "USE_MLFG" | "MLFG" | "PROTON_MLFG_UPGRADE" | "MLFG_UPGRADE"
         | "USE_AFMF" | "AFMF" | "USE_LSFG" | "LSFG"
@@ -49,7 +50,7 @@ pub fn is_allowed_environment_d_key(key: str) -> bool {
         | "AUTO_HDR_SWITCH" | "HDR_MODE" | "DXVK_HDR" | "DXVK_NO_HDR"
         | "PROTON_VKD3D_LOWLATENCY" | "PROTON_DXVK_LOWLATENCY"
         | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC"
-        | "AUTO_SAVE_BACKUP" | "LACT_PROFILE" => true
+        | "AUTO_SAVE_BACKUP" | "LACT_PROFILE" | "SAP_MINIMAL" => true
         _ => false
     }
 }
@@ -206,6 +207,13 @@ pub fn apply_env_pairs_with_layer(mut ov: ProfileOverrides, pairs: [EnvPair], la
             "USE_SAFE_BASELINE" => {
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.safe_baseline = tb }
+            }
+            "SAP_MINIMAL" | "MINIMAL_MODE" | "USE_MINIMAL" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto {
+                    ov.minimal_mode = tb
+                    ov.minimal_mode_source = "${eff_layer}:${k}=${v}"
+                }
             }
             "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE" => {
                 let tb = parse_tri_bool(v)
@@ -435,7 +443,11 @@ pub fn apply_env_pairs_with_layer(mut ov: ProfileOverrides, pairs: [EnvPair], la
             }
             "VRR_CAP" => {
                 let t = v.trim()
-                if !t.is_empty() {
+                let low = to_ascii_lower(t)
+                if low == "off" || low == "none" || low == "disabled" || low == "false" {
+                    ov.vrr_cap_explicit = .Some(0u16)
+                    ov.vrr_cap_source = "${eff_layer}:VRR_CAP=0"
+                } else if !t.is_empty() {
                     let n = std.num.parse_u64(t) catch { _ => 9999 }
                     if check_vrr_cap(n) is .Some(c) {
                         ov.vrr_cap_explicit = .Some(c)

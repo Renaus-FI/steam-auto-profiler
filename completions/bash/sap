@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Bash completion for sap (SAP — Steam Auto-Profiler v4.1.2)
+# Bash completion for sap (SAP — Steam Auto-Profiler v4.1.3)
 
 _sap_completions() {
     local cur prev subcmds opts
@@ -50,11 +50,15 @@ _sap_completions() {
             opts="-h --help --fix --clean-stale --json"
             ;;
         bench)
-            if ((COMP_CWORD == 2)) && [[ "$cur" != -* ]]; then
-                mapfile -t COMPREPLY < <(compgen -W "arm status cancel run compare history" -f -X '!*.csv' -- "$cur")
+            if [[ "$prev" == "--preset" ]]; then
+                mapfile -t COMPREPLY < <(compgen -W "minimal-vs-full hdr-on-vs-off wayland-vs-xwayland pacers wayland-55fps" -- "$cur")
                 return 0
             fi
-            opts="-h --help --json --markdown --baseline-label --candidate-label --stutter-factor --save --appid --label --env-flags --limit --label-a --env-a --label-b --env-b --allow-anticheat --dry-run --all"
+            if ((COMP_CWORD == 2)) && [[ "$cur" != -* ]]; then
+                mapfile -t COMPREPLY < <(compgen -W "arm bisect status cancel run compare history" -f -X '!*.csv' -- "$cur")
+                return 0
+            fi
+            opts="-h --help --json --markdown --baseline-label --candidate-label --stutter-factor --save --appid --label --env-flags --limit --preset --label-a --env-a --label-b --env-b --allow-anticheat --dry-run --all"
             ;;
         rules)
             if ((COMP_CWORD == 2)); then

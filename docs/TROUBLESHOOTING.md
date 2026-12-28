@@ -105,7 +105,7 @@ PROTON_FSR4_MODEL=int8_lite SAP_NO_CACHE=1 steam-auto-run --dry-run <APPID>
 - Uncertainty about using `vkBasalt` sharpening with anti-cheat active.
 
 ### Root Cause
-- **Proton / EAC compatibility:** `594650` stays on native Wayland under SAP v4.1.2's Wayland-only policy with conservative EAC-safe defaults (`USE_SAFEDX12=1`, `PROTON_NATIVE_AGS=0`, `PROTON_VKD3D_LOWLATENCY=0`, `RADV_EXPERIMENTAL` unset, `LOW_LATENCY_LAYER=0`, `USE_BLEEDING_EDGE=0`, `USE_AFMF=0`, `USE_MLFG=0`, `USE_OPTISCALER=0`).
+- **Proton / EAC compatibility:** `594650` stays on native Wayland under SAP v4.1.3's Wayland-only zero-throttle policy with conservative EAC-safe defaults (`USE_SAFEDX12=1`, `PROTON_NATIVE_AGS=0`, `PROTON_DXVK_LOWLATENCY=0`, `PROTON_VKD3D_LOWLATENCY=0`, `RADV_EXPERIMENTAL` unset, `VKD3D_CONFIG=no_descriptor_heap`, `LOW_LATENCY_LAYER=0`, `USE_BLEEDING_EDGE=0`, `USE_AFMF=0`, `USE_MLFG=0`, `USE_OPTISCALER=0`).
 - **Built-in binaural audio:** Hunt: Showdown 1896 ships **CrySpatial** built-in binaural audio. Enabling Proton-CachyOS Steam Audio (`PROTON_SPATIAL_SOUND=1` / `WINE_SPATIAL_SOUND=1`) on top causes double-HRTF distortion.
 - **Anti-cheat post-processing caveat:** Post-processing layers such as ReShade/vkBasalt carry Crytek/EAC policy caveats, so sharpening stays off (`USE_SHARPEN=0`) by default on `594650`.
 
@@ -166,6 +166,7 @@ grep -E '^(effects|depthCapture|enableOnLaunch|toggleKey)' ~/.config/vkBasalt/pr
 ### Root Cause
 - In KDE Plasma 6 Display Configuration, **SDR brightness** controls only the white level of sRGB/SDR content (desktop windows, browsers, Steam UI), whereas **Peak brightness** reports the display's HDR metadata ceiling (in nits) to games and compositors. Setting SDR brightness too high washes out desktop contrast; confusing it with Peak brightness causes clipped highlights in games.
 - **Decoupled desktop HDR switching (v4.1.2+):** `AUTO_HDR_SWITCH=0|1` (default `0`) controls ONLY whether `kscreen-doctor` toggles desktop HDR on launch/exit; it NEVER blocks `DXVK_HDR=1` when desktop HDR is already enabled. Use `HDR_MODE=auto|on|off` (default `auto`) or `DXVK_NO_HDR=1` to control per-game HDR.
+- **Cross-game ~56 FPS capping diagnostics (v4.1.3+):** SAP protects `machine.db` from headless display-probe poisoning (falling back to the last valid snapshot or `kwinoutputconfig.json`), skips automatic VRR capping on unprobed `0x0` displays, demotes both `PROTON_DXVK_LOWLATENCY` / `DXVK_FRAME_PACE=low-latency-vrr` and `PROTON_VKD3D_LOWLATENCY` to explicit opt-in (`USE_DXVK_LOWLATENCY=1`, `USE_VKD3D_LOWLATENCY=1`), and supports `VRR_CAP=0` / `VRR_CAP=off`, `SAP_MINIMAL=1`, and `sap bench bisect <APPID>` (including `--preset hdr-on-vs-off`). Run `sap doctor` for the full Perf / Wayland Refresh Audit.
 
 ### Diagnosis
 ```bash

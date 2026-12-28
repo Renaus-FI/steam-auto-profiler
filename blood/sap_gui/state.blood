@@ -184,6 +184,8 @@ pub enum GuiMsg {
     ToggleAutoBackup
     ToggleOptiScaler
     ToggleLowLatency
+    ToggleDxvkLowLatency
+    ToggleMinimal
     ToggleSpatialAudio
     ToggleSafeBaseline
     ResetRecovery

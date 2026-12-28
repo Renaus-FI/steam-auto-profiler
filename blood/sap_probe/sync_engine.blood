@@ -128,6 +128,7 @@ pub fn load_profile_overrides(
     // 3. Explicit caller shell environment overrides (complete list).
     let caller_keys = [
         "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND",
+        "SAP_MINIMAL", "MINIMAL_MODE", "USE_MINIMAL",
         "HDR_MODE", "USE_HDR", "DXVK_HDR", "DXVK_NO_HDR", "AUTO_HDR_SWITCH",
         "PROTON_VKD3D_LOWLATENCY", "USE_VKD3D_LOWLATENCY", "VKD3D_LOW_LATENCY_OFFSET",
         "PROTON_DXVK_LOWLATENCY", "USE_DXVK_LOWLATENCY",
@@ -486,6 +487,49 @@ pub fn sync_machine_db(
     let xdg_sess = sap_core.to_ascii_lower(std.sys.Env.var_non_empty("XDG_SESSION_TYPE") ?? "wayland")
     let gs_sess = (std.sys.Env.var("GAMESCOPE_WAYLAND_DISPLAY") ?? "") != ""
 
+    // Preserve previous valid display & audio facts when sync runs headless (e.g., runuser/TTY/DPMS off).
+    let prev_mf_opt = (try sap_db.load_machine_facts()).ok() ?? .None
+    let eff_disp = disp_res.clone()
+    if eff_disp.output.is_empty() && eff_disp.width == 0 {
+        if prev_mf_opt is .Some(prev) && (!prev.display_output.is_empty() || prev.display_width > 0) {
+            eff_disp = DisplayInfo {
+                output: prev.display_output.clone()
+                output_count: prev.display_output_count
+                width: prev.display_width
+                height: prev.display_height
+                hz: prev.display_hz
+                edid_preferred_hz: prev.display_edid_preferred_hz
+                edid_preferred_mode: prev.display_edid_preferred_mode.clone()
+                vrr_state: prev.vrr_state.clone()
+                hdr_state: prev.hdr_state.clone()
+                sdr_nits: prev.display_sdr_nits
+                peak_nits: prev.display_peak_nits
+                peak_override_nits: prev.display_peak_override_nits
+                wcg_enabled: prev.display_wcg_enabled
+            }
+        } else {
+            let cfg_disp = probe_display_with_config(paths.config_home)
+            if !cfg_disp.output.is_empty() || cfg_disp.width > 0 {
+                eff_disp = cfg_disp
+            }
+        }
+    }
+    let eff_audio = audio_res.clone()
+    if eff_audio.default_sink.is_empty() && !eff_audio.pipewire_active {
+        if prev_mf_opt is .Some(prev) && prev.pipewire_active {
+            eff_audio = AudioInfo {
+                pipewire_active: prev.pipewire_active
+                clock_rate: prev.pipewire_rate
+                clock_quantum: prev.pipewire_quantum
+                default_sink: prev.audio_sink_name.clone()
+                parent_sink: prev.audio_parent_sink.clone()
+                form_factor: prev.audio_form_factor
+                reason: prev.audio_reason.clone()
+                known_sinks: prev.known_audio_sinks.clone()
+            }
+        }
+    }
+
     let mf = sap_core.MachineFacts {
         kernel: probe_kernel_release()
         cpu_model
@@ -517,26 +561,28 @@ pub fn sync_machine_db(
         vkd3d_has_opacity_micromap: vkd3d_caps.has_opacity_micromap
         session: xdg_sess
         gamescope_session: gs_sess
-        display_output: disp_res.output
-        display_output_count: std.num.max(disp_res.output_count, 1u64)
-        display_width: disp_res.width
-        display_height: disp_res.height
-        display_hz: disp_res.hz
-        display_sdr_nits: disp_res.sdr_nits
-        display_peak_nits: disp_res.peak_nits
-        display_peak_override_nits: disp_res.peak_override_nits
-        display_wcg_enabled: disp_res.wcg_enabled
-        hdr_state: disp_res.hdr_state
-        vrr_state: disp_res.vrr_state
+        display_output: eff_disp.output
+        display_output_count: std.num.max(eff_disp.output_count, 1u64)
+        display_width: eff_disp.width
+        display_height: eff_disp.height
+        display_hz: eff_disp.hz
+        display_edid_preferred_hz: eff_disp.edid_preferred_hz
+        display_edid_preferred_mode: eff_disp.edid_preferred_mode
+        display_sdr_nits: eff_disp.sdr_nits
+        display_peak_nits: eff_disp.peak_nits
+        display_peak_override_nits: eff_disp.peak_override_nits
+        display_wcg_enabled: eff_disp.wcg_enabled
+        hdr_state: eff_disp.hdr_state
+        vrr_state: eff_disp.vrr_state
         kscreen_doctor_available: find_in_path("kscreen-doctor", paths.path_env) is .Some(_)
-        pipewire_active: audio_res.pipewire_active
-        pipewire_rate: audio_res.clock_rate
-        pipewire_quantum: audio_res.clock_quantum
-        audio_sink_name: audio_res.default_sink
-        audio_parent_sink: audio_res.parent_sink
-        audio_form_factor: audio_res.form_factor
-        audio_reason: audio_res.reason
-        known_audio_sinks: audio_res.known_sinks
+        pipewire_active: eff_audio.pipewire_active
+        pipewire_rate: eff_audio.clock_rate
+        pipewire_quantum: eff_audio.clock_quantum
+        audio_sink_name: eff_audio.default_sink
+        audio_parent_sink: eff_audio.parent_sink
+        audio_form_factor: eff_audio.form_factor
+        audio_reason: eff_audio.reason
+        known_audio_sinks: eff_audio.known_sinks
         user_alsoft_path: alsoft_path
         user_alsoft_forces_basic: alsoft_basic
         user_alsoft_forces_hrtf: alsoft_hrtf
@@ -699,6 +745,8 @@ pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) n
         mf.display_width = disp_res.width
         mf.display_height = disp_res.height
         mf.display_hz = disp_res.hz
+        mf.display_edid_preferred_hz = disp_res.edid_preferred_hz
+        mf.display_edid_preferred_mode = disp_res.edid_preferred_mode
         mf.display_sdr_nits = disp_res.sdr_nits
         mf.display_peak_nits = disp_res.peak_nits
         mf.display_peak_override_nits = disp_res.peak_override_nits
@@ -885,6 +933,7 @@ pub fn minimal_fallback_facts(paths: HostPaths, reg: sap_core.RulesRegistry) -> 
         state_home: paths.state_home.clone()
         data_home: paths.data_home.clone()
         runtime_dir: paths.runtime_dir.clone()
+        display_hz: 0
         default_shader_cache_size: "16G"
     }
     if best_gpu is .Some(g) {

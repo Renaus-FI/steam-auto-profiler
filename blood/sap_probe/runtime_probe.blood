@@ -6,7 +6,9 @@ pub struct DisplayInfo {
     pub output_count: u64 = 0
     pub width: u64 = 0
     pub height: u64 = 0
-    pub hz: u16 = 60
+    pub hz: u16 = 0
+    pub edid_preferred_hz: u16 = 0
+    pub edid_preferred_mode: str = ""
     pub vrr_state: str = "unknown"
     pub hdr_state: str = "unknown"
     pub sdr_nits: u64 = 0
@@ -92,6 +94,185 @@ pub fn probe_display() -> DisplayInfo needs { std.sys.Process } {
     info
 }
 
+/// Probe active Wayland/X11 display via kscreen-doctor -o (fallback wlr-randr),
+/// then optional read-only kwinoutputconfig.json fallback when running headless.
+pub fn probe_display_with_config(config_home: str) -> DisplayInfo needs { std.sys.Process, std.sys.Fs } {
+    let info = probe_display()
+    if (!info.output.is_empty() || info.width > 0) || config_home.is_empty() {
+        return info
+    }
+    let cfg_path = "${config_home}/kwinoutputconfig.json"
+    let txt = std.sys.Fs.read_text(cfg_path) catch { _ => return info }
+    if txt.is_empty() {
+        return info
+    }
+    let parsed = parse_kwin_output_config(txt)
+    if !parsed.output.is_empty() || parsed.width > 0 {
+        parsed
+    } else {
+        info
+    }
+}
+
+/// Pure read-only parser for KDE Plasma 6 `~/.config/kwinoutputconfig.json`.
+/// Handles both direct `mode.refreshRate` (mHz) and CVT timings (`clock * 1000 / (htotal * vtotal)`).
+pub fn parse_kwin_output_config(json_text: str) -> DisplayInfo {
+    let outputs: Vec<DisplayInfo> = []
+    let setups: Vec<Vec<(u64, bool, i64)>> = []
+    let bytes: [u8] = json_text
+    let root = std.json.Cursor.new(bytes)
+    while true {
+        let elem = root.next_elem() catch { _ => break }
+        let .Some(sec) = elem else { break }
+        let sname = sec.str_or("name", "") catch { _ => "" }
+        let data_opt = sec.opt_field("data") catch { _ => .None }
+        let .Some(data_arr) = data_opt else { continue }
+        if sname == "outputs" {
+            let arr = data_arr
+            while true {
+                let oe = arr.next_elem() catch { _ => break }
+                let .Some(obj) = oe else { break }
+                let d = DisplayInfo {}
+                d.output = obj.str_or("connectorName", "") catch { _ => "" }
+                let hdr_b = obj.bool_or("highDynamicRange", false) catch { _ => false }
+                d.hdr_state = if hdr_b { "enabled" } else { "disabled" }
+                d.vrr_state = obj.str_or("vrrPolicy", "unknown") catch { _ => "unknown" }
+                d.sdr_nits = obj.u64_or("sdrBrightness", 0) catch { _ => 0 }
+                d.peak_override_nits = obj.u64_or("maxPeakBrightnessOverride", 0) catch { _ => 0 }
+                d.wcg_enabled = obj.bool_or("wideColorGamut", false) catch { _ => false }
+                let mode_opt = obj.opt_field("mode") catch { _ => .None }
+                if mode_opt is .Some(mc) {
+                    let mw = mc.u64_or("width", 0) catch { _ => 0 }
+                    let mh = mc.u64_or("height", 0) catch { _ => 0 }
+                    let mhz_milli = mc.u64_or("refreshRate", 0) catch { _ => 0 }
+                    if mw > 0 && mh > 0 && mhz_milli > 0 {
+                        d.width = mw
+                        d.height = mh
+                        let hz_u = (mhz_milli + 500) / 1000
+                        if sap_core.check_refresh_hz(hz_u) is .Some(_) {
+                            d.hz = hz_u.to_u16()
+                        }
+                    } else {
+                        let cvt_opt = mc.opt_field("cvt") catch { _ => .None }
+                        if cvt_opt is .Some(cc) {
+                            let clock = cc.u64_or("clock", 0) catch { _ => 0 }
+                            let hd = cc.u64_or("hdisplay", 0) catch { _ => 0 }
+                            let vd = cc.u64_or("vdisplay", 0) catch { _ => 0 }
+                            let ht = cc.u64_or("htotal", 0) catch { _ => 0 }
+                            let vt = cc.u64_or("vtotal", 0) catch { _ => 0 }
+                            if hd > 0 && vd > 0 {
+                                d.width = hd
+                                d.height = vd
+                            }
+                            if clock > 0 && ht > 0 && vt > 0 {
+                                let hz_f = (clock.to_f64() * 1000.0) / (ht.to_f64() * vt.to_f64())
+                                let hz_u = (hz_f + 0.5).to_u64()
+                                if sap_core.check_refresh_hz(hz_u) is .Some(_) {
+                                    d.hz = hz_u.to_u16()
+                                }
+                            }
+                        }
+                    }
+                }
+                outputs.push(d)
+            }
+        } else if sname == "setups" {
+            let arr = data_arr
+            while true {
+                let se = arr.next_elem() catch { _ => break }
+                let .Some(sobj) = se else { break }
+                let outs_opt = sobj.opt_field("outputs") catch { _ => .None }
+                let .Some(souts) = outs_opt else { continue }
+                let entries: Vec<(u64, bool, i64)> = []
+                let oa = souts
+                while true {
+                    let item_e = oa.next_elem() catch { _ => break }
+                    let .Some(io) = item_e else { break }
+                    let en = io.bool_or("enabled", false) catch { _ => false }
+                    let idx = io.u64_or("outputIndex", 999999) catch { _ => 999999 }
+                    let prio = io.i64_or("priority", 999) catch { _ => 999 }
+                    entries.push((idx, en, prio))
+                }
+                setups.push(entries)
+            }
+        }
+    }
+    if outputs.is_empty() {
+        return DisplayInfo {}
+    }
+
+    // Prefer the most recent setup containing enabled non-Virtual outputs.
+    let si: u64 = setups.len()
+    while si > 0 {
+        si -= 1
+        let entries = setups[si]
+        let count: u64 = 0
+        let best_idx: u64 = 999999
+        let best_prio: i64 = 99999
+        for ei in 0..entries.len() {
+            let (oidx, en, prio) = entries[ei]
+            if !en || oidx >= outputs.len() { continue }
+            let cand = outputs[oidx]
+            if cand.output.starts_with("Virtual-") || cand.width == 0 || cand.hz == 0 {
+                continue
+            }
+            count += 1
+            let eff_prio = if prio >= 0 { prio } else { 999 }
+            if best_idx >= outputs.len() || eff_prio < best_prio {
+                best_idx = oidx
+                best_prio = eff_prio
+            }
+        }
+        if best_idx < outputs.len() {
+            let chosen = outputs[best_idx].clone()
+            chosen.output_count = count
+            return chosen
+        }
+    }
+
+    // Fallback: last valid non-Virtual output entry.
+    let oi: u64 = outputs.len()
+    while oi > 0 {
+        oi -= 1
+        let cand = outputs[oi]
+        if !cand.output.starts_with("Virtual-") && cand.width > 0 && cand.hz > 0 {
+            let chosen = cand.clone()
+            chosen.output_count = 1
+            return chosen
+        }
+    }
+    DisplayInfo {}
+}
+
+priv fn parse_mode_spec(tok: str) -> (u64, u64, u16, str) {
+    let body = tok.replace("*", "").replace("!", "")
+    let colon = body.find(":") catch { _ => 0 }
+    let spec = if colon > 0 && colon + 1 < body.len() {
+        body[(colon + 1)..body.len()].clone()
+    } else {
+        body
+    }
+    let width: u64 = 0
+    let height: u64 = 0
+    let hz: u16 = 0
+    if (try spec.find("@")) is .Ok(at_pos) {
+        let res = spec[0..at_pos].clone()
+        let hz_s = spec[(at_pos + 1)..spec.len()].clone()
+        if (try res.find("x")) is .Ok(xp) {
+            width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
+            height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
+        }
+        let hz_f = std.num.parse_f64(hz_s) catch { _ => 0.0 }
+        if hz_f > 0.0 {
+            let hz_u = (hz_f + 0.5).to_u64()
+            if sap_core.check_refresh_hz(hz_u) is .Some(_) {
+                hz = hz_u.to_u16()
+            }
+        }
+    }
+    (width, height, hz, spec)
+}
+
 /// Parse kscreen-doctor -o output (stripping ANSI codes).
 /// Counts all enabled outputs and picks priority 1 (or the first enabled output).
 pub fn parse_kscreen_doctor(raw: str) -> DisplayInfo {
@@ -138,27 +319,18 @@ pub fn parse_kscreen_doctor(raw: str) -> DisplayInfo {
             let tokens = line.split(" ")
             for i in 0..tokens.len() {
                 let tok = tokens[i].trim()
+                if tok.contains("!") {
+                    let (_, _, pref_hz, pref_spec) = parse_mode_spec(tok)
+                    if pref_hz > 0 {
+                        cur.edid_preferred_hz = pref_hz
+                        cur.edid_preferred_mode = pref_spec
+                    }
+                }
                 if tok.contains("*") {
-                    let body = tok.replace("*", "")
-                    let colon = body.find(":") catch { _ => 0 }
-                    let spec = if colon > 0 && colon + 1 < body.len() {
-                        body[(colon + 1)..body.len()].clone()
-                    } else {
-                        body
-                    }
-                    if (try spec.find("@")) is .Ok(at_pos) {
-                        let res = spec[0..at_pos].clone()
-                        let hz_s = spec[(at_pos + 1)..spec.len()].clone()
-                        if (try res.find("x")) is .Ok(xp) {
-                            cur.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
-                            cur.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
-                        }
-                        let hz_f = std.num.parse_f64(hz_s) catch { _ => 60.0 }
-                        let hz_u = (hz_f + 0.5).to_u64()
-                        if sap_core.check_refresh_hz(hz_u) is .Some(_) {
-                            cur.hz = hz_u.to_u16()
-                        }
-                    }
+                    let (w, h, hz, _) = parse_mode_spec(tok)
+                    if w > 0 { cur.width = w }
+                    if h > 0 { cur.height = h }
+                    if hz > 0 { cur.hz = hz }
                 }
             }
         } else if line.starts_with("Vrr:") {
@@ -924,4 +1096,269 @@ pub fn probe_lact_vr_profile() -> (bool, bool) needs { std.sys.Fs } {
     }
     let txt = std.sys.Fs.read_text(path) catch { _ => return (true, false) }
     (true, parse_lact_has_vr_profile(txt))
+}
+
+/// One read-only diagnostic check from the Perf / Wayland Refresh Audit in `sap doctor`.
+@derive(Eq, Show, std.Json)
+pub struct PerfAuditItem {
+    pub check: str
+    pub status: str
+    pub detail: str
+    pub hint: str = ""
+}
+
+/// Parse `[Compositing] AllowTearing=...` from `~/.config/kwinrc`.
+pub fn parse_kwinrc_allow_tearing(text: str) -> str {
+    let in_comp: bool = false
+    let lines = text.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") {
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            in_comp = line == "[Compositing]"
+            continue
+        }
+        if in_comp && line.starts_with("AllowTearing=") {
+            let val = sap_core.to_ascii_lower(line[13..line.len()].trim())
+            if val == "true" || val == "1" { return "true" }
+            if val == "false" || val == "0" { return "false" }
+        }
+    }
+    "default"
+}
+
+/// Audit one `environment.d/*.conf` file for hidden global FPS limiters or low-latency pacers.
+pub fn audit_env_d_perf_leaks(file_name: str, text: str) -> Vec<str> {
+    let leaks: Vec<str> = []
+    let lines = text.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let body = if line.starts_with("export ") { line[7..line.len()].trim() } else { line }
+        let eq = body.find("=") catch { _ => continue }
+        let k = body[0..eq].trim()
+        let v = sap_core.unquote_env_value(body[(eq + 1)..body.len()].trim())
+        let low = sap_core.to_ascii_lower(v)
+        match k {
+            "DXVK_FRAME_PACE" | "DXVK_FRAME_RATE" | "VKD3D_FRAME_RATE" | "fps_limit" | "vsync" => {
+                if !low.is_empty() && low != "0" && low != "off" && low != "none" {
+                    leaks.push("${file_name}:${k}=${v}")
+                }
+            }
+            "PROTON_DXVK_LOWLATENCY" | "PROTON_VKD3D_LOWLATENCY" => {
+                if low == "1" || low == "true" || low == "on" || low == "yes" {
+                    leaks.push("${file_name}:${k}=${v}")
+                }
+            }
+            "VRR_CAP" => {
+                let n = std.num.parse_u64(v) catch { _ => 0 }
+                if n > 0 && n < 90 {
+                    leaks.push("${file_name}:VRR_CAP=${v}")
+                }
+            }
+            _ => ()
+        }
+    }
+    leaks
+}
+
+/// Audit `~/.config/MangoHud/MangoHud.conf` for hidden global frame limiters or V-Sync overrides.
+pub fn audit_mangohud_conf_leaks(text: str) -> Vec<str> {
+    let leaks: Vec<str> = []
+    let lines = text.replace("\r\n", "\n").split("\n")
+    for raw in move lines {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with(";") { continue }
+        let eq = line.find("=") catch { _ => continue }
+        let k = sap_core.to_ascii_lower(line[0..eq].trim())
+        let v = line[(eq + 1)..line.len()].trim()
+        let low = sap_core.to_ascii_lower(v)
+        if k == "fps_limit" && !low.is_empty() && low != "0" {
+            leaks.push("MangoHud.conf:fps_limit=${v}")
+        } else if (k == "vsync" || k == "gl_vsync") && !low.is_empty() && low != "-1" && low != "0" {
+            leaks.push("MangoHud.conf:${k}=${v}")
+        }
+    }
+    leaks
+}
+
+priv fn probe_gpu_dpm_level(gpu_pci_device: str) -> str needs { std.sys.Fs } {
+    let cards = std.sys.Fs.list("/sys/class/drm") catch { _ => return "" }
+    let fallback = ""
+    for i in 0..cards.len() {
+        let name = cards[i].name
+        if !name.starts_with("card") || name.contains("-") { continue }
+        let dpm_p = "/sys/class/drm/${name}/device/power_dpm_force_performance_level"
+        if !(std.sys.Fs.exists(dpm_p) catch { _ => false }) { continue }
+        let val = read_trimmed(dpm_p)
+        if val.is_empty() { continue }
+        if !gpu_pci_device.is_empty() {
+            let dev_id = sap_core.to_ascii_lower(read_trimmed("/sys/class/drm/${name}/device/device").replace("0x", ""))
+            if dev_id == sap_core.to_ascii_lower(gpu_pci_device) {
+                return val
+            }
+        }
+        if fallback.is_empty() {
+            fallback = val
+        }
+    }
+    fallback
+}
+
+/// Run the read-only systemic performance & Wayland refresh audit for `sap doctor`.
+pub fn probe_perf_audit(paths: HostPaths, mf: sap_core.MachineFacts) -> Vec<PerfAuditItem> needs { std.sys.Fs, std.sys.Process } {
+    let items: Vec<PerfAuditItem> = []
+
+    // 1. Display refresh rate & EDID preferred-mode trap.
+    if mf.display_output.is_empty() && mf.display_width == 0 {
+        items.push(PerfAuditItem {
+            check: "display_refresh_edid"
+            status: "WARN"
+            detail: "Display unprobed (0x0@${mf.display_hz}Hz); machine.db lacks active mode"
+            hint: "Run 'sap db sync --force' from an active graphical session (unprobed-display VRR guard prevents 56 FPS capping)"
+        })
+    } else if mf.display_edid_preferred_hz > 0 && mf.display_hz > mf.display_edid_preferred_hz + 5 {
+        let pref_lbl = if !mf.display_edid_preferred_mode.is_empty() {
+            "${mf.display_edid_preferred_mode} (${mf.display_edid_preferred_hz}Hz)"
+        } else {
+            "${mf.display_edid_preferred_hz}Hz"
+        }
+        items.push(PerfAuditItem {
+            check: "display_refresh_edid"
+            status: "WARN"
+            detail: "Active ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz != EDID preferred ${pref_lbl}"
+            hint: "Keep PROTON_DXVK_LOWLATENCY=0 (SAP v4.1.3 default) or explicit VRR_CAP so Wayland/DXVK pacers never cap to ${mf.display_edid_preferred_hz}Hz"
+        })
+    } else {
+        items.push(PerfAuditItem {
+            check: "display_refresh_edid"
+            status: "OK"
+            detail: "${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz (no EDID mismatch detected)"
+            hint: ""
+        })
+    }
+
+    // 2. Legacy headless pacman hook check (read-only).
+    let hook_path = "/etc/pacman.d/hooks/96-sap-db-sync.hook"
+    if std.sys.Fs.exists(hook_path) catch { _ => false } {
+        items.push(PerfAuditItem {
+            check: "headless_pacman_hook"
+            status: "WARN"
+            detail: "Legacy root hook ${hook_path} runs headless without WAYLAND_DISPLAY (redundant with sap-db-sync.path; SAP v4.1.3 guards machine.db)"
+            hint: "Optional cleanup: sudo rm ${hook_path}"
+        })
+    } else {
+        items.push(PerfAuditItem {
+            check: "headless_pacman_hook"
+            status: "OK"
+            detail: "No legacy headless pacman sync hook present"
+            hint: ""
+        })
+    }
+
+    // 3. KWin Wayland VRR / AllowTearing / wp_commit_timing_manager_v1 audit.
+    let kwinrc = std.sys.Fs.read_text("${paths.config_home}/kwinrc") catch { _ => "" }
+    let tearing = parse_kwinrc_allow_tearing(kwinrc)
+    let ct_status = if find_in_path("wayland-info", paths.path_env) is .Some(_) {
+        let wi = run_cmd_capture("wayland-info", [], 2)
+        if wi.is_empty() {
+            "unavailable"
+        } else if wi.contains("wp_commit_timing_manager_v1") {
+            "present"
+        } else {
+            "absent"
+        }
+    } else {
+        "wayland-info-missing"
+    }
+    if mf.vrr_state == "Automatic" {
+        items.push(PerfAuditItem {
+            check: "kwin_wayland_vrr"
+            status: "WARN"
+            detail: "VRR=Automatic | AllowTearing=${tearing} | commit-timing-v1=${ct_status}"
+            hint: "If fullscreen Wayland games miss VRR/direct scanout, try Adaptive Sync = Always in KDE Display Settings; keep PROTON_DXVK_LOWLATENCY=0 when commit-timing-v1 is absent"
+        })
+    } else {
+        items.push(PerfAuditItem {
+            check: "kwin_wayland_vrr"
+            status: "OK"
+            detail: "VRR=${mf.vrr_state} | AllowTearing=${tearing} | commit-timing-v1=${ct_status}"
+            hint: ""
+        })
+    }
+
+    // 4. Global environment.d & MangoHud.conf leak audit (read-only).
+    let leaks: Vec<str> = []
+    let ed_dir = "${paths.config_home}/environment.d"
+    let ed_files = std.sys.Fs.list(ed_dir) catch { _ => [] }
+    for ei in 0..ed_files.len() {
+        let fn_name = ed_files[ei].name
+        if !fn_name.ends_with(".conf") { continue }
+        let txt = std.sys.Fs.read_text("${ed_dir}/${fn_name}") catch { _ => continue }
+        let found = audit_env_d_perf_leaks(fn_name, txt)
+        for fi in 0..found.len() { leaks.push(found[fi].clone()) }
+    }
+    let mh_path = "${paths.config_home}/MangoHud/MangoHud.conf"
+    if std.sys.Fs.exists(mh_path) catch { _ => false } {
+        let mh_txt = std.sys.Fs.read_text(mh_path) catch { _ => "" }
+        let found_mh = audit_mangohud_conf_leaks(mh_txt)
+        for fi in 0..found_mh.len() { leaks.push(found_mh[fi].clone()) }
+    }
+    if leaks.is_empty() {
+        items.push(PerfAuditItem {
+            check: "global_env_mangohud"
+            status: "OK"
+            detail: "No hidden fps_limit, vsync, DXVK_FRAME_PACE, or low-latency pacer leaks in environment.d or MangoHud.conf"
+            hint: ""
+        })
+    } else {
+        items.push(PerfAuditItem {
+            check: "global_env_mangohud"
+            status: "WARN"
+            detail: "Global cap/pacer override(s) detected: ${std.text.join(leaks, ", ")}"
+            hint: "Remove unintended frame limiters/pacers from environment.d or MangoHud.conf (or test with SAP_MINIMAL=1)"
+        })
+    }
+
+    // 5. GPU DPM & power profile audit (read-only).
+    let dpm = probe_gpu_dpm_level(mf.gpu_pci_device)
+    let pp = if find_in_path("powerprofilesctl", paths.path_env) is .Some(_) {
+        run_cmd_capture("powerprofilesctl", ["get"], 2).trim()
+    } else {
+        ""
+    }
+    let dpm_lbl = if dpm.is_empty() { "n/a" } else { dpm.clone() }
+    let pp_lbl = if pp.is_empty() { "n/a" } else { pp.clone() }
+    if sap_core.to_ascii_lower(dpm) == "low" || sap_core.to_ascii_lower(pp) == "power-saver" {
+        items.push(PerfAuditItem {
+            check: "gpu_power_profile"
+            status: "WARN"
+            detail: "GPU dpm=${dpm_lbl} | power-profile=${pp_lbl}"
+            hint: "powerprofilesctl set performance"
+        })
+    } else {
+        items.push(PerfAuditItem {
+            check: "gpu_power_profile"
+            status: "OK"
+            detail: "GPU dpm=${dpm_lbl} | power-profile=${pp_lbl}"
+            hint: ""
+        })
+    }
+
+    // 6. Proton currency info (offline-safe).
+    let p_desc = if mf.proton_flavor.is_empty() {
+        "none detected"
+    } else {
+        "${mf.proton_flavor} (${mf.proton_version})"
+    }
+    items.push(PerfAuditItem {
+        check: "proton_currency"
+        status: "INFO"
+        detail: "Active Proton: ${p_desc}"
+        hint: "Run 'sap proton-update --check' to compare against the latest CachyOS/proton-cachyos release"
+    })
+
+    items
 }

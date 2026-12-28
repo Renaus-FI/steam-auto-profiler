@@ -341,7 +341,7 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
                             ui.kit.button(mut v, "ths", "Mon HDR Switch: ${sap_core.monitor_hdr_switch_label(tog.auto_hdr_switch)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.auto_hdr_switch == .On { .Primary } else { .Secondary } }, .Dark, .ToggleMonitorHdrSwitch)
                             ui.kit.button(mut v, "tu", "FSR4: ${sap_core.tri_label(tog.fsr4)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4 != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleFsr4)
                             ui.kit.button(mut v, "tfm", "FSR4M: ${sap_core.fsr4_model_label(tog.fsr4_model)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4_model != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleFsr4Model)
-                            ui.kit.button(mut v, "tm", "MLFG: ${sap_core.tri_label(tog.mlfg)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.mlfg != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleMlfg)
+                            ui.kit.button(mut v, "tm", "MLFG: ${sap_core.mlfg_toggle_label(tog.mlfg, item.row.has_anticheat != 0)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.mlfg == .On && item.row.has_anticheat == 0 { .Primary } else { .Secondary }, disabled: item.row.has_anticheat != 0 }, .Dark, .ToggleMlfg)
                         }
                         v.row("t_row2", ui.Box { gap: 6.0 }) { mut v =>
                             ui.kit.button(mut v, "tl", "LL: ${sap_core.tri_label(tog.low_latency)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.low_latency != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleLowLatency)
@@ -357,6 +357,10 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
                                 ui.kit.button(mut v, "top", "OptiScaler: ${sap_core.tri_label(tog.optiscaler_preset)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.optiscaler_preset != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleOptiScaler)
                             }
                             ui.kit.button(mut v, "tb", "Safe: ${sap_core.tri_label(tog.safe_baseline)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.safe_baseline != .Auto { .Danger } else { .Secondary } }, .Dark, .ToggleSafeBaseline)
+                        }
+                        v.row("t_row4", ui.Box { gap: 6.0 }) { mut v =>
+                            ui.kit.button(mut v, "tmin", "Minimal: ${sap_core.minimal_toggle_label(tog.minimal_mode)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.minimal_mode == .On { .Primary } else { .Secondary } }, .Dark, .ToggleMinimal)
+                            ui.kit.button(mut v, "tdll", "DXVK LL: ${sap_core.dxvk_ll_toggle_label(tog.dxvk_low_latency)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.dxvk_low_latency == .On { .Primary } else { .Secondary } }, .Dark, .ToggleDxvkLowLatency)
                             ui.kit.button(mut v, "trr", tr(s.lang, "btn_reset_recovery"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost, disabled: s.demo_mode }, .Dark, .ResetRecovery)
                             ui.kit.button(mut v, "trp", tr(s.lang, "btn_reset_profile"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ResetProfile)
                         }
@@ -589,6 +593,8 @@ priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
         "backup" => s.games[idx].toggles.auto_save_backup = sap_core.cycle_tri(s.games[idx].toggles.auto_save_backup)
         "optiscaler" => s.games[idx].toggles.optiscaler_preset = sap_core.cycle_tri(s.games[idx].toggles.optiscaler_preset)
         "ll" => s.games[idx].toggles.low_latency = sap_core.cycle_tri(s.games[idx].toggles.low_latency)
+        "dxvk_ll" => s.games[idx].toggles.dxvk_low_latency = sap_core.cycle_tri(s.games[idx].toggles.dxvk_low_latency)
+        "minimal" => s.games[idx].toggles.minimal_mode = sap_core.cycle_minimal(s.games[idx].toggles.minimal_mode)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
@@ -663,6 +669,8 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .ToggleAutoBackup => apply_toggle_and_queue(mut s, "backup")
         .ToggleOptiScaler => apply_toggle_and_queue(mut s, "optiscaler")
         .ToggleLowLatency => apply_toggle_and_queue(mut s, "ll")
+        .ToggleDxvkLowLatency => apply_toggle_and_queue(mut s, "dxvk_ll")
+        .ToggleMinimal => apply_toggle_and_queue(mut s, "minimal")
         .ToggleSpatialAudio => apply_toggle_and_queue(mut s, "spatial")
         .ToggleSafeBaseline => apply_toggle_and_queue(mut s, "safe")
         .ResetRecovery => {

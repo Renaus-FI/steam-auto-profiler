@@ -314,3 +314,43 @@ fi
         assert r_live.stdout.contains("*** p<0.001")
     }
 }
+
+test "bench: --preset matrix and sap bench bisect arm/cancel cleanly" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-bench-preset")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [])
+
+        // Unknown preset fails cleanly with exit 2.
+        let r_bad = t_run_proc(sap_bin, ["bench", "arm", "1091500", "--preset", "no-such-preset"], .Some(env.clone()))
+        assert t_exit_code(r_bad) == 2
+
+        let presets = ["minimal-vs-full", "hdr-on-vs-off", "wayland-vs-xwayland", "pacers", "wayland-55fps"]
+        for i in 0..presets.len() {
+            let r_arm = t_run_proc(sap_bin, ["bench", "arm", "1091500", "--preset", presets[i].clone(), "--json"], .Some(env.clone()))
+            assert t_exit_code(r_arm) == 0
+            if presets[i] == "hdr-on-vs-off" {
+                assert r_arm.stdout.contains("HDR_MODE=off")
+                assert r_arm.stdout.contains("HDR_MODE=on")
+            }
+            let r_st = t_run_proc(sap_bin, ["bench", "status", "1091500", "--json"], .Some(env.clone()))
+            assert t_exit_code(r_st) == 0
+            assert r_st.stdout.contains("armed_a")
+            let r_cn = t_run_proc(sap_bin, ["bench", "cancel", "1091500", "--json"], .Some(env.clone()))
+            assert t_exit_code(r_cn) == 0
+        }
+
+        // Anti-cheat bisect requires --allow-anticheat.
+        let r_bis_ref = t_run_proc(sap_bin, ["bench", "bisect", "393380"], .Some(env.clone()))
+        assert t_exit_code(r_bis_ref) == 2
+        let r_bis_ok = t_run_proc(sap_bin, ["bench", "bisect", "393380", "--allow-anticheat"], .Some(env.clone()))
+        assert t_exit_code(r_bis_ok) == 0
+        assert r_bis_ok.stdout.contains("SAP_MINIMAL=1")
+        assert r_bis_ok.stdout.contains("wayland-vs-xwayland")
+        let r_cn2 = t_run_proc(sap_bin, ["bench", "cancel", "393380"], .Some(env))
+        assert t_exit_code(r_cn2) == 0
+    }
+}

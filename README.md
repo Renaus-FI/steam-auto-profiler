@@ -1,6 +1,6 @@
 <div align="center">
 
-# SAP v4.1.2 — Steam Auto-Profiler
+# SAP v4.1.3 — Steam Auto-Profiler
 
 **100% Pure Blood (Zero Python) ~1.0ms Steam & Proton launch orchestrator, ETag-cached game intelligence DB (`machine.db` v2, 19 tables), Steam-native A/B bench with Welch's t-test, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
 
@@ -18,7 +18,7 @@
 
 </div>
 
-**SAP v4.1.2 (`SAP — Steam Auto-Profiler`)** upgrades the workspace to **Blood `0.0.25`** with a strict **Wayland-Only architecture** (zero automatic XWayland fallbacks; explicit shell `PROTON_ENABLE_WAYLAND=0` diagnostic override only), decoupled game HDR (`HDR_MODE=auto|on|off` vs `AUTO_HDR_SWITCH=0|1`), strict shell-override precedence with zero macro clashes, **~1.0 ms** warm Steam launch overhead, CLI ↔ `sap-gui` / `sap tui` single-source-of-truth parity, Profile Hygiene Audit + `sap profiles migrate`, and **3 formal `pkg/verify` models with 8 `verify.breaks` mutation gates**.
+**SAP v4.1.3 (`SAP — Steam Auto-Profiler`)** upgrades the workspace to **Blood `0.0.25`** with a strict **Wayland-Only architecture** (zero automatic XWayland fallbacks; explicit shell `PROTON_ENABLE_WAYLAND=0` diagnostic override only), zero-throttle lean defaults (`PROTON_DXVK_LOWLATENCY` and `PROTON_VKD3D_LOWLATENCY` opt-in only, headless display-poisoning protection, unprobed-display VRR guard), `SAP_MINIMAL=1` clean isolation mode, decoupled game HDR (`HDR_MODE=auto|on|off` vs `AUTO_HDR_SWITCH=0|1`), strict shell-override precedence with zero macro clashes, **~1.0 ms** warm Steam launch overhead, CLI ↔ `sap-gui` / `sap tui` single-source-of-truth parity, `sap doctor` Perf / Wayland Refresh Audit + Profile Hygiene Audit + `sap profiles migrate`, `sap bench bisect` / `--preset` A/B bisector (including `hdr-on-vs-off`), and **3 formal `pkg/verify` models with 11 `verify.breaks` mutation gates**.
 - **`sap`** — ultra-fast multi-call core CLI linking **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/`pkg/image`/libsqlite3 bloat, 100% offline warm path).
 - **`sap-gui`** — dedicated native **Vulkan GPU GUI** built with Blood `pkg/ui` + `pkg/image` + `wgpu-native v29` (EN + RU, 4 views), launched automatically by `sap ui` with seamless fallback to the native terminal UI `sap tui`.
 
@@ -59,7 +59,7 @@ Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --
 | `sap db sync --force` / warm / `--online` | 1051 ms / — / — | **1096 ms / 55 ms / 923 ms** | Includes VKD3D 3.2+ DLL scan + ETag `304-cached` |
 | `sap` dynamic libs (`ldd`) | `libc.so.6`, `libm.so.6` | **`libc.so.6`, `libm.so.6` only** | `pkg/ui` & `pkg/image` isolated to `sap-gui` |
 | Python files in repository | 0 files | **0 files** | 100% Pure Blood + POSIX shims |
-| Formal verification | 2 models, 3 `verify.breaks` | **3 models, 8 `verify.breaks`** | + Wayland-only, HDR, override & macro gates |
+| Formal verification | 2 models, 3 `verify.breaks` | **3 models, 11 `verify.breaks`** | + silent pacer, minimal mode & unprobed 56 FPS gates |
 
 ---
 
@@ -67,7 +67,7 @@ Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --
 
 `sap ui` launches the dedicated native **Vulkan GPU GUI (`sap-gui`)** when a graphical session is active, and falls back seamlessly to the upgraded native Blood terminal UI **`sap tui`** (EN + RU, Game Intelligence badges, `[o]` online catalog sync, `bench_runs`, `storage_prefixes`):
 
-![SAP v4.1.2 Native Vulkan GUI (Blood pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
+![SAP v4.1.3 Native Vulkan GUI (Blood pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
 
 ---
 

@@ -1,8 +1,8 @@
-# SAP v4.1.2 — Steam Auto-Profiler User Guide (English)
+# SAP v4.1.3 — Steam Auto-Profiler User Guide (English)
 
 > Russian edition: [Руководство пользователя (RU)](i18n/cis/USER_GUIDE.ru.md) · Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Troubleshooting: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · FAQ: [FAQ.md](FAQ.md)
 
-**SAP v4.1.2 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2, 19 tables), Steam-native A/B benchmark orchestrator with Welch's t-test, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
+**SAP v4.1.3 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2, 19 tables), Steam-native A/B benchmark orchestrator with Welch's t-test and `--preset` / `bisect` workflows, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
 
 Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%`**. All legacy aliases (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) remain supported via `argv[0]` symlinks to `sap`, and `sap sync --migrate-to-sap` migrates existing Steam configs cleanly while Steam is closed.
 

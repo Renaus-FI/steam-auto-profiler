@@ -26,6 +26,8 @@ Output: 1 DP-1 uuid-123
     assert d.width == 3440
     assert d.height == 1440
     assert d.hz == 240
+    assert d.edid_preferred_hz == 60
+    assert d.edid_preferred_mode == "3440x1440@59.97"
     assert d.hdr_state == "enabled"
     assert d.vrr_state == "Automatic"
     assert d.sdr_nits == 220
@@ -106,4 +108,82 @@ test "OpenAL Soft and LACT YAML parsers detect HRTF, basic, pipewire, and VR pro
     let lact_no_vr = "version: 7\ncurrent_profile: null\n"
     assert parse_lact_has_vr_profile(lact_with_vr)
     assert !parse_lact_has_vr_profile(lact_no_vr)
+}
+
+test "parse_kwin_output_config handles CVT and direct refreshRate while skipping Virtual outputs" {
+    let sample = r#"[
+        {
+            "name": "outputs",
+            "data": [
+                {
+                    "connectorName": "DP-1",
+                    "highDynamicRange": false,
+                    "vrrPolicy": "Automatic",
+                    "mode": { "width": 3440, "height": 1440, "refreshRate": 144001 }
+                },
+                {
+                    "connectorName": "Virtual-test-capture",
+                    "highDynamicRange": false,
+                    "mode": { "width": 1920, "height": 1080, "refreshRate": 60000 }
+                },
+                {
+                    "connectorName": "DP-1",
+                    "highDynamicRange": true,
+                    "sdrBrightness": 340,
+                    "maxPeakBrightnessOverride": 465,
+                    "wideColorGamut": true,
+                    "vrrPolicy": "Automatic",
+                    "mode": {
+                        "cvt": { "clock": 1347750, "hdisplay": 3440, "htotal": 3600, "vdisplay": 1440, "vtotal": 1560 }
+                    }
+                }
+            ]
+        },
+        {
+            "name": "setups",
+            "data": [
+                { "outputs": [ { "enabled": true, "outputIndex": 0, "priority": 1 } ] },
+                { "outputs": [ { "enabled": true, "outputIndex": 2, "priority": 1 }, { "enabled": true, "outputIndex": 1, "priority": 2 } ] }
+            ]
+        }
+    ]"#
+    let d = parse_kwin_output_config(sample)
+    assert d.output == "DP-1"
+    assert d.width == 3440
+    assert d.height == 1440
+    assert d.hz == 240
+    assert d.output_count == 1
+    assert d.hdr_state == "enabled"
+    assert d.vrr_state == "Automatic"
+    assert d.sdr_nits == 340
+    assert d.peak_override_nits == 465
+    assert d.wcg_enabled
+
+    let direct_only = r#"[
+        { "name": "outputs", "data": [ { "connectorName": "HDMI-A-1", "highDynamicRange": false, "mode": { "width": 2560, "height": 1440, "refreshRate": 144001 } } ] },
+        { "name": "setups", "data": [ { "outputs": [ { "enabled": true, "outputIndex": 0, "priority": 1 } ] } ] }
+    ]"#
+    let d2 = parse_kwin_output_config(direct_only)
+    assert d2.output == "HDMI-A-1"
+    assert d2.hz == 144
+    assert d2.hdr_state == "disabled"
+    assert (DisplayInfo {}).hz == 0
+}
+
+test "perf audit helpers detect AllowTearing, env.d pacer leaks, and MangoHud caps" {
+    assert parse_kwinrc_allow_tearing("[Compositing]\nAllowTearing=true\n") == "true"
+    assert parse_kwinrc_allow_tearing("[Wayland]\nAllowTearing=true\n") == "default"
+
+    let leaks = audit_env_d_perf_leaks("gaming.conf", "# fps_limit=60\nVRR_MINUS_MARGIN=1\nPROTON_DXVK_LOWLATENCY=1\nDXVK_FRAME_PACE=low-latency-vrr\nVRR_CAP=56\n")
+    assert leaks.len() == 3
+    assert sap_core.vec_has_str(leaks.view_of(), "gaming.conf:PROTON_DXVK_LOWLATENCY=1")
+    assert sap_core.vec_has_str(leaks.view_of(), "gaming.conf:DXVK_FRAME_PACE=low-latency-vrr")
+    assert sap_core.vec_has_str(leaks.view_of(), "gaming.conf:VRR_CAP=56")
+
+    let clean = audit_env_d_perf_leaks("gaming.conf", "PROTON_ENABLE_WAYLAND=1\nVRR_MINUS_MARGIN=1\n")
+    assert clean.is_empty()
+
+    let mh = audit_mangohud_conf_leaks("# comment\nfps_limit=60\nvsync=2\n")
+    assert mh.len() == 2
+    assert audit_mangohud_conf_leaks("fps_limit=0\nvsync=0\n").is_empty()
 }

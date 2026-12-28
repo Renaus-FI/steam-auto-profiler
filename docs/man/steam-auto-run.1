@@ -100,10 +100,29 @@ Open the interactive pre-launch checklist dialog on demand.
 Run silently with zero popups (default:
 .BR 1 ).
 .TP
-.BR VRR_CAP= \fIfps\fR
+.BR VRR_CAP= \fIfps|off\fR
 Override the calculated VRR frame cap
 .RB ( 0
-disables capping).
+or
+.B off
+omits and unsets DXVK/VKD3D frame rate limits and frame pacers).
+.TP
+.BR SAP_MINIMAL=1
+Clean Wayland-only minimal mode (alias:
+.BR MINIMAL_MODE=1 ):
+exports native Wayland + optional HDR core only, with zero frame pacers,
+zero FPS limiters, zero
+.BR VKD3D_CONFIG ,
+and zero
+.B RADV_EXPERIMENTAL
+overrides.
+.TP
+.BR USE_DXVK_LOWLATENCY=1
+Explicit opt-in for the
+.B dxvk\-low\-latency
+fork and
+.B DXVK_FRAME_PACE=low\-latency\-vrr
+(disabled by default in SAP v4.1.3).
 .TP
 .BR VRR_MINUS_MARGIN=1
 Enable an optional 6% VRR safety margin.

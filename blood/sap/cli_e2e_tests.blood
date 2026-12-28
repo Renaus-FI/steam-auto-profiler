@@ -2,7 +2,7 @@ namespace sap
 
 // End-to-end CLI tests for compiled `sap`, `sap-gui`, and bin/* shims (ported from tests/test_sap_cli.py + v4 checks).
 
-test "cli: help, version 4.1.2, validate-rules, and ui/gui checks" {
+test "cli: help, version 4.1.3, validate-rules, and ui/gui checks" {
     provide { std.sys.Host } {
         let root = t_repo_root()
         let sap_bin = "${root}/build/sap"
@@ -15,7 +15,7 @@ test "cli: help, version 4.1.2, validate-rules, and ui/gui checks" {
 
         let r_ver = t_run_proc(sap_bin, ["version"], .None)
         assert t_exit_code(r_ver) == 0
-        assert r_ver.stdout.contains("sap 4.1.2")
+        assert r_ver.stdout.contains("sap 4.1.3")
 
         let r_val = t_run_proc(sap_bin, ["--validate-rules", "${root}/share/rules.json", "${root}/schemas/rules.schema.json"], .None)
         assert t_exit_code(r_val) == 0
@@ -32,14 +32,14 @@ test "cli: help, version 4.1.2, validate-rules, and ui/gui checks" {
         assert t_exit_code(r_uichk) == 0
         let uc = std.json.Cursor.new(r_uichk.stdout)
         assert (uc.bool_or("ok", false)?)
-        assert (uc.str_or("version", "")?) == "4.1.2"
+        assert (uc.str_or("version", "")?) == "4.1.3"
         assert (uc.str_or("active_locale", "")?) == "en"
 
         let r_gchk = t_run_proc(gui_bin, ["--check", "--lang", "en"], .None)
         assert t_exit_code(r_gchk) == 0
         let gc = std.json.Cursor.new(r_gchk.stdout)
         assert (gc.bool_or("ok", false)?)
-        assert (gc.str_or("version", "")?) == "4.1.2"
+        assert (gc.str_or("version", "")?) == "4.1.3"
         assert (gc.str_or("backend", "")?) == "sap-blood-vulkan"
 
         let r_ht = t_run_proc(gui_bin, ["--headless-test"], .None)
@@ -252,7 +252,7 @@ test "cli: db v2 warm hit, umu, sink switch, stats, recovery, doctor --fix, clea
         let r_ds = t_run_proc(sap_bin, ["doctor", "--fix", "--json"], .Some(env_same))
         assert t_exit_code(r_ds) == 0
         let ds_c = std.json.Cursor.new(r_ds.stdout)
-        assert (ds_c.str_or("version", "")?) == "4.1.2"
+        assert (ds_c.str_or("version", "")?) == "4.1.3"
         assert (ds_c.str_or("db_integrity", "")?) == "ok"
         assert (ds_c.get_field("hdr_status")?) is .Some(_)
         assert (ds_c.get_field("lact_status")?) is .Some(_)
@@ -632,5 +632,64 @@ test "cli: Wayland-only shell precedence, 5 live profile shapes, backup ignore, 
         let r_m2 = t_run_proc(sap_bin, ["profiles", "migrate", "--dry-run", "--json"], .Some(env_base))
         assert t_exit_code(r_m2) == 0
         assert (std.json.Cursor.new(r_m2.stdout).u64_or("profiles_needing_migration", 9)?) == 0
+    }
+}
+
+test "cli: v4.1.3 Squad/OW2 lean defaults, SAP_MINIMAL=1, VRR_CAP=off, and doctor perf_audit" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-v413")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env_base = t_isolated_env(dir, [])
+
+        // 1. Default Squad (393380) and Overwatch 2 (2357570) emit zero silent frame pacers and zero VKD3D_CONFIG.
+        let ids = ["393380", "2357570"]
+        for i in 0..ids.len() {
+            let r = t_run_proc(sap_bin, ["run", "--dry-run", "--json", ids[i].clone()], .Some(env_base.clone()))
+            assert t_exit_code(r) == 0
+            let cur = std.json.Cursor.new(r.stdout)
+            let ev = cur.field("env")?
+            assert (ev.str_or("PROTON_ENABLE_WAYLAND", "")?) == "1"
+            assert (ev.str_or("PROTON_DXVK_LOWLATENCY", "")?) == "0"
+            assert (ev.str_or("PROTON_VKD3D_LOWLATENCY", "")?) == "0"
+            assert (ev.get_field("DXVK_FRAME_PACE")?) is .None
+            assert (ev.get_field("VKD3D_CONFIG")?) is .None
+        }
+
+        // 2. SAP_MINIMAL=1 emits ultra-clean Wayland-only env with zero caps/pacers/VKD3D/RADV overrides.
+        let env_min = t_isolated_env(dir, [("SAP_MINIMAL", "1")])
+        let r_min = t_run_proc(sap_bin, ["run", "--dry-run", "--json", "393380"], .Some(env_min))
+        assert t_exit_code(r_min) == 0
+        let mc = std.json.Cursor.new(r_min.stdout)
+        let me = mc.field("env")?
+        assert (mc.field("features")?.bool_or("minimal_mode", false)?)
+        assert (mc.u64_or("vrr_cap", 99)?) == 0
+        assert (me.str_or("PROTON_ENABLE_WAYLAND", "")?) == "1"
+        assert (me.get_field("DXVK_FRAME_RATE")?) is .None
+        assert (me.get_field("VKD3D_FRAME_RATE")?) is .None
+        assert (me.get_field("DXVK_FRAME_PACE")?) is .None
+        assert (me.get_field("VKD3D_CONFIG")?) is .None
+        assert (me.get_field("RADV_EXPERIMENTAL")?) is .None
+
+        // 3. VRR_CAP=off unsets DXVK_FRAME_RATE and VKD3D_FRAME_RATE cleanly.
+        let env_off = t_isolated_env(dir, [("VRR_CAP", "off")])
+        let r_off = t_run_proc(sap_bin, ["run", "--dry-run", "--json", "393380"], .Some(env_off))
+        assert t_exit_code(r_off) == 0
+        let oc = std.json.Cursor.new(r_off.stdout)
+        let oe = oc.field("env")?
+        assert (oc.u64_or("vrr_cap", 99)?) == 0
+        assert (oe.get_field("DXVK_FRAME_RATE")?) is .None
+        assert (oe.get_field("VKD3D_FRAME_RATE")?) is .None
+        assert r_off.stdout.contains("\"DXVK_FRAME_RATE\"")
+        assert r_off.stdout.contains("\"VKD3D_FRAME_RATE\"")
+
+        // 4. doctor --json includes perf_audit and perf_audit_warnings.
+        let r_doc = t_run_proc(sap_bin, ["doctor", "--json"], .Some(env_base))
+        assert t_exit_code(r_doc) == 0
+        let dc = std.json.Cursor.new(r_doc.stdout)
+        assert (dc.get_field("perf_audit")?) is .Some(_)
+        assert (dc.get_field("perf_audit_warnings")?) is .Some(_)
     }
 }

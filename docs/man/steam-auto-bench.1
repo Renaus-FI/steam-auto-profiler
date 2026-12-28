@@ -1,4 +1,4 @@
-.TH STEAM\-AUTO\-BENCH 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.2" "User Commands"
+.TH STEAM\-AUTO\-BENCH 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.3" "User Commands"
 .SH NAME
 steam-auto-bench \- compare MangoHud CSV benchmarks and query machine.db history (alias for sap bench)
 .SH SYNOPSIS
@@ -60,6 +60,11 @@ Stamp display label and save run metrics into \fImachine.db\fR.
 .TP
 .BI \-\-env\-flags " FLAGS"
 Record active environment flags alongside the saved run.
+.TP
+.B \-\-preset " NAME"
+Select a built-in bisection preset in \fBarm\fR or \fBbisect\fR mode:
+\fIminimal\-vs\-full\fR, \fIhdr\-on\-vs\-off\fR, \fIwayland\-vs\-xwayland\fR,
+\fIpacers\fR, or \fIwayland\-55fps\fR.
 .TP
 .BI \-\-label\-a " LABEL"
 Label for Run A in \fBarm\fR or \fBrun\fR mode.

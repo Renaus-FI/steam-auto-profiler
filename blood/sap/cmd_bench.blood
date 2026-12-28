@@ -21,12 +21,24 @@ priv fn print_bench_help() needs { std.sys.Stdio } {
 Usage:
   sap bench [--json] [--markdown] [--baseline-label L] [--candidate-label L] [--stutter-factor F] [--save] [--appid ID] [--label L] [--env-flags FLAGS] <csv1> [csv2]
   sap bench compare [--json] [--markdown] [--baseline-label L] [--candidate-label L] <csv1> <csv2>
-  sap bench arm <APPID> --label-a <A> --env-a "<K=V ...>" --label-b <B> --env-b "<K=V ...>" [--allow-anticheat] [--json]
+  sap bench arm <APPID> [--preset <minimal-vs-full|hdr-on-vs-off|wayland-vs-xwayland|pacers|wayland-55fps>] [--label-a <A> --env-a "<K=V ...>" --label-b <B> --env-b "<K=V ...>"] [--allow-anticheat] [--json]
+  sap bench bisect <APPID> [--preset <minimal-vs-full|hdr-on-vs-off|wayland-vs-xwayland|pacers|wayland-55fps>] [--allow-anticheat] [--json]
   sap bench status [APPID] [--json]
   sap bench cancel [APPID|--all] [--json]
   sap bench run <APPID> --label-a <A> --env-a "<K=V ...>" --label-b <B> --env-b "<K=V ...>" [--allow-anticheat] [--dry-run] [--json] [--markdown] -- <cmd...>
   sap bench history [APPID] [--json] [--limit N]
 """)
+}
+
+/// Resolve a built-in A/B bisection preset to `(label_a, env_a, label_b, env_b)`.
+pub fn resolve_bench_preset(name: str) -> Option<(str, str, str, str)> {
+    match sap_core.to_ascii_lower(name.trim()) {
+        "minimal-vs-full" | "wayland-55fps" => .Some(("minimal", "SAP_MINIMAL=1", "full", "SAP_MINIMAL=0"))
+        "hdr-on-vs-off" => .Some(("hdr-off", "HDR_MODE=off DXVK_NO_HDR=1", "hdr-on", "HDR_MODE=on"))
+        "wayland-vs-xwayland" => .Some(("wayland-minimal", "PROTON_ENABLE_WAYLAND=1 SAP_MINIMAL=1", "xwayland-minimal", "PROTON_ENABLE_WAYLAND=0 SAP_MINIMAL=1"))
+        "pacers" => .Some(("no-pacers", "PROTON_DXVK_LOWLATENCY=0 PROTON_VKD3D_LOWLATENCY=0 VRR_CAP=0", "dxvk-ll-vrr", "PROTON_DXVK_LOWLATENCY=1 DXVK_FRAME_PACE=low-latency-vrr"))
+        _ => .None
+    }
 }
 
 /// Parse space-separated `K=V` env override string safely (supports quoted values).
@@ -112,6 +124,7 @@ pub fn cmd_bench(
             "--help" | "-h" | "help" => { print_bench_help(); return 0 }
             "history" => return cmd_bench_history(paths, args[1..args.len()])
             "arm" => return cmd_bench_arm(paths, reg, args[1..args.len()])
+            "bisect" => return cmd_bench_bisect(paths, reg, args[1..args.len()])
             "status" => return cmd_bench_status(paths, args[1..args.len()])
             "cancel" => return cmd_bench_cancel(paths, args[1..args.len()])
             "run" => return cmd_bench_run(paths, reg, args[1..args.len()])
@@ -262,6 +275,51 @@ pub fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core
     }
 }
 
+priv fn cmd_bench_bisect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let appid = ""
+    let preset = "minimal-vs-full"
+    let allow_ac: bool = false
+    let want_json: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap bench bisect <APPID> [--preset minimal-vs-full|hdr-on-vs-off|wayland-vs-xwayland|pacers|wayland-55fps] [--allow-anticheat] [--json]\n")
+                return 0
+            }
+            "--preset" if i + 1 < args.len() => { i += 1; preset = args[i].clone() }
+            "--allow-anticheat" => allow_ac = true
+            "--json" => want_json = true
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+    if appid.is_empty() {
+        write_stderr("sap bench bisect: numeric <APPID> is required")
+        return 2
+    }
+    if resolve_bench_preset(preset) is .None {
+        write_stderr("sap bench bisect: unknown preset '${preset}' (valid: minimal-vs-full, hdr-on-vs-off, wayland-vs-xwayland, pacers, wayland-55fps)")
+        return 2
+    }
+    let arm_args: Vec<str> = [appid.clone(), "--preset", preset.clone()]
+    if allow_ac { arm_args.push("--allow-anticheat") }
+    if want_json { arm_args.push("--json") }
+    let rc = cmd_bench_arm(paths, reg, arm_args.view_of())
+    if rc == 0 && !want_json {
+        write_stdout("Guided 4-step bisection workflow (AppID ${appid}):\n")
+        write_stdout("  1. minimal-vs-full     -> isolates whether any SAP flag costs FPS\n")
+        write_stdout("  2. hdr-on-vs-off       -> isolates DXVK_HDR / KWin HDR direct-scanout\n")
+        write_stdout("  3. wayland-vs-xwayland -> isolates winewayland.drv + KWin from SAP\n")
+        write_stdout("  4. pacers              -> tests DXVK/VKD3D low-latency pacers + VRR cap\n")
+    }
+    rc
+}
+
 priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
     let appid = ""
     let label_a = "A"
@@ -276,6 +334,18 @@ priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, a
             "--help" | "-h" => { print_bench_help(); return 0 }
             "--allow-anticheat" => allow_ac = true
             "--json" => want_json = true
+            "--preset" if i + 1 < args.len() => {
+                i += 1
+                let pname = args[i].clone()
+                let .Some((pa, ea, pb, eb)) = resolve_bench_preset(pname) else {
+                    write_stderr("sap bench arm: unknown --preset '${pname}' (valid: minimal-vs-full, hdr-on-vs-off, wayland-vs-xwayland, pacers, wayland-55fps)")
+                    return 2
+                }
+                label_a = pa
+                env_a = ea
+                label_b = pb
+                env_b = eb
+            }
             "--label-a" if i + 1 < args.len() => { i += 1; label_a = args[i].clone() }
             "--env-a" if i + 1 < args.len() => { i += 1; env_a = args[i].clone() }
             "--label-b" if i + 1 < args.len() => { i += 1; label_b = args[i].clone() }

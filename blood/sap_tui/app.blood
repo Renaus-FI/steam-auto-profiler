@@ -96,6 +96,8 @@ pub enum Msg {
     ToggleFsr4
     ToggleMlfg
     ToggleLowLatency
+    ToggleDxvkLowLatency
+    ToggleMinimal
     ToggleSpatialAudio
     ToggleSafeBaseline
     ClearSelectedRecovery
@@ -170,6 +172,12 @@ pub fn format_game_badges(item: TuiGameItem) -> str {
     }
     if item.toggles.auto_save_backup == .On {
         tags.push("[AUTO-BKP]")
+    }
+    if item.toggles.minimal_mode == .On {
+        tags.push("[MINIMAL]")
+    }
+    if item.toggles.dxvk_low_latency == .On {
+        tags.push("[DXVK-LL]")
     }
     if item.recovery_stage > 0 { tags.push("[REC:S${item.recovery_stage}]") }
     if item.has_custom { tags.push("[CUSTOM]") }
@@ -560,7 +568,7 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                                 let sel_badges = format_game_badges(item)
                                 v.divider()
                                 v.text("Badges: ${sel_badges}", .{ dim: true })
-                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.tri_label(t.mlfg)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
+                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [n]Min:${sap_core.minimal_toggle_label(t.minimal_mode)} [p]DxvkLL:${sap_core.dxvk_ll_toggle_label(t.dxvk_low_latency)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.mlfg_toggle_label(t.mlfg, item.row.has_anticheat != 0)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
                                 let explain = build_selected_explain_text(s)
                                 let elines = explain.split("\n")
                                 let elen = std.num.min(elines.len(), 8u64)
@@ -598,8 +606,8 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
         }
         let footer = tr(
             s.lang,
-            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
-            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
+            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/n/p/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
+            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/n/p/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
         )
         v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
     }
@@ -616,6 +624,8 @@ priv fn apply_profile_toggle(mut s: TuiState, which: str) -> tui.Action {
         "fsr4" => s.games[idx].toggles.fsr4 = sap_core.cycle_tri(s.games[idx].toggles.fsr4)
         "mlfg" => s.games[idx].toggles.mlfg = sap_core.cycle_tri(s.games[idx].toggles.mlfg)
         "ll" => s.games[idx].toggles.low_latency = sap_core.cycle_tri(s.games[idx].toggles.low_latency)
+        "dxvk_ll" => s.games[idx].toggles.dxvk_low_latency = sap_core.cycle_tri(s.games[idx].toggles.dxvk_low_latency)
+        "minimal" => s.games[idx].toggles.minimal_mode = sap_core.cycle_minimal(s.games[idx].toggles.minimal_mode)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
@@ -695,6 +705,8 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
         .ToggleFsr4 => apply_profile_toggle(mut s, "fsr4")
         .ToggleMlfg => apply_profile_toggle(mut s, "mlfg")
         .ToggleLowLatency => apply_profile_toggle(mut s, "ll")
+        .ToggleDxvkLowLatency => apply_profile_toggle(mut s, "dxvk_ll")
+        .ToggleMinimal => apply_profile_toggle(mut s, "minimal")
         .ToggleSpatialAudio => apply_profile_toggle(mut s, "spatial")
         .ToggleSafeBaseline => apply_profile_toggle(mut s, "safe")
         .ClearSelectedRecovery => {
@@ -827,6 +839,8 @@ pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
         if tui.matches_chord(tui.chord('u', 0), ev) || tui.matches_chord(tui.chord('U', 0), ev) { return update(mut s, .ToggleFsr4) }
         if tui.matches_chord(tui.chord('m', 0), ev) || tui.matches_chord(tui.chord('M', 0), ev) { return update(mut s, .ToggleMlfg) }
         if tui.matches_chord(tui.chord('x', 0), ev) || tui.matches_chord(tui.chord('X', 0), ev) { return update(mut s, .ToggleLowLatency) }
+        if tui.matches_chord(tui.chord('p', 0), ev) || tui.matches_chord(tui.chord('P', 0), ev) { return update(mut s, .ToggleDxvkLowLatency) }
+        if tui.matches_chord(tui.chord('n', 0), ev) || tui.matches_chord(tui.chord('N', 0), ev) { return update(mut s, .ToggleMinimal) }
         if tui.matches_chord(tui.chord('a', 0), ev) || tui.matches_chord(tui.chord('A', 0), ev) { return update(mut s, .ToggleSpatialAudio) }
         if tui.matches_chord(tui.chord('b', 0), ev) || tui.matches_chord(tui.chord('B', 0), ev) { return update(mut s, .ToggleSafeBaseline) }
         if tui.matches_chord(tui.chord('r', 0), ev) || tui.matches_chord(tui.chord('R', 0), ev) { return update(mut s, .ClearSelectedRecovery) }

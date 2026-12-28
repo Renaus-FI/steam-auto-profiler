@@ -659,6 +659,8 @@ pub struct DoctorJsonReport {
     pub profile_hygiene: Vec<sap_core.ProfileHygieneEntry> = []
     pub profile_hygiene_warnings: u64 = 0
     pub profile_ignored_files: u64 = 0
+    pub perf_audit: Vec<sap_probe.PerfAuditItem> = []
+    pub perf_audit_warnings: u64 = 0
     pub fixed_stale_recoveries: u64 = 0
     pub fixed_symlinks: u64 = 0
     pub db_integrity: str = ""
@@ -821,7 +823,28 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         }
     }
 
-    // 4. Profile Hygiene Audit (strictly read-only; ignores *.bak.*, *.tmp, dotfiles, dirs).
+    // 4. Perf / Wayland Refresh Audit (strictly read-only).
+    let perf_items = sap_probe.probe_perf_audit(paths, mf)
+    let perf_warns: u64 = 0
+    for pi in 0..perf_items.len() {
+        if perf_items[pi].status == "WARN" {
+            perf_warns += 1
+        }
+    }
+    report.perf_audit = perf_items.clone()
+    report.perf_audit_warnings = perf_warns
+    if !want_json {
+        write_stdout("--- Perf / Wayland Refresh Audit ---\n")
+        for pi in 0..perf_items.len() {
+            let it = perf_items[pi]
+            write_stdout("[${it.status}] ${it.check}: ${it.detail}\n")
+            if it.status == "WARN" && !it.hint.is_empty() {
+                write_stdout("  Hint: ${it.hint}\n")
+            }
+        }
+    }
+
+    // 5. Profile Hygiene Audit (strictly read-only; ignores *.bak.*, *.tmp, dotfiles, dirs).
     let (hygiene_entries, ignored_count) = collect_profile_hygiene(paths)
     let hyg_warns: u64 = 0
     for hi in 0..hygiene_entries.len() {

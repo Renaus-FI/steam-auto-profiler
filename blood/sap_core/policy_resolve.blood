@@ -101,9 +101,11 @@ pub fn resolve_launch_plan(
     // Recovery stage overrides (strictly Wayland-only across all stages 0..=3).
     let conservative = ov.conservative == .On || rec.stage >= 2
     let safe_baseline = ov.safe_baseline == .On || rec.stage >= 3
+    let use_minimal = ov.minimal_mode == .On
     let stage1_safe_layers = rec.stage >= 1
     plan.conservative = conservative
     plan.safe_baseline = safe_baseline
+    plan.minimal_mode = use_minimal
 
     // Display mode: Wayland-only for all non-VR Wayland-capable Proton builds.
     // XWayland is strictly limited to an explicit one-shot shell PROTON_ENABLE_WAYLAND=0 override.
@@ -171,8 +173,8 @@ pub fn resolve_launch_plan(
     let use_ntsync = m.ntsync_available && ov.no_ntsync != .On
     plan.ntsync = if use_ntsync { 1u8 } else { 0u8 }
 
-    // game-performance availability.
-    plan.game_performance = if m.game_performance_available { 1u8 } else { 0u8 }
+    // game-performance availability (skipped in SAP_MINIMAL=1 for clean isolation).
+    plan.game_performance = if m.game_performance_available && !use_minimal { 1u8 } else { 0u8 }
 
     // Bleeding-edge auto default.
     let auto_be = !is_native
@@ -184,8 +186,9 @@ pub fn resolve_launch_plan(
         && !conservative
         && !safe_baseline
         && !stage1_safe_layers
+        && !use_minimal
     let use_be = resolve_tri(ov.bleeding_edge, auto_be)
-    if is_ac || is_native || rule_no_be || conservative || safe_baseline {
+    if is_ac || is_native || rule_no_be || conservative || safe_baseline || use_minimal {
         use_be = false
     }
     plan.bleeding_edge = use_be
@@ -206,8 +209,9 @@ pub fn resolve_launch_plan(
         && !stage1_safe_layers
         && !rule_no_be
         && !is_hunt_594650
+        && !use_minimal
     let use_vk_video_decode = resolve_tri(ov.vk_video_decode, auto_vk_video_decode)
-    if !is_amd || !has_radv_video_decode || conservative || safe_baseline {
+    if !is_amd || !has_radv_video_decode || conservative || safe_baseline || use_minimal {
         use_vk_video_decode = false
     }
 
@@ -220,18 +224,19 @@ pub fn resolve_launch_plan(
         && !conservative
         && !safe_baseline
         && !stage1_safe_layers
+        && !use_minimal
     let use_transfer_queue = resolve_tri(ov.transfer_queue, auto_transfer_queue)
-    if !is_amd || conservative || safe_baseline {
+    if !is_amd || conservative || safe_baseline || use_minimal {
         use_transfer_queue = false
     }
 
-    let auto_native_antilag = is_amd && m.vk_has_anti_lag && !conservative && !safe_baseline
+    let auto_native_antilag = is_amd && m.vk_has_anti_lag && !conservative && !safe_baseline && !use_minimal
     let use_native_antilag = resolve_tri(ov.native_antilag, auto_native_antilag)
-    if !is_amd || !m.vk_has_anti_lag {
+    if !is_amd || !m.vk_has_anti_lag || use_minimal {
         use_native_antilag = false
     }
 
-    let use_radv_exp_compute = is_amd && ov.radv_exp_compute == .On && !is_ac && !conservative && !safe_baseline
+    let use_radv_exp_compute = is_amd && ov.radv_exp_compute == .On && !is_ac && !conservative && !safe_baseline && !use_minimal
 
     // Frame Generation stack (strictly opt-in, Low-Latency-First default = off).
     let use_mlfg = resolve_tri(ov.mlfg, false)
@@ -246,7 +251,7 @@ pub fn resolve_launch_plan(
     if is_ac && lsfg_requested {
         plan.guards.push("anti-cheat guard: USE_LSFG blocked on competitive/anti-cheat title")
     }
-    if is_ac || is_vr_title || rule_lock_afmf || safe_baseline || conservative {
+    if is_ac || is_vr_title || rule_lock_afmf || safe_baseline || conservative || use_minimal {
         use_mlfg = false
         use_afmf = false
         use_lsfg = false
@@ -276,11 +281,12 @@ pub fn resolve_launch_plan(
         && !conservative
         && !safe_baseline
         && !stage1_safe_layers
+        && !use_minimal
         && !is_hunt_594650
         && g.appid != "2483190"
         && g.appid != "548430"
     let use_optiscaler = resolve_tri(ov.optiscaler, auto_optiscaler)
-    if is_ac || is_native || is_vr_title || is_hunt_594650 || conservative || safe_baseline {
+    if is_ac || is_native || is_vr_title || is_hunt_594650 || conservative || safe_baseline || use_minimal {
         use_optiscaler = false
     }
     // Strict mutual exclusion: OptiScaler vs AFMF.
@@ -299,52 +305,53 @@ pub fn resolve_launch_plan(
         && !conservative
         && !safe_baseline
         && !stage1_safe_layers
+        && !use_minimal
     let use_reflex_layer = resolve_tri(ov.reflex_layer, auto_reflex_layer)
-    if m.gpu_is_rdna4 || is_ac || is_native || any_fg || conservative || safe_baseline {
+    if m.gpu_is_rdna4 || is_ac || is_native || any_fg || conservative || safe_baseline || use_minimal {
         use_reflex_layer = false
     }
 
     // DXVK / VKD3D low-latency forks.
-    // VKD3D low-latency is only auto-enabled for non-AC titles with Reflex signals to avoid
-    // waitable-swapchain/FramePacer stalls on non-Reflex titles under winewayland.drv.
-    let auto_dxvk_ll = !is_native
+    // DXVK low-latency is strictly opt-in: its fork replaces dxgi.dll even in DX12 prefixes and
+    // low-latency-vrr can cap near 55-57 FPS when KWin disables commit-timing-v1 or EDID prefers 60Hz.
+    let auto_dxvk_ll = false
+    let use_dxvk_ll = !is_native
         && !use_mlfg
         && !safe_baseline
-        && !conservative
-        && !stage1_safe_layers
-        && (m.proton_supports_dxvk_lowlatency || is_proton_cachyos)
-    let use_dxvk_ll = resolve_tri(ov.dxvk_low_latency, auto_dxvk_ll)
-    if is_native || use_mlfg || safe_baseline {
-        use_dxvk_ll = false
+        && !use_minimal
+        && ov.dxvk_low_latency == .On
+    let _ = auto_dxvk_ll
+    let dxvk_ll_src = if use_minimal {
+        "mode:minimal"
+    } else if ov.dxvk_low_latency != .Auto && !ov.dxvk_ll_source.is_empty() {
+        ov.dxvk_ll_source.clone()
+    } else if is_native || use_mlfg || safe_baseline {
+        "guard:recovery-or-fg"
+    } else {
+        "policy:opt-in-off"
     }
-    let auto_vkd3d_ll = !is_native
+    plan.dxvk_ll_source = dxvk_ll_src.clone()
+
+    let auto_vkd3d_ll = false
+    let use_vkd3d_ll = !is_native
         && !any_fg
         && !safe_baseline
-        && !conservative
-        && !stage1_safe_layers
-        && !is_ac
-        && g.has_reflex
-        && !is_hunt_594650
-        && m.gpu_vendor != .Intel
-        && !rule_force_safe_dx12
-        && (m.proton_supports_vkd3d_lowlatency || is_proton_cachyos)
-    let use_vkd3d_ll = resolve_tri(ov.vkd3d_low_latency, auto_vkd3d_ll)
-    if is_native || any_fg || safe_baseline {
-        use_vkd3d_ll = false
-    }
+        && !use_minimal
+        && ov.vkd3d_low_latency == .On
+    let _ = auto_vkd3d_ll
     if use_vkd3d_ll {
         use_reflex_layer = false
     }
-    let vkd3d_ll_src = if ov.vkd3d_low_latency != .Auto && !ov.vkd3d_ll_source.is_empty() {
+    let vkd3d_ll_src = if use_minimal {
+        "mode:minimal"
+    } else if ov.vkd3d_low_latency != .Auto && !ov.vkd3d_ll_source.is_empty() {
         ov.vkd3d_ll_source.clone()
     } else if any_fg || safe_baseline || conservative || stage1_safe_layers {
         "guard:recovery-or-fg"
     } else if is_ac {
         "policy:ac-conservative"
-    } else if !g.has_reflex {
-        "policy:no-reflex-signal"
     } else {
-        "policy:auto"
+        "policy:opt-in-off"
     }
     plan.vkd3d_ll_source = vkd3d_ll_src.clone()
 
@@ -355,16 +362,17 @@ pub fn resolve_launch_plan(
         && !is_valve_or_ge
         && !safe_baseline
         && !conservative
+        && !use_minimal
     let use_fsr4 = resolve_tri(ov.fsr4, auto_fsr4)
-    if is_native || safe_baseline || conservative {
+    if is_native || safe_baseline || conservative || use_minimal {
         use_fsr4 = false
     }
     let auto_ffx4 = use_fsr4 && !is_ac && !is_hunt_594650 && !rule_force_safe_dx12 && (m.proton_supports_ffx4 || is_proton_cachyos)
     let use_ffx4 = resolve_tri(ov.ffx4, auto_ffx4)
-    if is_native || is_ac || safe_baseline || conservative {
+    if is_native || is_ac || safe_baseline || conservative || use_minimal {
         use_ffx4 = false
     }
-    let use_xess_upgrade = !is_native && !is_ac && g.has_xess && !safe_baseline && !conservative
+    let use_xess_upgrade = !is_native && !is_ac && g.has_xess && !safe_baseline && !conservative && !use_minimal
 
     // Record Stage 1 experimental flag state for smart 0 -> 2 recovery skip.
     plan.stage1_experimental_active = use_afmf || use_optiscaler || use_be || use_transfer_queue || use_vk_video_decode || use_reflex_layer || use_vkd3d_ll || use_dxvk_ll
@@ -375,31 +383,43 @@ pub fn resolve_launch_plan(
     plan.lsfg = use_lsfg
     plan.optiscaler = use_optiscaler
     plan.lact_profile = sanitize_lact_profile_name(ov.lact_profile)
-    plan.use_auto_save_backup = ov.auto_save_backup == .On && !is_ac && g.save_has_manifest
+    plan.use_auto_save_backup = ov.auto_save_backup == .On && !is_ac && g.save_has_manifest && !use_minimal
     plan.use_net_opt = resolve_tri(ov.net_opt, is_ac && !is_native)
     plan.use_cef_fix = resolve_tri(ov.cef_fix, rule_force_cef)
     plan.use_vulkan_flag = ov.vulkan_flag == .On
     plan.use_prime = ov.prime == .On
     plan.use_bench = ov.bench == .On
 
-    // VRR cap calculation with provenance.
+    // VRR cap calculation with unprobed-display protection & minimal-mode bypass.
+    let display_unprobed = m.display_output.is_empty()
+        && m.display_width == 0
+        && (m.display_hz == 0 || m.display_hz == 60)
     let vrr_minus = ov.vrr_minus_margin == .On
-    let computed_cap: u16 = if m.gamescope_session {
+    let computed_cap: u16 = if use_minimal || m.gamescope_session || display_unprobed {
         0u16
     } else {
         compute_vrr_cap(m.display_hz, vrr_minus)
     }
-    let vrr_cap: u16 = match ov.vrr_cap_explicit {
-        .Some(c) => c
-        .None => computed_cap
+    let vrr_cap: u16 = if use_minimal {
+        0u16
+    } else {
+        match ov.vrr_cap_explicit {
+            .Some(c) => c
+            .None => computed_cap
+        }
     }
-    let vrr_src = match ov.vrr_cap_explicit {
-        .Some(_) => if !ov.vrr_cap_source.is_empty() { ov.vrr_cap_source.clone() } else { "override:VRR_CAP" }
-        .None => {
-            if m.gamescope_session { "session:gamescope" }
-            else if vrr_minus && !ov.vrr_cap_source.is_empty() { ov.vrr_cap_source.clone() }
-            else if vrr_minus { "policy:vrr-minus-margin" }
-            else { "policy:display-hz" }
+    let vrr_src = if use_minimal {
+        "mode:minimal"
+    } else {
+        match ov.vrr_cap_explicit {
+            .Some(_) => if !ov.vrr_cap_source.is_empty() { ov.vrr_cap_source.clone() } else { "override:VRR_CAP" }
+            .None => {
+                if m.gamescope_session { "session:gamescope" }
+                else if display_unprobed { "guard:unprobed-display" }
+                else if vrr_minus && !ov.vrr_cap_source.is_empty() { ov.vrr_cap_source.clone() }
+                else if vrr_minus { "policy:vrr-minus-margin" }
+                else { "policy:display-hz" }
+            }
         }
     }
     plan.vrr_cap_source = vrr_src.clone()
@@ -407,6 +427,14 @@ pub fn resolve_launch_plan(
     plan.afmf_vrr_cap = if use_afmf && vrr_cap > 0 { vrr_cap / 2 } else { 0u16 }
 
     // Guard notes.
+    if use_minimal {
+        let msrc = if !ov.minimal_mode_source.is_empty() { ov.minimal_mode_source.clone() } else { "SAP_MINIMAL=1" }
+        plan.guards.push("minimal mode active (${msrc}): Wayland-only + optional HDR core; zero frame pacers, zero FPS caps, zero experimental overrides")
+        add_trace(mut plan, "mode", "SAP_MINIMAL", "1", msrc, "minimal Wayland-only core")
+    }
+    if !use_minimal && display_unprobed && ov.vrr_cap_explicit is .None {
+        plan.guards.push("display probe unavailable (0x0): skipping automatic VRR frame rate cap to prevent 56 FPS throttling")
+    }
     if is_hunt_594650 && ov.sharpen == .On {
         let preset = if !ov.sharpen_preset.is_empty() { ov.sharpen_preset.clone() } else { "sharp-taa" }
         plan.guards.push("AppID 594650 explicit vkBasalt opt-in active (preset=${preset}; denoised DLS+CAS, depthCapture=off, no gamma/tonemap; Crytek/EAC ReShade caveat applies)")
@@ -422,14 +450,15 @@ pub fn resolve_launch_plan(
     let use_pipewire = resolve_tri(ov.pipewire, true)
     let is_headphones = m.audio_form_factor == .Headphone
     let spatial_auto = !is_native
+        && !use_minimal
         && is_proton_cachyos
         && m.proton_supports_spatial_sound
         && is_headphones
         && !g.builtin_binaural
         && use_pipewire
     let use_spatial = resolve_tri(ov.spatial_sound, spatial_auto)
-    if is_native || !is_proton_cachyos || !is_headphones {
-        if ov.spatial_sound != .On || is_native || !is_proton_cachyos {
+    if is_native || use_minimal || !is_proton_cachyos || !is_headphones {
+        if ov.spatial_sound != .On || is_native || use_minimal || !is_proton_cachyos {
             use_spatial = false
         }
     }
@@ -451,7 +480,7 @@ pub fn resolve_launch_plan(
     // OpenAL Soft HRTF cache selection (non-clobbering).
     let openal_mode = "disabled"
     let openal_conf = ""
-    if use_pipewire && ov.caller_alsoft_conf.is_empty() && ov.openal_hrt_mode != "0" {
+    if !use_minimal && use_pipewire && ov.caller_alsoft_conf.is_empty() && ov.openal_hrt_mode != "0" {
         let want_hrtf = is_headphones && !g.builtin_binaural
         let want_basic = !is_headphones || g.builtin_binaural
         let has_user_cfg = !m.user_alsoft_path.is_empty()
@@ -571,36 +600,41 @@ pub fn resolve_launch_plan(
         }
     }
 
-    // RADV_EXPERIMENTAL tokens strictly gated on live ELF extraction.
-    let radv_exp = ov.caller_radv_experimental.clone()
-    radv_exp = strip_csv_token(radv_exp, "sam")
-    if use_vk_video_decode && has_radv_video_decode {
-        radv_exp = merge_csv_tokens(radv_exp, "video_decode")
-        add_trace(mut plan, "driver", "RADV_EXPERIMENTAL", "video_decode", "elf:libvulkan_radeon.so", "64+32-bit ELF verified")
-    }
-    if use_transfer_queue && has_radv_tq_exp {
-        radv_exp = merge_csv_tokens(radv_exp, "transfer_queue")
-        add_trace(mut plan, "driver", "RADV_EXPERIMENTAL", "transfer_queue", "elf:libvulkan_radeon.so", "RDNA 3 async SDMA transfer queue")
-    }
-    if use_radv_exp_compute {
-        if has_radv_hic { radv_exp = merge_csv_tokens(radv_exp, "hic") }
-        if has_radv_bf16 { radv_exp = merge_csv_tokens(radv_exp, "bfloat16") }
-        if has_radv_msrtss { radv_exp = merge_csv_tokens(radv_exp, "msrtss") }
-    }
-    if !radv_exp.is_empty() {
-        env_set_kv(mut env, "RADV_EXPERIMENTAL", radv_exp)
-    }
-    if use_transfer_queue && m.radv_has_transfer_queue_driconf {
-        env_set_kv(mut env, "radv_enable_transfer_queue", "true")
-    }
+    // RADV_EXPERIMENTAL tokens strictly gated on live ELF extraction (omitted in minimal mode).
+    if use_minimal {
+        vec_push_unique(mut unset, "RADV_EXPERIMENTAL")
+        vec_push_unique(mut unset, "RADV_PERFTEST")
+    } else {
+        let radv_exp = ov.caller_radv_experimental.clone()
+        radv_exp = strip_csv_token(radv_exp, "sam")
+        if use_vk_video_decode && has_radv_video_decode {
+            radv_exp = merge_csv_tokens(radv_exp, "video_decode")
+            add_trace(mut plan, "driver", "RADV_EXPERIMENTAL", "video_decode", "elf:libvulkan_radeon.so", "64+32-bit ELF verified")
+        }
+        if use_transfer_queue && has_radv_tq_exp {
+            radv_exp = merge_csv_tokens(radv_exp, "transfer_queue")
+            add_trace(mut plan, "driver", "RADV_EXPERIMENTAL", "transfer_queue", "elf:libvulkan_radeon.so", "RDNA 3 async SDMA transfer queue")
+        }
+        if use_radv_exp_compute {
+            if has_radv_hic { radv_exp = merge_csv_tokens(radv_exp, "hic") }
+            if has_radv_bf16 { radv_exp = merge_csv_tokens(radv_exp, "bfloat16") }
+            if has_radv_msrtss { radv_exp = merge_csv_tokens(radv_exp, "msrtss") }
+        }
+        if !radv_exp.is_empty() {
+            env_set_kv(mut env, "RADV_EXPERIMENTAL", radv_exp)
+        }
+        if use_transfer_queue && m.radv_has_transfer_queue_driconf {
+            env_set_kv(mut env, "radv_enable_transfer_queue", "true")
+        }
 
-    // Strip retired RADV_PERFTEST=sam if inherited from older environment.
-    if !ov.caller_radv_perftest.is_empty() {
-        let cleaned_pt = strip_csv_token(ov.caller_radv_perftest, "sam")
-        if !cleaned_pt.is_empty() {
-            env_set_kv(mut env, "RADV_PERFTEST", cleaned_pt)
-        } else {
-            vec_push_unique(mut unset, "RADV_PERFTEST")
+        // Strip retired RADV_PERFTEST=sam if inherited from older environment.
+        if !ov.caller_radv_perftest.is_empty() {
+            let cleaned_pt = strip_csv_token(ov.caller_radv_perftest, "sam")
+            if !cleaned_pt.is_empty() {
+                env_set_kv(mut env, "RADV_PERFTEST", cleaned_pt)
+            } else {
+                vec_push_unique(mut unset, "RADV_PERFTEST")
+            }
         }
     }
 
@@ -683,8 +717,8 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
     }
 
-    // vkBasalt mutual exclusion with FSR4 / OptiScaler / Bleeding-Edge.
-    let use_vkbasalt = ov.sharpen == .On && !use_fsr4 && !use_optiscaler && !use_be
+    // vkBasalt mutual exclusion with FSR4 / OptiScaler / Bleeding-Edge / Minimal.
+    let use_vkbasalt = ov.sharpen == .On && !use_fsr4 && !use_optiscaler && !use_be && !use_minimal
     env_set_kv(mut env, "ENABLE_VKBASALT", if use_vkbasalt { "1" } else { "0" })
     if use_vkbasalt && !ov.sharpen_preset.is_empty() && !m.config_home.is_empty() {
         env_set_kv(mut env, "VKBASALT_CONFIG_FILE", "${m.config_home}/vkBasalt/presets/${ov.sharpen_preset}.conf")
@@ -751,10 +785,16 @@ pub fn resolve_launch_plan(
     if !use_xwayland && is_wayland_session {
         env_set_kv(mut env, "PROTON_ENABLE_WAYLAND", "1")
         env_set_kv(mut env, "PROTON_USE_WAYLAND", "1")
-        env_set_kv(mut env, "WINE_DISABLE_VULKAN_OPWR", "1")
-        env_set_kv(mut env, "WAYLANDDRV_SHORTCUT_INHIBIT", if ov.wayland_shortcut_inhibit == .On { "1" } else { "0" })
-        if use_be && !m.gamescope_session && sc_mode == .Off {
-            env_set_kv(mut env, "WAYLANDDRV_RAWINPUT", "1")
+        if use_minimal {
+            vec_push_unique(mut unset, "WINE_DISABLE_VULKAN_OPWR")
+            vec_push_unique(mut unset, "WAYLANDDRV_SHORTCUT_INHIBIT")
+            vec_push_unique(mut unset, "WAYLANDDRV_RAWINPUT")
+        } else {
+            env_set_kv(mut env, "WINE_DISABLE_VULKAN_OPWR", "1")
+            env_set_kv(mut env, "WAYLANDDRV_SHORTCUT_INHIBIT", if ov.wayland_shortcut_inhibit == .On { "1" } else { "0" })
+            if use_be && !m.gamescope_session && sc_mode == .Off {
+                env_set_kv(mut env, "WAYLANDDRV_RAWINPUT", "1")
+            }
         }
         if !ov.caller_wayland_primary_monitor.is_empty() {
             env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor.clone())
@@ -776,23 +816,24 @@ pub fn resolve_launch_plan(
         vec_push_unique(mut unset, "WAYLANDDRV_PRIMARY_MONITOR")
     }
 
-    // AMD native AGS (opt-in on anti-cheat titles to avoid DLL overrides unless requested).
+    // AMD native AGS (opt-in on anti-cheat titles; disabled in minimal mode).
     let auto_native_ags = is_amd
         && !is_ac
         && !is_hunt_594650
         && !rule_no_be
         && !safe_baseline
         && !conservative
+        && !use_minimal
         && (m.proton_supports_native_ags || is_proton_cachyos)
     let use_native_ags = resolve_tri(ov.native_ags, auto_native_ags)
-    if !is_amd || safe_baseline || conservative {
+    if !is_amd || safe_baseline || conservative || use_minimal {
         use_native_ags = false
     }
     env_set_kv(mut env, "PROTON_NATIVE_AGS", if use_native_ags { "1" } else { "0" })
     if use_native_ags && is_proton_cachyos {
         vec_push_unique(mut tokens, "nativeags")
     }
-    if !use_xwayland && is_wayland_session && is_proton_cachyos {
+    if !use_xwayland && is_wayland_session && is_proton_cachyos && !use_minimal {
         vec_push_unique(mut tokens, "noopwr")
     }
 
@@ -828,8 +869,11 @@ pub fn resolve_launch_plan(
     if use_dxvk_ll {
         env_set_kv(mut env, "PROTON_DXVK_LOWLATENCY", "1")
         if is_proton_cachyos { vec_push_unique(mut tokens, "dxvklowlatency") }
+        add_trace(mut plan, "latency", "PROTON_DXVK_LOWLATENCY", "1", dxvk_ll_src, "explicit opt-in")
     } else {
         env_set_kv(mut env, "PROTON_DXVK_LOWLATENCY", "0")
+        vec_push_unique(mut unset, "DXVK_FRAME_PACE")
+        add_trace(mut plan, "latency", "PROTON_DXVK_LOWLATENCY", "0", dxvk_ll_src, "opt-in only (disabled by default)")
     }
     if use_vkd3d_ll {
         env_set_kv(mut env, "PROTON_VKD3D_LOWLATENCY", "1")
@@ -903,8 +947,8 @@ pub fn resolve_launch_plan(
         }
     }
 
-    // WoW64 (only non-AC, non-conservative, non-safe-baseline).
-    let use_wow64 = !is_ac && !conservative && !safe_baseline && (m.proton_supports_wow64 || is_proton_cachyos)
+    // WoW64 (only non-AC, non-conservative, non-safe-baseline, non-minimal).
+    let use_wow64 = !is_ac && !conservative && !safe_baseline && !use_minimal && (m.proton_supports_wow64 || is_proton_cachyos)
     if use_wow64 {
         env_set_kv(mut env, "PROTON_USE_WOW64", "1")
         if is_proton_cachyos { vec_push_unique(mut tokens, "wow64") }
@@ -916,6 +960,9 @@ pub fn resolve_launch_plan(
     if use_ffx4 {
         env_set_kv(mut env, "PROTON_FFX4_UPGRADE", "1")
         if is_proton_cachyos { vec_push_unique(mut tokens, "ffx4") }
+    } else if use_minimal {
+        vec_push_unique(mut unset, "PROTON_FFX4_UPGRADE")
+        vec_push_unique(mut unset, "PROTON_XESS_UPGRADE")
     }
 
     // Anti-cheat blocks async DXVK & Sarek forks explicitly.
@@ -924,15 +971,17 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "PROTON_DXVK_GPLASYNC", "0")
         env_set_kv(mut env, "PROTON_DXVK_LLASYNC", "0")
         env_set_kv(mut env, "PROTON_DXVK_SAREK", "0")
-    } else if m.vulkan_api_major == 1 && m.vulkan_api_minor < 3 && !safe_baseline {
+    } else if m.vulkan_api_major == 1 && m.vulkan_api_minor < 3 && !safe_baseline && !use_minimal {
         env_set_kv(mut env, "PROTON_DXVK_SAREK", "1")
         if is_proton_cachyos { vec_push_unique(mut tokens, "dxvksarek") }
     }
 
-    // Discord Rich Presence bridge (only when IPC/client is active or explicitly requested).
+    // Discord Rich Presence bridge (only when IPC/client is active or explicitly requested; off in minimal mode).
     let want_discord = resolve_tri(ov.discord_ipc_override, m.discord_ipc_active)
-    if want_discord && !safe_baseline && (m.proton_supports_discord_bridge || is_proton_cachyos) {
+    if want_discord && !safe_baseline && !use_minimal && (m.proton_supports_discord_bridge || is_proton_cachyos) {
         env_set_kv(mut env, "PROTON_DISCORD_BRIDGE", "1")
+    } else if use_minimal {
+        vec_push_unique(mut unset, "PROTON_DISCORD_BRIDGE")
     }
 
     // Steam Input / SDL routing.
@@ -962,51 +1011,66 @@ pub fn resolve_launch_plan(
         }
     }
 
-    // VRR frame rate caps & DXVK_FRAME_PACE (omitted when MLFG=1; low-latency-vrr only with dxvk-low-latency).
-    if use_mlfg {
+    // VRR frame rate caps & DXVK_FRAME_PACE (strictly omitted & unset for MLFG, minimal mode, or cap=0).
+    if use_mlfg || use_minimal || vrr_cap == 0 {
         vec_push_unique(mut unset, "DXVK_FRAME_RATE")
         vec_push_unique(mut unset, "VKD3D_FRAME_RATE")
         vec_push_unique(mut unset, "DXVK_FRAME_PACE")
-    } else if vrr_cap > 0 {
+        if use_dxvk_ll && !use_minimal && !use_mlfg {
+            plan.guards.push("DXVK low-latency opt-in: withholding DXVK_FRAME_PACE=low-latency-vrr because VRR cap is 0 or display is unprobed")
+        }
+    } else {
         let cap_val = if use_afmf { plan.afmf_vrr_cap } else { vrr_cap }
         let cap_str = ""
         std.text.push_u64(mut cap_str, cap_val.to_u64())
         env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str.clone())
         env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str.clone())
         add_trace(mut plan, "vrr", "VRR_CAP", cap_str, plan.vrr_cap_source.clone(), "DXVK/VKD3D frame rate cap")
-        if use_dxvk_ll {
+        if use_dxvk_ll && !display_unprobed {
             env_set_kv(mut env, "DXVK_FRAME_PACE", "low-latency-vrr")
+            if m.display_edid_preferred_hz > 0 && m.display_hz > m.display_edid_preferred_hz + 5 {
+                plan.guards.push("DXVK low-latency opt-in pinned to explicit DXVK_FRAME_RATE=${cap_val} (shielding against ${m.display_edid_preferred_hz}Hz EDID preferred mode)")
+            }
         } else {
             vec_push_unique(mut unset, "DXVK_FRAME_PACE")
         }
+    }
+
+    // Non-clobbering DXVK_CONFIG merge for optional low-latency tuning (omitted in minimal mode).
+    if use_minimal {
+        vec_push_unique(mut unset, "DXVK_CONFIG")
     } else {
-        vec_push_unique(mut unset, "DXVK_FRAME_PACE")
-    }
-
-    // Non-clobbering DXVK_CONFIG merge for optional low-latency tuning.
-    let dxvk_cfg = ov.caller_dxvk_config.clone()
-    if !ov.dxvk_low_latency_offset.is_empty() {
-        dxvk_cfg = merge_dxvk_config_kv(dxvk_cfg, "dxvk.lowLatencyOffset", ov.dxvk_low_latency_offset)
-    }
-    if !ov.dxvk_low_latency_allow_cpu_overlap.is_empty() {
-        let bval = if ov.dxvk_low_latency_allow_cpu_overlap == "1" || to_ascii_lower(ov.dxvk_low_latency_allow_cpu_overlap) == "true" {
-            "True"
-        } else {
-            "False"
+        let dxvk_cfg = ov.caller_dxvk_config.clone()
+        if !ov.dxvk_low_latency_offset.is_empty() {
+            dxvk_cfg = merge_dxvk_config_kv(dxvk_cfg, "dxvk.lowLatencyOffset", ov.dxvk_low_latency_offset)
         }
-        dxvk_cfg = merge_dxvk_config_kv(dxvk_cfg, "dxvk.lowLatencyAllowCpuFramesOverlap", bval)
-    }
-    if !dxvk_cfg.is_empty() {
-        env_set_kv(mut env, "DXVK_CONFIG", dxvk_cfg)
+        if !ov.dxvk_low_latency_allow_cpu_overlap.is_empty() {
+            let bval = if ov.dxvk_low_latency_allow_cpu_overlap == "1" || to_ascii_lower(ov.dxvk_low_latency_allow_cpu_overlap) == "true" {
+                "True"
+            } else {
+                "False"
+            }
+            dxvk_cfg = merge_dxvk_config_kv(dxvk_cfg, "dxvk.lowLatencyAllowCpuFramesOverlap", bval)
+        }
+        if !dxvk_cfg.is_empty() {
+            env_set_kv(mut env, "DXVK_CONFIG", dxvk_cfg)
+        }
     }
 
-    // VKD3D_CONFIG (VKD3D-Proton 3.2+ enables VK_EXT_descriptor_heap by default; clean opt-out via no_descriptor_heap).
-    if !safe_baseline {
+    // VKD3D_CONFIG (omitted in minimal mode; no speculative dxr12 on competitive anti-cheat titles).
+    if use_minimal {
+        vec_push_unique(mut unset, "VKD3D_CONFIG")
+        vec_push_unique(mut unset, "VKD3D_FEATURE_LEVEL")
+        vec_push_unique(mut unset, "VKD3D_SHADER_MODEL")
+    } else if !safe_baseline {
         let base_vkd3d_cfg = if !rule_vkd3d_cfg.is_empty() {
             rule_vkd3d_cfg
         } else if use_safedx12 {
-            add_trace(mut plan, "vkd3d", "VKD3D_CONFIG", "no_descriptor_heap,dxr12", "guard:safedx12", "legacy descriptor heap opt-out")
-            "no_descriptor_heap,dxr12"
+            let s_cfg = if is_ac { "no_descriptor_heap" } else { "no_descriptor_heap,dxr12" }
+            add_trace(mut plan, "vkd3d", "VKD3D_CONFIG", s_cfg, "guard:safedx12", "legacy descriptor heap opt-out")
+            s_cfg
+        } else if is_ac {
+            ""
         } else if m.vkd3d_default_descriptor_heap {
             add_trace(mut plan, "vkd3d", "VKD3D_CONFIG", "dxr12", "dll:d3d12core.dll", "VKD3D-Proton 3.2+ default VK_EXT_descriptor_heap")
             "dxr12"
@@ -1016,16 +1080,20 @@ pub fn resolve_launch_plan(
             "dxr12"
         }
         let vkd3d_cfg = merge_csv_tokens(base_vkd3d_cfg, ov.caller_vkd3d_config)
-        env_set_kv(mut env, "VKD3D_CONFIG", vkd3d_cfg)
+        if !vkd3d_cfg.is_empty() {
+            env_set_kv(mut env, "VKD3D_CONFIG", vkd3d_cfg)
+        } else {
+            vec_push_unique(mut unset, "VKD3D_CONFIG")
+        }
     }
 
-    // Bleeding-edge VKD3D feature level & shader model (never on anti-cheat).
-    if use_be && !is_ac {
+    // Bleeding-edge VKD3D feature level & shader model (never on anti-cheat or minimal mode).
+    if use_be && !is_ac && !use_minimal {
         env_set_kv(mut env, "VKD3D_FEATURE_LEVEL", "12_2")
         env_set_kv(mut env, "VKD3D_SHADER_MODEL", "6_8")
         add_trace(mut plan, "bleeding-edge", "VKD3D_FEATURE_LEVEL", "12_2", "policy:auto", "DX12 Ultimate feature level")
         add_trace(mut plan, "bleeding-edge", "VKD3D_SHADER_MODEL", "6_8", "policy:auto", "Shader Model 6.8")
-    } else if is_ac {
+    } else if is_ac || use_minimal {
         vec_push_unique(mut unset, "VKD3D_FEATURE_LEVEL")
         vec_push_unique(mut unset, "VKD3D_SHADER_MODEL")
     }

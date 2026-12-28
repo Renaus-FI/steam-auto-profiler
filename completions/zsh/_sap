@@ -79,6 +79,7 @@ _sap() {
                 '--appid[Stamp AppID and persist run]:appid:' \
                 '--label[Label run and persist]:label:' \
                 '--env-flags[Record env flags]:flags:' \
+                '--preset[Built-in A/B bisection preset]:preset:(minimal-vs-full hdr-on-vs-off wayland-vs-xwayland pacers wayland-55fps)' \
                 '--label-a[Label for A/B Run A]:label:' \
                 '--env-a[Env overrides for Run A]:env:' \
                 '--label-b[Label for A/B Run B]:label:' \

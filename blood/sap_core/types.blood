@@ -284,6 +284,8 @@ pub struct MachineFacts {
     pub display_width: u64 = 0
     pub display_height: u64 = 0
     pub display_hz: u16 = 60
+    pub display_edid_preferred_hz: u16 = 0
+    pub display_edid_preferred_mode: str = ""
     pub display_sdr_nits: u64 = 0
     pub display_peak_nits: u64 = 0
     pub display_peak_override_nits: u64 = 0
@@ -415,6 +417,7 @@ pub struct ProfileOverrides {
     pub bleeding_edge: TriBool = .Auto
     pub conservative: TriBool = .Auto
     pub safe_baseline: TriBool = .Auto
+    pub minimal_mode: TriBool = .Auto
     pub fsr4: TriBool = .Auto
     pub fsr4_model: str = ""
     pub fsr_hud: TriBool = .Auto
@@ -483,6 +486,7 @@ pub struct ProfileOverrides {
     pub vrr_cap_source: str = ""
     pub vkd3d_ll_source: str = ""
     pub dxvk_ll_source: str = ""
+    pub minimal_mode_source: str = ""
     pub fsr4_source: str = ""
     pub native_ags_source: str = ""
     pub profile_source: str = "auto"
@@ -507,6 +511,8 @@ pub struct ResolvedPlan {
     pub hdr_source: str = "policy:auto"
     pub vrr_cap_source: str = "policy:display-hz"
     pub vkd3d_ll_source: str = "policy:auto"
+    pub dxvk_ll_source: str = "policy:opt-in-off"
+    pub minimal_mode: bool = false
     pub ntsync: u8 = 0
     pub sched_ext: str = ""
     pub game_performance: u8 = 0
@@ -888,6 +894,39 @@ pub struct ProfileToggleState {
     pub auto_save_backup: TriBool = .Auto
     pub optiscaler_preset: TriBool = .Auto
     pub safe_baseline: TriBool = .Auto
+    pub minimal_mode: TriBool = .Auto
+    pub dxvk_low_latency: TriBool = .Auto
+}
+
+pub fn cycle_minimal(tb: TriBool) -> TriBool {
+    match tb {
+        .On => .Auto
+        _ => .On
+    }
+}
+
+pub fn minimal_toggle_label(tb: TriBool) -> str {
+    if tb == .On { "ON" } else { "OFF" }
+}
+
+pub fn dxvk_ll_toggle_label(tb: TriBool) -> str {
+    match tb {
+        .On => "ON"
+        .Off => "OFF"
+        .Auto => "OFF (opt-in)"
+    }
+}
+
+pub fn mlfg_toggle_label(tb: TriBool, is_ac: bool) -> str {
+    if is_ac {
+        "OFF (AC)"
+    } else {
+        match tb {
+            .On => "ON"
+            .Off => "OFF"
+            .Auto => "OFF (opt-in)"
+        }
+    }
 }
 
 pub fn cycle_tri(tb: TriBool) -> TriBool {
@@ -943,6 +982,8 @@ pub fn is_all_auto(t: ProfileToggleState) -> bool {
         && t.auto_save_backup == .Auto
         && t.optiscaler_preset == .Auto
         && t.safe_baseline == .Auto
+        && t.minimal_mode == .Auto
+        && t.dxvk_low_latency == .Auto
 }
 
 pub fn parse_profile_lact_from_env(text: str) -> str {
@@ -985,6 +1026,8 @@ pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
         auto_save_backup: ov.auto_save_backup
         optiscaler_preset: ov.optiscaler
         safe_baseline: ov.safe_baseline
+        minimal_mode: if ov.minimal_mode == .On { .On } else { .Auto }
+        dxvk_low_latency: ov.dxvk_low_latency
     }
 }
 
@@ -1028,6 +1071,9 @@ pub fn format_profile_toggles_env_with_lact(t: ProfileToggleState, lact_profile:
     else if t.optiscaler_preset == .Off { lines.push("USE_OPTISCALER=0") }
     if t.safe_baseline == .On { lines.push("USE_SAFE_BASELINE=1") }
     else if t.safe_baseline == .Off { lines.push("USE_SAFE_BASELINE=0") }
+    if t.minimal_mode == .On { lines.push("MINIMAL_MODE=1") }
+    if t.dxvk_low_latency == .On { lines.push("USE_DXVK_LOWLATENCY=1") }
+    else if t.dxvk_low_latency == .Off { lines.push("USE_DXVK_LOWLATENCY=0") }
     let clean_lact = sanitize_lact_profile_name(lact_profile)
     if !clean_lact.is_empty() {
         lines.push("LACT_PROFILE=${clean_lact}")
@@ -1049,7 +1095,9 @@ priv fn is_managed_toggle_env_key(key: str) -> bool {
         | "USE_NATIVE_ANTILAG" | "NATIVE_ANTILAG"
         | "USE_SPATIAL_SOUND" | "SPATIAL_SOUND" | "PROTON_SPATIAL_SOUND" | "WINE_SPATIAL_SOUND"
         | "AUTO_SAVE_BACKUP" | "USE_OPTISCALER" | "OPTISCALER" | "PROTON_USE_OPTISCALER"
-        | "USE_SAFE_BASELINE" | "LACT_PROFILE" => true
+        | "USE_SAFE_BASELINE" | "LACT_PROFILE"
+        | "SAP_MINIMAL" | "MINIMAL_MODE" | "USE_MINIMAL"
+        | "USE_DXVK_LOWLATENCY" | "PROTON_DXVK_LOWLATENCY" => true
         _ => false
     }
 }
@@ -1128,6 +1176,16 @@ pub fn apply_toggles_onto_overrides(mut ov: ProfileOverrides, t: ProfileToggleSt
     ov.auto_save_backup = t.auto_save_backup
     ov.optiscaler = t.optiscaler_preset
     ov.safe_baseline = t.safe_baseline
+    ov.minimal_mode = if t.minimal_mode == .On { .On } else { .Auto }
+    if t.minimal_mode == .On {
+        ov.minimal_mode_source = "profile:MINIMAL_MODE=1"
+    }
+    ov.dxvk_low_latency = t.dxvk_low_latency
+    if t.dxvk_low_latency == .On {
+        ov.dxvk_ll_source = "profile:USE_DXVK_LOWLATENCY=1"
+    } else if t.dxvk_low_latency == .Off {
+        ov.dxvk_ll_source = "profile:USE_DXVK_LOWLATENCY=0"
+    }
     let clean_lact = sanitize_lact_profile_name(lact_profile)
     let has_lact = !clean_lact.is_empty()
     if has_lact {

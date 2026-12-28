@@ -137,6 +137,8 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
 
     let _ = update(mut state, .ToggleHdr)
     let _ = update(mut state, .ToggleMonitorHdrSwitch)
+    let _ = update(mut state, .ToggleMinimal)
+    let _ = update(mut state, .ToggleDxvkLowLatency)
     let _ = update(mut state, .ToggleFsr4)
     let _ = update(mut state, .ToggleMlfg)
     let _ = update(mut state, .ToggleSpatialAudio)
@@ -144,6 +146,8 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
     let tog = state.games[first_idx].toggles
     assert tog.hdr_mode == .On
     assert tog.auto_hdr_switch == .On
+    assert tog.minimal_mode == .On
+    assert tog.dxvk_low_latency == .On
     assert tog.fsr4 == .On
     assert tog.mlfg == .On
     assert tog.spatial_audio == .On
@@ -158,6 +162,8 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
         assert sap_core.env_get(parsed.view_of(), "USE_XWAYLAND") is .None
         assert sap_core.env_get(parsed.view_of(), "HDR_MODE") == .Some("on")
         assert sap_core.env_get(parsed.view_of(), "AUTO_HDR_SWITCH") == .Some("1")
+        assert sap_core.env_get(parsed.view_of(), "MINIMAL_MODE") == .Some("1")
+        assert sap_core.env_get(parsed.view_of(), "USE_DXVK_LOWLATENCY") == .Some("1")
         assert sap_core.env_get(parsed.view_of(), "VRR_CAP") == .Some("225")
         assert sap_core.env_get(parsed.view_of(), "USE_FSR4") == .Some("1")
         assert sap_core.env_get(parsed.view_of(), "USE_SAFE_BASELINE") == .Some("1")

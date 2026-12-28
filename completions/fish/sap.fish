@@ -1,4 +1,4 @@
-# Fish completion for sap (SAP — Steam Auto-Profiler v4.1.2)
+# Fish completion for sap (SAP — Steam Auto-Profiler v4.1.3)
 
 complete -c sap -f
 complete -c sap -s h -l help -d 'Show help message'
@@ -42,7 +42,8 @@ complete -c sap -n '__fish_seen_subcommand_from sync' -l dry-run -d 'Preview cha
 complete -c sap -n '__fish_seen_subcommand_from sync' -l report -d 'Report sync status'
 complete -c sap -n '__fish_seen_subcommand_from sync' -l sanitize -d 'Sanitize launch options'
 
-complete -c sap -n '__fish_seen_subcommand_from bench' -a 'arm status cancel run compare history' -d 'A/B benchmark orchestrator and history'
+complete -c sap -n '__fish_seen_subcommand_from bench' -a 'arm bisect status cancel run compare history' -d 'A/B benchmark orchestrator, bisector, and history'
+complete -c sap -n '__fish_seen_subcommand_from bench' -l preset -x -a 'minimal-vs-full hdr-on-vs-off wayland-vs-xwayland pacers wayland-55fps' -d 'Built-in A/B bisection preset'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l save -d 'Persist benchmark run to machine.db'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l appid -x -d 'Stamp AppID and persist run'
 complete -c sap -n '__fish_seen_subcommand_from bench' -l label -x -d 'Label run and persist'

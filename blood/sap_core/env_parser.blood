@@ -16,6 +16,8 @@ pub fn is_allowed_profile_key(key: str) -> bool {
         | "USE_SHARPEN" | "SHARPEN" | "RCAS" | "SHARPEN_PRESET"
         | "USE_TRANSFER_QUEUE" | "TRANSFER_QUEUE" | "USE_NATIVE_ANTILAG" | "NATIVE_ANTILAG"
         | "USE_REFLEX_LAYER" | "REFLEX_LAYER" | "USE_VK_VIDEO_DECODE" | "VK_VIDEO_DECODE"
+        | "PROTON_VKD3D_LOWLATENCY" | "USE_VKD3D_LOWLATENCY"
+        | "PROTON_DXVK_LOWLATENCY" | "USE_DXVK_LOWLATENCY"
         | "RADV_EXP_COMPUTE" | "USE_SPATIAL_SOUND" | "SPATIAL_SOUND" | "PROTON_SPATIAL_SOUND"
         | "WINE_SPATIAL_SOUND" | "USE_OPENAL_HRTF" | "OPENAL_HRTF"
         | "PROTON_USE_PIPEWIRE" | "USE_PIPEWIRE" | "USE_NO_NTSYNC" | "NO_NTSYNC"
@@ -24,10 +26,12 @@ pub fn is_allowed_profile_key(key: str) -> bool {
         | "USE_NET_OPT" | "NETOPT" | "USE_SDL" | "SDL" | "USE_CEF_FIX" | "CEF"
         | "VULKAN" | "PRIME" | "BENCH" | "BENCH_DURATION" | "AUTO_HDR_SWITCH"
         | "VRR_CAP" | "VRR_MINUS_MARGIN" | "WAYLANDDRV_SHORTCUT_INHIBIT"
+        | "WAYLANDDRV_PRIMARY_MONITOR"
         | "USE_STEAM_CONTROLLER" | "STEAM_CONTROLLER" | "SAP_DISCORD_IPC"
         | "DXVK_LOW_LATENCY_OFFSET" | "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP"
         | "VKD3D_LOW_LATENCY_OFFSET" | "DXVK_CONFIG" | "PROTON_OPTISCALER_CONFIG"
-        | "PROTON_ENABLE_WAYLAND" | "PROTON_USE_WOW64" | "DXVK_NO_HDR"
+        | "PROTON_ENABLE_WAYLAND" | "PROTON_USE_WAYLAND" | "PROTON_USE_WOW64"
+        | "HDR_MODE" | "DXVK_HDR" | "DXVK_NO_HDR"
         | "RADV_PERFTEST" | "RADV_EXPERIMENTAL" | "USE_GAME_PERFORMANCE"
         | "USE_HDR" | "SAP_MODE" | "WINE_AUDIO_DRIVER" | "WINEALSA_CHANNELS" => true
         _ => false
@@ -40,8 +44,11 @@ pub fn is_allowed_environment_d_key(key: str) -> bool {
         "KEEP_OVERLAY" | "NO_OVERLAY" | "PROTON_ENABLE_WAYLAND" | "PROTON_USE_PIPEWIRE"
         | "PROTON_USE_NTSYNC" | "PROTON_DISCORD_BRIDGE" | "SDL_AUDIO_DRIVER"
         | "ALSOFT_DRIVERS" | "VRR_MINUS_MARGIN" | "VRR_CAP"
-        | "WAYLANDDRV_SHORTCUT_INHIBIT" | "MESA_SHADER_CACHE_MAX_SIZE"
-        | "AUTO_HDR_SWITCH" | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC"
+        | "WAYLANDDRV_SHORTCUT_INHIBIT" | "WAYLANDDRV_PRIMARY_MONITOR"
+        | "MESA_SHADER_CACHE_MAX_SIZE"
+        | "AUTO_HDR_SWITCH" | "HDR_MODE" | "DXVK_HDR" | "DXVK_NO_HDR"
+        | "PROTON_VKD3D_LOWLATENCY" | "PROTON_DXVK_LOWLATENCY"
+        | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC"
         | "AUTO_SAVE_BACKUP" | "LACT_PROFILE" => true
         _ => false
     }
@@ -149,22 +156,40 @@ pub fn parse_tri_bool(v: str) -> TriBool {
     }
 }
 
-/// Apply parsed allowlisted env pairs onto ProfileOverrides.
-pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], mark_source: str) {
-    if pairs.len() > 0 && !mark_source.is_empty() {
-        ov.profile_source = mark_source.clone()
+/// Apply parsed allowlisted env pairs onto ProfileOverrides with strict layer provenance.
+/// `layer` is one of `"environment.d"`, `"profile"`, or `"env"`.
+pub fn apply_env_pairs_with_layer(mut ov: ProfileOverrides, pairs: [EnvPair], layer: str) {
+    if pairs.len() > 0 && layer == "profile" {
+        ov.profile_source = "profile"
     }
+    let eff_layer = if layer.is_empty() { "env" } else { layer }
     for i in 0..pairs.len() {
         let k = pairs[i].key
         let v = pairs[i].value
         match k {
             "USE_XWAYLAND" | "XWAYLAND" => {
+                // Deprecated under Wayland-only architecture: record for hygiene audit only,
+                // never allow profile/environment.d keys to force XWayland.
                 let tb = parse_tri_bool(v)
-                if tb != .Auto { ov.xwayland = tb }
+                if tb != .Auto {
+                    ov.deprecated_profile_xwayland = tb
+                }
             }
-            "PROTON_ENABLE_WAYLAND" => {
-                if v == "0" { ov.xwayland = .On }
-                else if v == "1" { ov.xwayland = .Off }
+            "PROTON_ENABLE_WAYLAND" | "PROTON_USE_WAYLAND" => {
+                let low = to_ascii_lower(v.trim())
+                if eff_layer == "env" {
+                    if low == "0" || low == "false" || low == "no" || low == "off" {
+                        ov.shell_wayland_override = .Off
+                        ov.display_override_source = "env:${k}=0 [diagnostic-override]"
+                    } else if low == "1" || low == "true" || low == "yes" || low == "on" {
+                        ov.shell_wayland_override = .On
+                        ov.display_override_source = "env:${k}=1"
+                    }
+                } else if eff_layer == "profile" {
+                    if low == "0" || low == "false" || low == "no" || low == "off" {
+                        ov.deprecated_profile_xwayland = .On
+                    }
+                }
             }
             "USE_SAFEDX12" | "SAFEDX12" => {
                 let tb = parse_tri_bool(v)
@@ -184,7 +209,10 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
             }
             "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE" => {
                 let tb = parse_tri_bool(v)
-                if tb != .Auto { ov.fsr4 = tb }
+                if tb != .Auto {
+                    ov.fsr4 = tb
+                    ov.fsr4_source = "${eff_layer}:${k}=${v}"
+                }
             }
             "PROTON_FSR4_MODEL" | "FSR4_MODEL" => {
                 let m = to_ascii_lower(v.trim())
@@ -238,7 +266,10 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
             }
             "USE_NATIVE_AGS" | "PROTON_NATIVE_AGS" => {
                 let tb = parse_tri_bool(v)
-                if tb != .Auto { ov.native_ags = tb }
+                if tb != .Auto {
+                    ov.native_ags = tb
+                    ov.native_ags_source = "${eff_layer}:${k}=${v}"
+                }
             }
             "PROTON_OPTISCALER_CONFIG" => {
                 ov.optiscaler_config = v.trim().clone()
@@ -263,6 +294,20 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
             "USE_REFLEX_LAYER" | "REFLEX_LAYER" => {
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.reflex_layer = tb }
+            }
+            "PROTON_VKD3D_LOWLATENCY" | "USE_VKD3D_LOWLATENCY" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto {
+                    ov.vkd3d_low_latency = tb
+                    ov.vkd3d_ll_source = "${eff_layer}:${k}=${v}"
+                }
+            }
+            "PROTON_DXVK_LOWLATENCY" | "USE_DXVK_LOWLATENCY" => {
+                let tb = parse_tri_bool(v)
+                if tb != .Auto {
+                    ov.dxvk_low_latency = tb
+                    ov.dxvk_ll_source = "${eff_layer}:${k}=${v}"
+                }
             }
             "USE_VK_VIDEO_DECODE" | "VK_VIDEO_DECODE" => {
                 let tb = parse_tri_bool(v)
@@ -331,11 +376,62 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
                 if n > 0 && n <= 3600 { ov.bench_duration = n }
             }
             "AUTO_HDR_SWITCH" => {
+                // Decoupled: controls ONLY kscreen-doctor desktop HDR toggling on launch/exit.
+                // MUST NEVER block DXVK_HDR=1 when desktop HDR is already enabled.
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.auto_hdr_switch = tb }
             }
+            "HDR_MODE" => {
+                let low = to_ascii_lower(v.trim())
+                match low {
+                    "auto" => {
+                        ov.hdr_mode = .Auto
+                        ov.dxvk_no_hdr = .Off
+                        ov.hdr_source = "${eff_layer}:HDR_MODE=auto"
+                    }
+                    "on" | "1" | "true" | "yes" => {
+                        ov.hdr_mode = .On
+                        ov.dxvk_no_hdr = .Off
+                        ov.hdr_source = "${eff_layer}:HDR_MODE=on"
+                    }
+                    "off" | "0" | "false" | "no" => {
+                        ov.hdr_mode = .Off
+                        ov.hdr_source = "${eff_layer}:HDR_MODE=off"
+                    }
+                    _ => ()
+                }
+            }
+            "USE_HDR" => {
+                let tb = parse_tri_bool(v)
+                if tb == .On {
+                    ov.hdr_mode = .On
+                    ov.dxvk_no_hdr = .Off
+                    ov.hdr_source = "${eff_layer}:USE_HDR=${v}"
+                } else if tb == .Off {
+                    ov.hdr_mode = .Off
+                    ov.hdr_source = "${eff_layer}:USE_HDR=${v}"
+                }
+            }
+            "DXVK_HDR" => {
+                let low = to_ascii_lower(v.trim())
+                if low == "1" || low == "true" {
+                    ov.hdr_mode = .On
+                    ov.dxvk_no_hdr = .Off
+                    ov.hdr_source = "${eff_layer}:DXVK_HDR=${v}"
+                } else if low == "0" || low == "false" {
+                    ov.hdr_mode = .Off
+                    ov.hdr_source = "${eff_layer}:DXVK_HDR=${v}"
+                }
+            }
             "DXVK_NO_HDR" => {
-                if v == "1" { ov.auto_hdr_switch = .Off }
+                let low = to_ascii_lower(v.trim())
+                if low == "1" || low == "true" {
+                    ov.hdr_mode = .Off
+                    ov.dxvk_no_hdr = .On
+                    ov.hdr_source = "${eff_layer}:DXVK_NO_HDR=1"
+                } else if low == "0" || low == "false" {
+                    ov.dxvk_no_hdr = .Off
+                }
             }
             "VRR_CAP" => {
                 let t = v.trim()
@@ -343,16 +439,26 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
                     let n = std.num.parse_u64(t) catch { _ => 9999 }
                     if check_vrr_cap(n) is .Some(c) {
                         ov.vrr_cap_explicit = .Some(c)
+                        ov.vrr_cap_source = "${eff_layer}:VRR_CAP=${t}"
                     }
                 }
             }
             "VRR_MINUS_MARGIN" => {
                 let tb = parse_tri_bool(v)
-                if tb != .Auto { ov.vrr_minus_margin = tb }
+                if tb != .Auto {
+                    ov.vrr_minus_margin = tb
+                    if ov.vrr_cap_explicit is .None {
+                        ov.vrr_cap_source = "${eff_layer}:VRR_MINUS_MARGIN=${v}"
+                    }
+                }
             }
             "WAYLANDDRV_SHORTCUT_INHIBIT" => {
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.wayland_shortcut_inhibit = tb }
+            }
+            "WAYLANDDRV_PRIMARY_MONITOR" => {
+                let m = v.trim()
+                if !m.is_empty() { ov.caller_wayland_primary_monitor = m }
             }
             "USE_STEAM_CONTROLLER" | "STEAM_CONTROLLER" => {
                 ov.steam_controller = parse_steam_controller_mode(v)
@@ -375,6 +481,105 @@ pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], 
             }
             _ => ()
         }
+    }
+}
+
+/// Apply parsed allowlisted env pairs onto ProfileOverrides.
+pub fn apply_env_pairs_to_overrides(mut ov: ProfileOverrides, pairs: [EnvPair], mark_source: str) {
+    let layer = if mark_source.is_empty() { "env" } else { mark_source }
+    apply_env_pairs_with_layer(mut ov, pairs, layer)
+}
+
+/// Strictly validate an active profile filename (`<digits>.env` only).
+/// Rejects dotfiles, `*.bak.*`, `*.tmp`, non-numeric stems, and backup copies.
+pub fn parse_profile_filename_appid(filename: str) -> Option<str> {
+    if filename.is_empty() || filename.starts_with(".") || !filename.ends_with(".env") || filename.len() <= 4 {
+        return .None
+    }
+    if filename.contains(".bak") || filename.contains(".tmp") || filename.contains("/") {
+        return .None
+    }
+    let stem = filename[0..(filename.len() - 4)].clone()
+    if stem.is_empty() || stem.starts_with("umu-") {
+        return .None
+    }
+    let norm = normalize_appid(stem)
+    if norm.is_empty() || norm != stem {
+        return .None
+    }
+    .Some(norm)
+}
+
+/// Audit summary of legacy/redundant keys inside one active `<appid>.env` profile.
+@derive(Eq, Show, std.Json)
+pub struct ProfileHygieneEntry {
+    pub appid: str
+    pub filename: str
+    pub deprecated_keys: Vec<str> = []
+    pub redundant_keys: Vec<str> = []
+    pub kept_keys: Vec<str> = []
+    pub would_remove_file: bool = false
+}
+
+/// Classify deprecated/redundant keys inside one profile `.env` file and compute migrated text.
+pub fn migrate_profile_text(text: str) -> (str, Vec<str>, Vec<str>, Vec<str>) {
+    let removed_dep: Vec<str> = []
+    let removed_red: Vec<str> = []
+    let kept: Vec<str> = []
+    let out_lines: Vec<str> = []
+    let has_active_line: bool = false
+
+    let raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    for raw_line in move raw_lines {
+        let trimmed = raw_line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") {
+            out_lines.push(raw_line)
+            continue
+        }
+        let body = if trimmed.starts_with("export ") {
+            trimmed[7..trimmed.len()].trim()
+        } else {
+            trimmed
+        }
+        let eq = body.find("=") catch { _ => {
+            out_lines.push(raw_line)
+            has_active_line = true
+            continue
+        } }
+        let key = body[0..eq].trim()
+        let val = unquote_env_value(body[(eq + 1)..body.len()].trim())
+        let low_val = to_ascii_lower(val)
+        if key == "USE_XWAYLAND" || key == "XWAYLAND" || key == "PROTON_ENABLE_WAYLAND" || key == "PROTON_USE_WAYLAND" {
+            removed_dep.push("${key}=${val}")
+            continue
+        }
+        if key == "AUTO_HDR_SWITCH" && (low_val == "0" || low_val == "false" || low_val == "off" || low_val == "no") {
+            removed_red.push("${key}=${val}")
+            continue
+        }
+        kept.push("${key}=${val}")
+        out_lines.push(raw_line)
+        has_active_line = true
+    }
+
+    if !has_active_line {
+        return ("", removed_dep, removed_red, kept)
+    }
+    let cleaned = "${std.text.join(out_lines, "\n")}\n"
+    (cleaned, removed_dep, removed_red, kept)
+}
+
+/// Audit a single active profile `.env` file without mutating anything.
+pub fn audit_profile_text(appid: str, filename: str, text: str) -> ProfileHygieneEntry {
+    let (_, dep, red, kept) = migrate_profile_text(text)
+    let would_rm = kept.is_empty() && (!dep.is_empty() || !red.is_empty())
+    ProfileHygieneEntry {
+        appid: appid.clone()
+        filename: filename.clone()
+        deprecated_keys: dep
+        redundant_keys: red
+        kept_keys: kept
+        would_remove_file: would_rm
     }
 }
 

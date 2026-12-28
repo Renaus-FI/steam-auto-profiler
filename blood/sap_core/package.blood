@@ -1,6 +1,6 @@
 Package {
     name: "sap_core"
-    version: "4.1.1"
+    version: "4.1.2"
     caps: []
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

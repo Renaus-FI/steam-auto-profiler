@@ -135,25 +135,30 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
     let first_idx = state.filtered_indices[0]
     assert state.games[first_idx].row.appid == "1091500"
 
-    let _ = update(mut state, .ToggleWayland)
     let _ = update(mut state, .ToggleHdr)
+    let _ = update(mut state, .ToggleMonitorHdrSwitch)
     let _ = update(mut state, .ToggleFsr4)
     let _ = update(mut state, .ToggleMlfg)
     let _ = update(mut state, .ToggleSpatialAudio)
     let _ = update(mut state, .ToggleSafeBaseline)
     let tog = state.games[first_idx].toggles
-    assert tog.xwayland == .On
-    assert tog.hdr == .On
+    assert tog.hdr_mode == .On
+    assert tog.auto_hdr_switch == .On
     assert tog.fsr4 == .On
     assert tog.mlfg == .On
     assert tog.spatial_audio == .On
     assert tog.safe_baseline == .On
 
     provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg/steam-auto-profiler/profiles")?
+        std.sys.write_text("/cfg/steam-auto-profiler/profiles/1091500.env", "USE_XWAYLAND=1\nVRR_CAP=225\n")?
         let path = persist_profile_toggles("/cfg", "1091500", tog)?
         let txt = std.sys.Fs.read_text(path)?
         let parsed = sap_core.parse_env_text_allowlisted(txt, false)
-        assert sap_core.env_get(parsed.view_of(), "USE_XWAYLAND") == .Some("1")
+        assert sap_core.env_get(parsed.view_of(), "USE_XWAYLAND") is .None
+        assert sap_core.env_get(parsed.view_of(), "HDR_MODE") == .Some("on")
+        assert sap_core.env_get(parsed.view_of(), "AUTO_HDR_SWITCH") == .Some("1")
+        assert sap_core.env_get(parsed.view_of(), "VRR_CAP") == .Some("225")
         assert sap_core.env_get(parsed.view_of(), "USE_FSR4") == .Some("1")
         assert sap_core.env_get(parsed.view_of(), "USE_SAFE_BASELINE") == .Some("1")
     }
@@ -166,7 +171,7 @@ test "TUI recovery clear and PII-scrubbed diagnostic export" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         sap_db.init_schema()?
         sap_db.save_recovery_state(sap_core.RecoveryState {
-            appid: "1091500", stage: 2, mode: .ConservativeXWayland, consecutive_crashes: 2
+            appid: "1091500", stage: 2, mode: .ConservativeWayland, consecutive_crashes: 2
             recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 100
         }, 100)?
         let removed = clear_tui_recovery("1091500")?

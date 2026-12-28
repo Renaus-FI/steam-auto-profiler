@@ -1,6 +1,6 @@
 namespace sap
 
-/// Unified multi-call native entrypoint for SAP v4.1.1 — Steam Auto-Profiler (100% Pure Blood).
+/// Unified multi-call native entrypoint for SAP v4.1.2 — Steam Auto-Profiler (100% Pure Blood).
 /// Strictly catches and formats all errors at the CLI boundary.
 /// Warm `run` invocations finish without initializing std.tasks.PoolTasks or touching Vulkan/wgpu.
 pub fn main() -> u8 {
@@ -42,6 +42,7 @@ priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.P
     let paths = sap_probe.resolve_host_paths()
     match sub {
         "clean-shaders" => return .Some(cmd_clean_shaders(paths, rest.view_of()))
+        "profiles" => return .Some(cmd_profiles(paths, rest.view_of()))
         "stats" => return .Some(cmd_stats(paths, rest.view_of()))
         "recovery" => return .Some(cmd_recovery(paths, rest.view_of()))
         "run" => {
@@ -208,6 +209,7 @@ priv fn print_sap_help() needs { std.sys.Stdio } {
     write_stdout("  clean-shaders  (steam-auto-clean-shaders) Safe Mesa/RADV shader cache cleaner\n")
     write_stdout("  clean-prefixes [--report] [--json]        Read-only compatdata/shadercache orphan audit\n")
     write_stdout("  rules          update [--check] [--json]  Schema-validated upstream rules overlay\n")
+    write_stdout("  profiles       migrate [--dry-run|--apply] [--json]  Audit and clean legacy profile keys\n")
     write_stdout("  sync           [--migrate-to-sap]         Span-accurate VDF LaunchOptions sync & migration\n")
     write_stdout("  proton-update  (steam-auto-proton-update) Proton-CachyOS tracker (host curl/gh + sha512sum)\n")
     write_stdout("  ui             (steam-auto-ui)            Native Vulkan GUI (sap-gui) with TUI fallback\n")
@@ -356,21 +358,22 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
 
     let saved_profiles: Vec<(str, sap_core.ProfileToggleState)> = []
     let lact_profiles: Vec<(str, str)> = []
+    let base_overrides_list: Vec<(str, sap_core.ProfileOverrides)> = []
+    let default_ov = sap_probe.load_profile_overrides(paths, "")
     let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
     let pentries = std.sys.Fs.list(pdir) catch { _ => [] }
     for pi in 0..pentries.len() {
-        let fname = pentries[pi].name
-        if fname.ends_with(".env") && fname.len() > 4 {
-            let aid = sap_core.normalize_appid(fname[0..(fname.len() - 4)])
-            if !aid.is_empty() {
-                let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
-                if !txt.is_empty() {
-                    saved_profiles.push((aid.clone(), sap_core.profile_toggles_from_env(txt)))
-                    let lp = sap_core.parse_profile_lact_from_env(txt)
-                    if !lp.is_empty() { lact_profiles.push((aid, lp)) }
-                }
-            }
+        let pe = pentries[pi]
+        if pe.kind == .Dir { continue }
+        let fname = pe.name
+        let .Some(aid) = sap_core.parse_profile_filename_appid(fname) else { continue }
+        let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
+        if !txt.is_empty() {
+            saved_profiles.push((aid.clone(), sap_core.profile_toggles_from_env(txt)))
+            let lp = sap_core.parse_profile_lact_from_env(txt)
+            if !lp.is_empty() { lact_profiles.push((aid.clone(), lp)) }
         }
+        base_overrides_list.push((aid.clone(), sap_probe.load_profile_overrides(paths, aid)))
     }
 
     let blood_ver = ""
@@ -413,6 +416,7 @@ priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -
         summary.view_of(), rules_audit.view_of(), saved_profiles.view_of(), blood_ver, stats_line,
     )
     sap_tui.apply_tui_v41_extras(mut st, armed_sessions.view_of(), bench_stats.view_of(), benches.view_of(), lact_profiles.view_of())
+    sap_tui.apply_tui_base_overrides(mut st, default_ov, base_overrides_list.view_of())
 
     let wake = terminal.WakeChannel.open()
     let waker = wake.waker()

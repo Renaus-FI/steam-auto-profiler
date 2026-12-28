@@ -51,7 +51,7 @@ test "recovery skips stage 1 when no stage-1 experimental flags active" {
     let r0 = RecoveryState { appid: "42", stage: 0, consecutive_crashes: 0 }
     let r1 = advance_recovery_state(r0, true, 5, 1, "fast-nonzero-exit", false, "11.0", "27.0", 100)
     assert r1.stage == 2
-    assert r1.mode == .ConservativeXWayland
+    assert r1.mode == .ConservativeWayland
     let r2 = advance_recovery_state(r1, true, 5, 1, "sig", false, "11.0", "27.0", 120)
     assert r2.stage == 3
     assert r2.mode == .SafeBaseline
@@ -89,7 +89,7 @@ test "vr plan scrubs flatscreen overrides and sets DISABLE_AFMF/MAKO" {
     assert vec_has_str(p.env_unset.view_of(), "RADV_EXPERIMENTAL")
 }
 
-test "2073850 rule triggers XWayland guard after merge_rules_json" {
+test "2073850 legacy XWayland rule flag is ignored under Wayland-only policy" {
     let raw = r#"{"schema_version": 1, "per_appid_rules": {"2073850": {"name": "THE FINALS", "issue": "CachyOS/proton-cachyos#369", "proton_flavor_prefix": "proton-cachyos", "affected_version_regex": "11\\.0-2026120[34]", "default_xwayland_when_affected": true}}}"#
     let reg = merge_rules_json(mut default_rules(), raw)
     let r = find_app_rule(reg, "2073850")
@@ -97,11 +97,71 @@ test "2073850 rule triggers XWayland guard after merge_rules_json" {
     let mf = MachineFacts {
         gpu_vendor: .Amd, gpu_is_rdna4: true, proton_flavor: "proton-cachyos-slr"
         proton_version: "1797455141 cachyos-11.0-20261204-slr", session: "wayland", display_hz: 240
+        hdr_state: "enabled"
     }
     let gf = GameFacts { appid: "2073850", name: "THE FINALS", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
     let p = resolve_launch_plan(reg, mf, gf, ProfileOverrides {}, RecoveryState { appid: "2073850" }, 100, "db")
-    assert p.use_xwayland
-    assert env_get(p.env_set.view_of(), "PROTON_ENABLE_WAYLAND") == .Some("0")
+    assert !p.use_xwayland
+    assert p.display_mode == "wayland"
+    assert env_get(p.env_set.view_of(), "PROTON_ENABLE_WAYLAND") == .Some("1")
+    assert env_get(p.env_set.view_of(), "DXVK_HDR") == .Some("1")
+    assert env_get(p.env_set.view_of(), "PROTON_ADD_CONFIG") is .None
+    assert env_get(p.env_set.view_of(), "STEAM_COMPAT_CONFIG") is .None
+}
+
+test "profile hygiene filter ignores backups and migrates legacy keys cleanly" {
+    assert parse_profile_filename_appid("2357570.env") == .Some("2357570")
+    assert parse_profile_filename_appid("5592220.env.bak.20261215-024749") is .None
+    assert parse_profile_filename_appid("1091500.env.sap.tmp") is .None
+    assert parse_profile_filename_appid(".hidden.env") is .None
+    assert parse_profile_filename_appid("umu-1234.env") is .None
+
+    let (t1, dep1, red1, kept1) = migrate_profile_text("USE_XWAYLAND=0\nAUTO_HDR_SWITCH=0\n")
+    assert t1.is_empty()
+    assert dep1.len() == 1 && dep1[0] == "USE_XWAYLAND=0"
+    assert red1.len() == 1 && red1[0] == "AUTO_HDR_SWITCH=0"
+    assert kept1.is_empty()
+
+    let (t2, dep2, red2, kept2) = migrate_profile_text("USE_XWAYLAND=0\nAUTO_HDR_SWITCH=1\nUSE_MLFG=0\n")
+    assert dep2.len() == 1
+    assert red2.is_empty()
+    assert kept2.len() == 2
+    assert t2.contains("AUTO_HDR_SWITCH=1")
+    assert t2.contains("USE_MLFG=0")
+    assert !t2.contains("USE_XWAYLAND")
+}
+
+test "multi-monitor WAYLANDDRV_PRIMARY_MONITOR, legacy HDR var fallback, and macro sanitization" {
+    let reg = default_rules()
+    let mf = MachineFacts {
+        gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland"
+        display_output: "DP-1", display_output_count: 2, display_hz: 240, hdr_state: "enabled"
+        proton_flavor: "proton-cachyos-slr", proton_version: "11.0-20261204-slr"
+        proton_supports_wayland: true, proton_supports_dxvk_lowlatency: true, proton_supports_vkd3d_lowlatency: true
+    }
+    let gf = GameFacts { appid: "2357570", name: "Overwatch", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+    let ov = ProfileOverrides {
+        auto_hdr_switch: .Off
+        deprecated_profile_xwayland: .On
+        vkd3d_low_latency: .Off
+        caller_proton_add_config: "wayland,vkd3dlowlatency,fsr4,customtok"
+    }
+    let p = resolve_launch_plan(reg, mf, gf, ov, RecoveryState { appid: "2357570" }, 100, "db")
+    assert env_get(p.env_set.view_of(), "WAYLANDDRV_PRIMARY_MONITOR") == .Some("DP-1")
+    assert env_get(p.env_set.view_of(), "SDL_VIDEODRIVER") == .Some("wayland")
+    assert env_get(p.env_set.view_of(), "SDL_VIDEO_DRIVER") == .Some("wayland")
+    assert env_get(p.env_set.view_of(), "DXVK_HDR") == .Some("1")
+    assert env_get(p.env_set.view_of(), "PROTON_NATIVE_AGS") == .Some("0")
+    assert env_get(p.env_set.view_of(), "RADV_EXPERIMENTAL") is .None
+    assert env_get(p.env_set.view_of(), "PROTON_ADD_CONFIG") == .Some("wayland,fsr4,customtok")
+
+    // Legacy Proton build fallback uses PROTON_ENABLE_HDR=1 only when DXVK_HDR is absent.
+    let mf_legacy = mf
+    mf_legacy.proton_flavor = "proton-legacy"
+    mf_legacy.proton_uses_legacy_hdr_var = true
+    let p_leg = resolve_launch_plan(reg, mf_legacy, gf, ProfileOverrides {}, RecoveryState { appid: "2357570" }, 100, "db")
+    assert env_get(p_leg.env_set.view_of(), "PROTON_ENABLE_HDR") == .Some("1")
+    assert env_get(p_leg.env_set.view_of(), "DXVK_HDR") is .None
 }
 
 test "proton contract drift audit classifies managed, retired, upstream, and new keys" {

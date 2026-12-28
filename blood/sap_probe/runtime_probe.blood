@@ -3,6 +3,7 @@ namespace sap_probe
 @derive(Show, std.Json)
 pub struct DisplayInfo {
     pub output: str = ""
+    pub output_count: u64 = 0
     pub width: u64 = 0
     pub height: u64 = 0
     pub hz: u16 = 60
@@ -92,36 +93,52 @@ pub fn probe_display() -> DisplayInfo needs { std.sys.Process } {
 }
 
 /// Parse kscreen-doctor -o output (stripping ANSI codes).
+/// Counts all enabled outputs and picks priority 1 (or the first enabled output).
 pub fn parse_kscreen_doctor(raw: str) -> DisplayInfo {
     let clean = strip_ansi_simple(raw)
-    let info = DisplayInfo {}
+    let best = DisplayInfo {}
+    let best_prio: u64 = 9999
+    let cur = DisplayInfo {}
+    let has_cur: bool = false
+    let cur_enabled: bool = false
+    let cur_prio: u64 = 999
+    let enabled_count: u64 = 0
     let lines = clean.split("\n")
-    let cur_output = ""
-    let is_enabled: bool = false
-    let found_active: bool = false
+
     for raw_line in move lines {
         let line = raw_line.trim()
         if line.starts_with("Output:") {
-            if found_active { break }
+            if has_cur && cur_enabled {
+                enabled_count += 1
+                if best.output.is_empty() || cur_prio < best_prio {
+                    best = cur.clone()
+                    best_prio = cur_prio
+                }
+            }
+            cur = DisplayInfo {}
             let parts = line.split(" ")
             if parts.len() >= 3 {
-                cur_output = parts[2].trim()
+                cur.output = parts[2].trim()
             }
-            is_enabled = false
+            has_cur = true
+            cur_enabled = false
+            cur_prio = 999
             continue
         }
+        if !has_cur { continue }
         if line == "enabled" {
-            is_enabled = true
-            info.output = cur_output.clone()
+            cur_enabled = true
             continue
         }
-        if is_enabled && line.starts_with("Modes:") {
-            // Find active mode marked with '*'.
+        if !cur_enabled { continue }
+        if line.starts_with("priority ") {
+            let pr = extract_first_u64(line)
+            if pr > 0 { cur_prio = pr }
+        } else if line.starts_with("Modes:") {
             let tokens = line.split(" ")
             for i in 0..tokens.len() {
                 let tok = tokens[i].trim()
                 if tok.contains("*") {
-                    // Format: 2:3440x1440@239.98*
                     let body = tok.replace("*", "")
                     let colon = body.find(":") catch { _ => 0 }
                     let spec = if colon > 0 && colon + 1 < body.len() {
@@ -133,60 +150,69 @@ pub fn parse_kscreen_doctor(raw: str) -> DisplayInfo {
                         let res = spec[0..at_pos].clone()
                         let hz_s = spec[(at_pos + 1)..spec.len()].clone()
                         if (try res.find("x")) is .Ok(xp) {
-                            info.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
-                            info.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
+                            cur.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
+                            cur.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
                         }
                         let hz_f = std.num.parse_f64(hz_s) catch { _ => 60.0 }
                         let hz_u = (hz_f + 0.5).to_u64()
                         if sap_core.check_refresh_hz(hz_u) is .Some(_) {
-                            info.hz = hz_u.to_u16()
+                            cur.hz = hz_u.to_u16()
                         }
-                        found_active = true
                     }
                 }
             }
-            continue
-        }
-        if is_enabled && line.starts_with("Vrr:") {
-            info.vrr_state = line[4..line.len()].trim()
-        } else if is_enabled && line.starts_with("HDR:") {
-            info.hdr_state = line[4..line.len()].trim()
-        } else if is_enabled && line.starts_with("SDR brightness:") {
-            info.sdr_nits = extract_first_u64(line)
-        } else if is_enabled && line.starts_with("Peak brightness:") {
-            info.peak_nits = extract_first_u64(line)
+        } else if line.starts_with("Vrr:") {
+            cur.vrr_state = line[4..line.len()].trim()
+        } else if line.starts_with("HDR:") {
+            cur.hdr_state = line[4..line.len()].trim()
+        } else if line.starts_with("SDR brightness:") {
+            cur.sdr_nits = extract_first_u64(line)
+        } else if line.starts_with("Peak brightness:") {
+            cur.peak_nits = extract_first_u64(line)
             if (try line.find("overridden with:")) is .Ok(ov_pos) {
                 let tail = line[(ov_pos + 16)..line.len()].clone()
-                info.peak_override_nits = extract_first_u64(tail)
+                cur.peak_override_nits = extract_first_u64(tail)
             }
-        } else if is_enabled && line.starts_with("Wide Color Gamut:") {
-            info.wcg_enabled = line.contains("enabled")
+        } else if line.starts_with("Wide Color Gamut:") {
+            cur.wcg_enabled = line.contains("enabled")
         }
     }
-    info
+    if has_cur && cur_enabled {
+        enabled_count += 1
+        if best.output.is_empty() || cur_prio < best_prio {
+            best = cur.clone()
+        }
+    }
+    best.output_count = enabled_count
+    best
 }
 
 priv fn parse_wlr_randr(raw: str) -> DisplayInfo {
     let info = DisplayInfo {}
+    let count: u64 = 0
     let lines = raw.split("\n")
     for l in move lines {
         let t = l.trim()
         if t.contains("current") && t.contains("Hz") && t.contains("px") {
-            let parts = t.split(" ")
-            if parts.len() >= 3 {
-                let res = parts[0]
-                if (try res.find("x")) is .Ok(xp) {
-                    info.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
-                    info.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
-                }
-                let hz_f = std.num.parse_f64(parts[2]) catch { _ => 60.0 }
-                let hz_u = (hz_f + 0.5).to_u64()
-                if sap_core.check_refresh_hz(hz_u) is .Some(_) {
-                    info.hz = hz_u.to_u16()
+            count += 1
+            if info.width == 0 {
+                let parts = t.split(" ")
+                if parts.len() >= 3 {
+                    let res = parts[0]
+                    if (try res.find("x")) is .Ok(xp) {
+                        info.width = std.num.parse_u64(res[0..xp]) catch { _ => 0 }
+                        info.height = std.num.parse_u64(res[(xp + 1)..res.len()]) catch { _ => 0 }
+                    }
+                    let hz_f = std.num.parse_f64(parts[2]) catch { _ => 60.0 }
+                    let hz_u = (hz_f + 0.5).to_u64()
+                    if sap_core.check_refresh_hz(hz_u) is .Some(_) {
+                        info.hz = hz_u.to_u16()
+                    }
                 }
             }
         }
     }
+    info.output_count = count
     info
 }
 
@@ -588,6 +614,7 @@ priv fn extract_proton_switches(proton_path: str) -> Vec<str> needs { std.sys.Fs
         "PROTON_USE_WOW64", "PROTON_DXVK_LOWLATENCY", "PROTON_VKD3D_LOWLATENCY",
         "PROTON_LOCAL_SHADER_CACHE", "PROTON_NATIVE_AGS", "PROTON_USE_OPTISCALER",
         "PROTON_XESS_UPGRADE", "PROTON_DISCORD_BRIDGE", "LOW_LATENCY_LAYER",
+        "PROTON_ENABLE_HDR", "DXVK_HDR",
     ]
     let out: Vec<str> = []
     let txt = std.sys.Fs.read_text(proton_path) catch { _ => return out }

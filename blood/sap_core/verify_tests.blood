@@ -27,6 +27,14 @@ struct PolicyCase {
     want_bleeding_edge: bool
     want_spatial: bool
     awacy_external: bool
+    recovery_stage: u8
+    legacy_profile_xwayland: bool
+    auto_hdr_switch_off: bool
+    shell_wayland_off: bool
+    shell_dxvk_no_hdr: bool
+    shell_vkd3d_ll_off: bool
+    shell_vrr_cap_235: bool
+    macro_re_enable: bool
 }
 
 @derive(Copy, Eq, Ord, Hash)
@@ -46,6 +54,13 @@ enum PolicyAct {
     EvalSpeakerSpatial
     EvalLiveSinkHeadphone
     EvalLiveSinkSpeaker
+    EvalWaylandStage2LegacyXw
+    EvalWaylandStage3LegacyXw
+    EvalAutoHdrSwitchOffDecoupled
+    EvalAcHdrEnabled
+    EvalShellDiagWaylandOff
+    EvalShellDxvkNoHdr
+    EvalShellOverridesAndMacroStrip
 }
 
 @derive(Copy)
@@ -53,6 +68,10 @@ struct PolicySafetyModel {
     plant_bug: bool = false
     plant_lsfg_ll_bug: bool = false
     plant_awacy_bug: bool = false
+    plant_recovery_xw_bug: bool = false
+    plant_auto_hdr_blocks_bug: bool = false
+    plant_profile_clobbers_shell_bug: bool = false
+    plant_macro_re_enable_bug: bool = false
 }
 
 fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
@@ -74,6 +93,7 @@ fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
         proton_flavor: "proton-cachyos-slr"
         proton_version: "11.0-test"
         proton_supports_spatial_sound: true
+        proton_supports_wayland: true
         proton_supports_dxvk_lowlatency: true
         proton_supports_vkd3d_lowlatency: true
         proton_supports_optiscaler: true
@@ -109,13 +129,54 @@ fn eval_case(m: PolicySafetyModel, c: PolicyCase) -> ResolvedPlan {
         reflex_layer: if c.want_reflex_layer { .On } else { .Auto }
         bleeding_edge: if c.want_bleeding_edge { .On } else { .Auto }
         spatial_sound: if c.want_spatial { .On } else { .Auto }
+        deprecated_profile_xwayland: if c.legacy_profile_xwayland { .On } else { .Auto }
+        auto_hdr_switch: if c.auto_hdr_switch_off { .Off } else { .Auto }
+        shell_wayland_override: if c.shell_wayland_off { .Off } else { .Auto }
+        display_override_source: if c.shell_wayland_off { "env:PROTON_ENABLE_WAYLAND=0 [diagnostic-override]" } else { "" }
+        hdr_mode: if c.shell_dxvk_no_hdr { .Off } else { .Auto }
+        dxvk_no_hdr: if c.shell_dxvk_no_hdr { .On } else { .Auto }
+        hdr_source: if c.shell_dxvk_no_hdr { "env:DXVK_NO_HDR=1" } else { "" }
+        vkd3d_low_latency: if c.shell_vkd3d_ll_off { .Off } else { .Auto }
+        vkd3d_ll_source: if c.shell_vkd3d_ll_off { "env:PROTON_VKD3D_LOWLATENCY=0" } else { "" }
+        vrr_cap_explicit: if c.shell_vrr_cap_235 { .Some(235u16) } else { .None }
+        vrr_cap_source: if c.shell_vrr_cap_235 { "env:VRR_CAP=235" } else { "" }
+        caller_proton_add_config: if c.macro_re_enable || c.shell_wayland_off { "wayland,vkd3dlowlatency,fsr4" } else { "" }
+        caller_steam_compat_config: if c.macro_re_enable || c.shell_wayland_off { "wayland,vkd3dlowlatency" } else { "" }
     }
-    let p = resolve_launch_plan(reg, mf, gf, ov, RecoveryState { appid: gf.appid.clone() }, 1000, "mem")
+    let rec = RecoveryState {
+        appid: gf.appid.clone()
+        stage: c.recovery_stage
+        mode: match c.recovery_stage {
+            1 => .SafeLayers
+            2 => .ConservativeWayland
+            3 => .SafeBaseline
+            _ => .None
+        }
+        recorded_proton_version: mf.proton_version.clone()
+        recorded_mesa_version: mf.mesa_version.clone()
+    }
+    let p = resolve_launch_plan(reg, mf, gf, ov, rec, 1000, "mem")
     if m.plant_bug && c.anticheat {
         env_set_kv(mut p.env_set, "PROTON_USE_OPTISCALER", "1")
     }
     if m.plant_lsfg_ll_bug && c.want_lsfg && !c.anticheat {
         env_set_kv(mut p.env_set, "PROTON_VKD3D_LOWLATENCY", "1")
+    }
+    if m.plant_recovery_xw_bug && c.recovery_stage >= 2 {
+        p.use_xwayland = true
+        p.display_mode = "xwayland"
+        env_set_kv(mut p.env_set, "PROTON_ENABLE_WAYLAND", "0")
+    }
+    if m.plant_auto_hdr_blocks_bug && c.auto_hdr_switch_off {
+        p.hdr = 0u8
+        env_remove_key(mut p.env_set, "DXVK_HDR")
+    }
+    if m.plant_profile_clobbers_shell_bug && c.shell_vrr_cap_235 {
+        p.vrr_cap = 225u16
+        env_set_kv(mut p.env_set, "DXVK_FRAME_RATE", "225")
+    }
+    if m.plant_macro_re_enable_bug && c.shell_vkd3d_ll_off {
+        env_set_kv(mut p.env_set, "PROTON_ADD_CONFIG", "wayland,vkd3dlowlatency")
     }
     p
 }
@@ -127,6 +188,9 @@ fn case_for_action(a: PolicyAct) -> PolicyCase {
         builtin_binaural: false, want_mlfg: false, want_afmf: false, want_lsfg: false,
         want_optiscaler: false, want_reflex_layer: false, want_bleeding_edge: false,
         want_spatial: false, awacy_external: false,
+        recovery_stage: 0, legacy_profile_xwayland: false, auto_hdr_switch_off: false,
+        shell_wayland_off: false, shell_dxvk_no_hdr: false, shell_vkd3d_ll_off: false,
+        shell_vrr_cap_235: false, macro_re_enable: false,
     }
     match a {
         .EvalAcSpeaker => PolicyCase { anticheat: true, speaker_sink: true, want_optiscaler: true, want_mlfg: true, want_afmf: true, want_reflex_layer: true, want_bleeding_edge: true, ..base }
@@ -144,6 +208,13 @@ fn case_for_action(a: PolicyAct) -> PolicyCase {
         .EvalSpeakerSpatial => PolicyCase { speaker_sink: true, ..base }
         .EvalLiveSinkHeadphone => PolicyCase { speaker_sink: false, builtin_binaural: false, ..base }
         .EvalLiveSinkSpeaker => PolicyCase { speaker_sink: true, builtin_binaural: false, ..base }
+        .EvalWaylandStage2LegacyXw => PolicyCase { recovery_stage: 2, legacy_profile_xwayland: true, ..base }
+        .EvalWaylandStage3LegacyXw => PolicyCase { recovery_stage: 3, legacy_profile_xwayland: true, ..base }
+        .EvalAutoHdrSwitchOffDecoupled => PolicyCase { auto_hdr_switch_off: true, legacy_profile_xwayland: true, ..base }
+        .EvalAcHdrEnabled => PolicyCase { anticheat: true, auto_hdr_switch_off: true, ..base }
+        .EvalShellDiagWaylandOff => PolicyCase { shell_wayland_off: true, ..base }
+        .EvalShellDxvkNoHdr => PolicyCase { shell_dxvk_no_hdr: true, ..base }
+        .EvalShellOverridesAndMacroStrip => PolicyCase { shell_vkd3d_ll_off: true, shell_dxvk_no_hdr: true, shell_vrr_cap_235: true, macro_re_enable: true, ..base }
     }
 }
 
@@ -165,6 +236,13 @@ impl verify.Named<PolicyAct> for PolicySafetyModel {
             .EvalSpeakerSpatial => "speaker_spatial"
             .EvalLiveSinkHeadphone => "live_sink_headphone"
             .EvalLiveSinkSpeaker => "live_sink_speaker"
+            .EvalWaylandStage2LegacyXw => "wayland_stage2_legacy_xw"
+            .EvalWaylandStage3LegacyXw => "wayland_stage3_legacy_xw"
+            .EvalAutoHdrSwitchOffDecoupled => "auto_hdr_switch_off_decoupled"
+            .EvalAcHdrEnabled => "ac_hdr_enabled"
+            .EvalShellDiagWaylandOff => "shell_diag_wayland_off"
+            .EvalShellDxvkNoHdr => "shell_dxvk_no_hdr"
+            .EvalShellOverridesAndMacroStrip => "shell_overrides_macro_strip"
         }
     }
 }
@@ -176,7 +254,9 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
             speaker_sink: false, builtin_binaural: false, want_mlfg: false,
             want_afmf: false, want_lsfg: false, want_optiscaler: false,
             want_reflex_layer: false, want_bleeding_edge: false, want_spatial: false,
-            awacy_external: false,
+            awacy_external: false, recovery_stage: 0, legacy_profile_xwayland: false,
+            auto_hdr_switch_off: false, shell_wayland_off: false, shell_dxvk_no_hdr: false,
+            shell_vkd3d_ll_off: false, shell_vrr_cap_235: false, macro_re_enable: false,
         })
     }
     fn actions(_m: Self, s: PolicyCase, mut out: Vec<PolicyAct>) {
@@ -196,6 +276,13 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
             out.push(.EvalSpeakerSpatial)
             out.push(.EvalLiveSinkHeadphone)
             out.push(.EvalLiveSinkSpeaker)
+            out.push(.EvalWaylandStage2LegacyXw)
+            out.push(.EvalWaylandStage3LegacyXw)
+            out.push(.EvalAutoHdrSwitchOffDecoupled)
+            out.push(.EvalAcHdrEnabled)
+            out.push(.EvalShellDiagWaylandOff)
+            out.push(.EvalShellDxvkNoHdr)
+            out.push(.EvalShellOverridesAndMacroStrip)
         }
     }
     fn step(_m: Self, _s: PolicyCase, a: PolicyAct) -> Option<PolicyCase> {
@@ -266,6 +353,60 @@ impl verify.Model<PolicyCase, PolicyAct> for PolicySafetyModel {
         {
             broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("lsfg_mutual_exclusion_broken")))
         }
+
+        // Invariant 6: Strict Wayland-Only policy across ALL recovery stages 0..=3 and legacy USE_XWAYLAND=1 profiles.
+        if !s.native_linux && !s.shell_wayland_off {
+            if p.use_xwayland || p.display_mode != "wayland" || env_get(ev, "PROTON_ENABLE_WAYLAND") != .Some("1") {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("auto_xwayland_fallback_forbidden")))
+            }
+        }
+
+        // Invariant 7: One-shot shell PROTON_ENABLE_WAYLAND=0 strips `wayland` everywhere and marks diagnostic-override.
+        if !s.native_linux && s.shell_wayland_off {
+            let add_cfg = env_get(ev, "PROTON_ADD_CONFIG") ?? ""
+            let cmp_cfg = env_get(ev, "STEAM_COMPAT_CONFIG") ?? ""
+            if !p.use_xwayland
+                || !p.display_mode_source.contains("diagnostic-override")
+                || env_get(ev, "PROTON_ENABLE_WAYLAND") != .Some("0")
+                || env_get(ev, "PROTON_USE_WAYLAND") != .Some("0")
+                || env_get(ev, "SDL_VIDEO_DRIVER") != .Some("x11")
+                || add_cfg.contains("wayland")
+                || cmp_cfg.contains("wayland")
+            {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("diag_xwayland_strip_incomplete")))
+            }
+        }
+
+        // Invariant 8: AUTO_HDR_SWITCH=0 never blocks DXVK_HDR=1; no removed PROTON_ENABLE_HDR on DXVK_HDR builds.
+        if !s.native_linux && !s.shell_wayland_off && !s.shell_dxvk_no_hdr && s.recovery_stage < 2 && s.auto_hdr_switch_off {
+            if p.hdr != 1 || env_get(ev, "DXVK_HDR") != .Some("1") || env_get(ev, "PROTON_ENABLE_HDR") is .Some(_) {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("auto_hdr_switch_blocked_dxvk_hdr")))
+            }
+        }
+
+        // Invariant 9: Explicit DXVK_NO_HDR=1 disables HDR without disabling Wayland.
+        if !s.native_linux && s.shell_dxvk_no_hdr && !s.shell_wayland_off {
+            if p.hdr != 0 || env_get(ev, "DXVK_HDR") is .Some(_) || env_get(ev, "PROTON_ENABLE_WAYLAND") != .Some("1") {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("dxvk_no_hdr_violated")))
+            }
+        }
+
+        // Invariant 10: Shell overrides always win and macro tokens never re-enable disabled flags.
+        if !s.native_linux && s.shell_vrr_cap_235 {
+            if p.vrr_cap != 235u16 || env_get(ev, "DXVK_FRAME_RATE") != .Some("235") {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("shell_override_clobbered")))
+            }
+        }
+        if !s.native_linux && s.shell_vkd3d_ll_off {
+            let add_cfg = env_get(ev, "PROTON_ADD_CONFIG") ?? ""
+            let cmp_cfg = env_get(ev, "STEAM_COMPAT_CONFIG") ?? ""
+            if env_get(ev, "PROTON_VKD3D_LOWLATENCY") != .Some("0")
+                || add_cfg.contains("vkd3dlowlatency")
+                || cmp_cfg.contains("vkd3dlowlatency")
+            {
+                broken.push(verify.FailureId.invariant("policy", verify.FailureKind.Custom("macro_re_enabled_disabled_flag")))
+            }
+        }
     }
 }
 
@@ -274,17 +415,29 @@ test "verify: policy safety invariants hold across all cases" {
     let _ = sp.explore(.{ name: "policy_safety", deadlock: false })
 }
 
-test "verify: mutation gate catches anti-cheat, LSFG conflict, and AWACY bypass" {
+test "verify: mutation gate catches anti-cheat, LSFG, AWACY, Wayland-only, HDR, override, and macro bugs" {
     let mutant = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_bug: true })
         .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
     let mutant_lsfg = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_lsfg_ll_bug: true })
         .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
     let mutant_awacy = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_awacy_bug: true })
         .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    let mutant_rec_xw = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_recovery_xw_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    let mutant_hdr_blk = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_auto_hdr_blocks_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    let mutant_shell = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_profile_clobbers_shell_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
+    let mutant_macro = verify.spec<PolicySafetyModel, PolicyCase, PolicyAct>(PolicySafetyModel { plant_macro_re_enable_bug: true })
+        .try_explore(.{ name: "policy_safety", deadlock: false }).verdict
     verify.assert_all_break([
         verify.breaks("planted_ac_optiscaler", mutant, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
         verify.breaks("planted_lsfg_vkd3d_ll", mutant_lsfg, op: .Some("policy"), kind: .Some(.Custom("fg_with_vkd3d_lowlatency"))),
         verify.breaks("planted_awacy_bypass", mutant_awacy, op: .Some("policy"), kind: .Some(.Custom("anticheat_unsafe_tweak"))),
+        verify.breaks("planted_recovery_xwayland_fallback", mutant_rec_xw, op: .Some("policy"), kind: .Some(.Custom("auto_xwayland_fallback_forbidden"))),
+        verify.breaks("planted_auto_hdr_switch_blocks_dxvk_hdr", mutant_hdr_blk, op: .Some("policy"), kind: .Some(.Custom("auto_hdr_switch_blocked_dxvk_hdr"))),
+        verify.breaks("planted_profile_clobbers_shell_override", mutant_shell, op: .Some("policy"), kind: .Some(.Custom("shell_override_clobbered"))),
+        verify.breaks("planted_macro_token_re_enables_disabled_flag", mutant_macro, op: .Some("policy"), kind: .Some(.Custom("macro_re_enabled_disabled_flag"))),
     ])
 }
 
@@ -462,8 +615,8 @@ test "verify: profile toggle serializer round-trips cleanly through allowlisted 
             _ => 0u8
         }
         let st = ProfileToggleState {
-            xwayland: pick
-            hdr: if t.uint_span(0, 1) == 1 { .On } else { .Off }
+            hdr_mode: if t.uint_span(0, 1) == 1 { .On } else { .Off }
+            auto_hdr_switch: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
             fsr4: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
             fsr4_model: fsr4_m
             mlfg: if t.uint_span(0, 1) == 1 { .Off } else { .Auto }
@@ -476,6 +629,7 @@ test "verify: profile toggle serializer round-trips cleanly through allowlisted 
             optiscaler_preset: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
             safe_baseline: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
         }
+        let _ = pick
         let env_txt = format_profile_toggles_env_with_lact(st, "Gaming")
         let safe = !env_txt.contains("$(") && !env_txt.contains("`") && !env_txt.contains(";")
         let round = profile_toggles_from_env(env_txt)

@@ -1,4 +1,4 @@
-# Fish completion for sap (SAP — Steam Auto-Profiler v4.1.0)
+# Fish completion for sap (SAP — Steam Auto-Profiler v4.1.2)
 
 complete -c sap -f
 complete -c sap -s h -l help -d 'Show help message'
@@ -16,6 +16,7 @@ complete -c sap -n '__fish_use_subcommand' -a 'bench' -d 'MangoHud CSV comparato
 complete -c sap -n '__fish_use_subcommand' -a 'clean-shaders' -d 'Safe Mesa/RADV shader cache cleaner'
 complete -c sap -n '__fish_use_subcommand' -a 'clean-prefixes' -d 'Read-only compatdata/shadercache orphan audit'
 complete -c sap -n '__fish_use_subcommand' -a 'rules' -d 'Schema-validated upstream rules overlay'
+complete -c sap -n '__fish_use_subcommand' -a 'profiles' -d 'Audit and safely migrate legacy profile keys'
 complete -c sap -n '__fish_use_subcommand' -a 'sync' -d 'Span-accurate VDF LaunchOptions sync and migration'
 complete -c sap -n '__fish_use_subcommand' -a 'proton-update' -d 'Proton-CachyOS tracker'
 complete -c sap -n '__fish_use_subcommand' -a 'ui' -d 'Native Vulkan GUI (sap-gui) with TUI fallback'
@@ -58,6 +59,11 @@ complete -c sap -n '__fish_seen_subcommand_from bench' -l markdown -d 'Output Ma
 complete -c sap -n '__fish_seen_subcommand_from rules' -a 'update' -d 'Fetch and validate upstream rules overlay'
 complete -c sap -n '__fish_seen_subcommand_from rules' -l check -d 'Check upstream rules without writing'
 complete -c sap -n '__fish_seen_subcommand_from rules' -l json -d 'Output JSON'
+
+complete -c sap -n '__fish_seen_subcommand_from profiles' -a 'migrate audit' -d 'Audit or migrate legacy profile keys'
+complete -c sap -n '__fish_seen_subcommand_from profiles' -l dry-run -d 'Preview changes without writing (default)'
+complete -c sap -n '__fish_seen_subcommand_from profiles' -l apply -d 'Create .bak backups and clean legacy keys'
+complete -c sap -n '__fish_seen_subcommand_from profiles' -l json -d 'Output JSON'
 
 complete -c sap -n '__fish_seen_subcommand_from clean-prefixes' -l report -d 'Read-only prefix disk and orphan audit'
 complete -c sap -n '__fish_seen_subcommand_from clean-prefixes' -l json -d 'Output JSON'

@@ -36,6 +36,27 @@ priv fn has_tok(data: [u8], tok: str) -> bool {
     simd_find_slice(data, nb, 0) is .Some(_)
 }
 
+priv fn is_ident_byte(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn has_bounded_tok(data: [u8], tok: str) -> bool {
+    let nb: [u8] = tok
+    if nb.is_empty() { return false }
+    let start: u64 = 0
+    while start + nb.len() <= data.len() {
+        let .Some(pos) = simd_find_slice(data, nb, start) else {
+            return false
+        }
+        let left_ok = pos == 0 || !is_ident_byte(data[pos - 1])
+        if left_ok {
+            return true
+        }
+        start = pos + 1
+    }
+    false
+}
+
 priv fn has_any_tok(data: [u8], toks: [str]) -> bool {
     for i in 0..toks.len() {
         if has_tok(data, toks[i]) {
@@ -81,7 +102,13 @@ pub fn scan_pe_elf_bytes(data: [u8]) -> sap_core.PeScanResult {
         res.engine_name = "RE Engine"
     } else if has_tok(data, "ForzaTech") {
         res.engine_name = "ForzaTech"
-    } else if has_any_tok(data, ["rage::", "RDR2.exe"]) {
+    } else if has_any_tok(data, [
+        "RDR2.exe", "RDR.exe", "GTA5.exe", "PlayGTAV.exe",
+        "rage::grc", "rage::fiDevice", "rage::sysMem", "rage::datBase",
+        "rage::pgBase", "rage::fwEntity", "rage::atArray", "rage::scrThread",
+    ]) || (has_bounded_tok(data, "rage::") && has_any_tok(data, [
+        "Rockstar Games", "RockstarGames", "grcDevice", "fiDevice", "sysMemAllocator",
+    ])) {
         res.engine_name = "RAGE"
     } else if has_any_tok(data, ["tier0.dll", "tier0_s.dll"]) && has_tok(data, "client.dll") {
         res.engine_name = "Source"
@@ -151,9 +178,22 @@ pub fn scan_pe_elf_bytes(data: [u8]) -> sap_core.PeScanResult {
 }
 
 priv fn is_helper_exe(rel_low: str) -> bool {
-    rel_low.contains("crashreporter")
+    rel_low.contains("crashreport")
+        || rel_low.contains("crashmailer")
         || rel_low.contains("crashpad_handler")
+        || rel_low.contains("crs-handler")
+        || rel_low.contains("bpreport")
         || rel_low.contains("unitycrashhandler")
+        || rel_low.contains("blizzardbrowser")
+        || rel_low.contains("blizzarderror")
+        || rel_low.contains("epiconlineservices")
+        || rel_low.contains("cefprocess")
+        || rel_low.contains("webhelper")
+        || rel_low.contains("qc_eyes")
+        || rel_low.contains("support/software/")
+        || rel_low.contains("ndp4")
+        || rel_low.contains("redist/")
+        || rel_low.contains("_commonredist/")
         || rel_low.contains("ueprereq")
         || rel_low.contains("vcredist")
         || rel_low.contains("vc_redist")
@@ -172,9 +212,10 @@ priv fn is_helper_exe(rel_low: str) -> bool {
 
 priv fn exe_priority(rel_low: str) -> u64 {
     if rel_low.ends_with("-win64-shipping.exe") { return 100 }
-    if rel_low.contains("bin/x64/") && rel_low.ends_with(".exe") { return 90 }
+    if (rel_low.contains("bin/x64/") || rel_low.contains("bin/win_x64/")) && rel_low.ends_with(".exe") { return 90 }
     if rel_low.contains("linuxsteamrt64/") && (rel_low.ends_with(".x86_64") || rel_low.ends_with("/dota2")) { return 88 }
     if rel_low.ends_with(".x86_64") { return 80 }
+    if !rel_low.contains("/") && rel_low.ends_with(".exe") { return 76 }
     if rel_low.ends_with(".exe") { return 70 }
     0
 }
@@ -367,5 +408,26 @@ test "game_scanner detects UE5, REDengine, Godot, Source2 ELF, and skips Chromiu
         assert r_cef.is_chromium_cef
         assert r_cef.engine_name.is_empty()
         assert r_cef.graphics_api == "DX11"
+
+        // Overwatch-like layout: Chromium helper containing ThreadLocalStorage:: must never match RAGE.
+        std.sys.Fs.make_dir_all("/g/ow/BlizzardBrowser")?
+        let b_bb = std.bytes.Bytes.new()
+        b_bb.push_str("MZ\x00\x00PlatformThreadLocalStorage::AllocTLS(&key)\x00libcef.dll\x00")
+        std.sys.Fs.write("/g/ow/BlizzardBrowser/BlizzardBrowser.exe", std.bytes.Bytes.into_vec(move b_bb))?
+        let b_ow = std.bytes.Bytes.new()
+        b_ow.push_str("MZ\x00\x00D3D12Core.dll\x00d3d11.dll\x00")
+        std.sys.Fs.write("/g/ow/Overwatch.exe", std.bytes.Bytes.into_vec(move b_ow))?
+        let r_ow = scan_game_directory_pe_elf("/g/ow", ["BlizzardBrowser/BlizzardBrowser.exe", "Overwatch.exe"])
+        assert r_ow.pe_exe == "Overwatch.exe"
+        assert r_ow.engine_name != "RAGE"
+        assert r_ow.graphics_api.contains("DX12")
+
+        // Genuine Rockstar RAGE binary matches cleanly.
+        std.sys.Fs.make_dir_all("/g/rdr")?
+        let b_rage = std.bytes.Bytes.new()
+        b_rage.push_str("MZ\x00\x00rage::grcDevice\x00Rockstar Games\x00d3d12.dll\x00")
+        std.sys.Fs.write("/g/rdr/RDR2.exe", std.bytes.Bytes.into_vec(move b_rage))?
+        let r_rage = scan_game_directory_pe_elf("/g/rdr", ["RDR2.exe"])
+        assert r_rage.engine_name == "RAGE"
     }
 }

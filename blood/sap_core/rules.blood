@@ -77,7 +77,6 @@ pub fn default_rules() -> RulesRegistry {
                 builtin_binaural: true
                 spatial_audio_engine: "CrySpatial"
                 no_bleeding_edge: true
-                force_xwayland: true
                 force_safedx12: true
                 lock_afmf: true
                 default_sharpen_preset: "sharp-taa"
@@ -93,7 +92,6 @@ pub fn default_rules() -> RulesRegistry {
                 issue: "CachyOS/proton-cachyos#369"
                 proton_flavor_prefix: "proton-cachyos"
                 affected_version_contains: ["11.0-20261203", "11.0-20261204"]
-                default_xwayland_when_affected: true
             },
             AppRule {
                 appid: "1172620"
@@ -101,7 +99,6 @@ pub fn default_rules() -> RulesRegistry {
                 issue: "vkd3d-proton#3501"
                 doctor_min_build_date: 20261120
                 no_bleeding_edge: true
-                force_xwayland: true
                 force_safedx12: true
                 force_cef_fix: true
             },
@@ -128,7 +125,6 @@ pub fn default_rules() -> RulesRegistry {
                 auto_optiscaler_rdna34: true
                 optiscaler_dll: "dbghelp.dll"
                 no_bleeding_edge: true
-                force_xwayland: true
                 force_safedx12: true
                 force_cef_fix: true
                 lock_afmf: true
@@ -142,7 +138,6 @@ pub fn default_rules() -> RulesRegistry {
                 auto_optiscaler_rdna34: true
                 optiscaler_dll: "dbghelp.dll"
                 no_bleeding_edge: true
-                force_xwayland: true
                 force_safedx12: true
                 force_cef_fix: true
                 lock_afmf: true

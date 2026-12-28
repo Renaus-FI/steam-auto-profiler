@@ -77,59 +77,77 @@ pub fn resolve_launch_plan(
     )
     let is_hunt_594650 = g.appid == "594650"
 
-    // Rule flags
+    // Rule flags (XWayland guard flags are deprecated and ignored under Wayland-only architecture).
     let rule_no_be: bool = false
-    let rule_force_xw: bool = false
     let rule_force_safe_dx12: bool = false
     let rule_force_cef: bool = false
     let rule_lock_afmf: bool = false
-    let rule_affected_xw: bool = false
     let rule_vkd3d_cfg = ""
     let rule_opti_rdna34: bool = false
     let rule_issue = ""
     if rule_opt is .Some(rule) {
         rule_no_be = rule.no_bleeding_edge
-        rule_force_xw = rule.force_xwayland
         rule_force_safe_dx12 = rule.force_safedx12
         rule_force_cef = rule.force_cef_fix
         rule_lock_afmf = rule.lock_afmf
         rule_vkd3d_cfg = rule.vkd3d_config.clone()
         rule_opti_rdna34 = rule.auto_optiscaler_rdna34
         rule_issue = rule.issue.clone()
-        if rule.default_xwayland_when_affected
-            && !rule.proton_flavor_prefix.is_empty()
-            && contains_ci(plan.proton_flavor, rule.proton_flavor_prefix)
-        {
-            for idx in 0..rule.affected_version_contains.len() {
-                if plan.proton_version.contains(rule.affected_version_contains[idx]) {
-                    rule_affected_xw = true
-                    break
-                }
-            }
+        if rule.force_xwayland || rule.default_xwayland_when_affected {
+            plan.guards.push("AppID ${g.appid}${if !rule_issue.is_empty() { " (${rule_issue})" } else { "" }}: deprecated XWayland rule flag ignored under Wayland-only policy")
         }
     }
 
-    // Recovery stage overrides.
+    // Recovery stage overrides (strictly Wayland-only across all stages 0..=3).
     let conservative = ov.conservative == .On || rec.stage >= 2
     let safe_baseline = ov.safe_baseline == .On || rec.stage >= 3
     let stage1_safe_layers = rec.stage >= 1
     plan.conservative = conservative
     plan.safe_baseline = safe_baseline
 
-    // Session & XWayland decision.
+    // Display mode: Wayland-only for all non-VR Wayland-capable Proton builds.
+    // XWayland is strictly limited to an explicit one-shot shell PROTON_ENABLE_WAYLAND=0 override.
     let is_wayland_session = m.session == "wayland"
-    let use_xwayland: bool = !is_wayland_session || rule_force_xw || rule_affected_xw || rec.stage >= 2
-    if ov.xwayland == .On { use_xwayland = true }
-    else if ov.xwayland == .Off && !rule_force_xw && !rule_affected_xw { use_xwayland = false }
-
-    if rule_affected_xw && use_xwayland {
-        plan.guards.push("AppID ${g.appid} (${rule_issue}) guard: XWayland defaulted on Proton-CachyOS ${plan.proton_version}")
-        add_trace(mut plan, "display", "USE_XWAYLAND", "1", "rule:${rule_issue}", "affected Proton-CachyOS version")
-    } else if rule_force_xw && use_xwayland {
-        add_trace(mut plan, "display", "USE_XWAYLAND", "1", "rule:${g.appid}", "per-title XWayland stability guard")
+    let proton_wayland_capable = m.proton_supports_wayland
+        || is_proton_cachyos
+        || plan.proton_flavor.is_empty()
+        || contains_ci(plan.proton_flavor, "proton 10")
+        || contains_ci(plan.proton_flavor, "proton 11")
+        || contains_ci(plan.proton_flavor, "experimental")
+        || contains_ci(plan.proton_flavor, "ge-proton")
+    let diagnostic_xwayland = ov.shell_wayland_override == .Off
+    let use_xwayland: bool = !is_wayland_session || !proton_wayland_capable || diagnostic_xwayland
+    if ov.deprecated_profile_xwayland == .On {
+        plan.guards.push("deprecated profile key USE_XWAYLAND=1 ignored under Wayland-only policy (run 'sap profiles migrate' to clean up)")
+    }
+    if diagnostic_xwayland {
+        plan.display_mode = "xwayland"
+        plan.display_mode_source = if !ov.display_override_source.is_empty() {
+            ov.display_override_source.clone()
+        } else {
+            "env:PROTON_ENABLE_WAYLAND=0 [diagnostic-override]"
+        }
+        plan.guards.push("diagnostic-override: XWayland enabled for this launch only via explicit shell PROTON_ENABLE_WAYLAND=0")
+        add_trace(mut plan, "display", "DisplayMode", "xwayland", plan.display_mode_source.clone(), "one-shot shell override")
+    } else if !is_wayland_session {
+        plan.display_mode = m.session.clone()
+        plan.display_mode_source = "session:${m.session}"
+        add_trace(mut plan, "display", "DisplayMode", m.session.clone(), plan.display_mode_source.clone(), "non-Wayland session")
+    } else if !proton_wayland_capable {
+        plan.display_mode = "xwayland"
+        plan.display_mode_source = "proton:no-wayland-support"
+        add_trace(mut plan, "display", "DisplayMode", "xwayland", "proton:no-wayland-support", "Proton build lacks Wayland driver")
+    } else {
+        plan.display_mode = "wayland"
+        plan.display_mode_source = if ov.shell_wayland_override == .On && !ov.display_override_source.is_empty() {
+            ov.display_override_source.clone()
+        } else {
+            "policy:wayland-only"
+        }
+        add_trace(mut plan, "display", "DisplayMode", "wayland", plan.display_mode_source.clone(), "native Wayland enforced (zero auto-XWayland fallback)")
     }
 
-    // Steam Controller 2026 routing.
+    // Steam Controller 2026 routing (stays native Wayland-HDR on Wayland sessions).
     let sc_mode: SteamControllerMode = match ov.steam_controller {
         .Auto => {
             if m.steam_controller_present {
@@ -138,10 +156,8 @@ pub fn resolve_launch_plan(
                 .Off
             }
         }
+        .XWayland => if use_xwayland { .XWayland } else { .WaylandHdr }
         other => other
-    }
-    if sc_mode == .XWayland && !is_native {
-        use_xwayland = true
     }
     plan.steam_controller_mode = sc_mode.as_str()
     plan.use_xwayland = use_xwayland
@@ -184,6 +200,7 @@ pub fn resolve_launch_plan(
 
     let auto_vk_video_decode = is_amd
         && has_radv_video_decode
+        && !is_ac
         && !conservative
         && !safe_baseline
         && !stage1_safe_layers
@@ -288,19 +305,48 @@ pub fn resolve_launch_plan(
     }
 
     // DXVK / VKD3D low-latency forks.
-    let auto_dxvk_ll = !is_native && !use_mlfg && !safe_baseline && !conservative
-    let use_dxvk_ll = auto_dxvk_ll && (m.proton_supports_dxvk_lowlatency || is_proton_cachyos)
+    // VKD3D low-latency is only auto-enabled for non-AC titles with Reflex signals to avoid
+    // waitable-swapchain/FramePacer stalls on non-Reflex titles under winewayland.drv.
+    let auto_dxvk_ll = !is_native
+        && !use_mlfg
+        && !safe_baseline
+        && !conservative
+        && !stage1_safe_layers
+        && (m.proton_supports_dxvk_lowlatency || is_proton_cachyos)
+    let use_dxvk_ll = resolve_tri(ov.dxvk_low_latency, auto_dxvk_ll)
+    if is_native || use_mlfg || safe_baseline {
+        use_dxvk_ll = false
+    }
     let auto_vkd3d_ll = !is_native
         && !any_fg
         && !safe_baseline
         && !conservative
+        && !stage1_safe_layers
+        && !is_ac
+        && g.has_reflex
         && !is_hunt_594650
         && m.gpu_vendor != .Intel
         && !rule_force_safe_dx12
-    let use_vkd3d_ll = auto_vkd3d_ll && (m.proton_supports_vkd3d_lowlatency || is_proton_cachyos)
+        && (m.proton_supports_vkd3d_lowlatency || is_proton_cachyos)
+    let use_vkd3d_ll = resolve_tri(ov.vkd3d_low_latency, auto_vkd3d_ll)
+    if is_native || any_fg || safe_baseline {
+        use_vkd3d_ll = false
+    }
     if use_vkd3d_ll {
         use_reflex_layer = false
     }
+    let vkd3d_ll_src = if ov.vkd3d_low_latency != .Auto && !ov.vkd3d_ll_source.is_empty() {
+        ov.vkd3d_ll_source.clone()
+    } else if any_fg || safe_baseline || conservative || stage1_safe_layers {
+        "guard:recovery-or-fg"
+    } else if is_ac {
+        "policy:ac-conservative"
+    } else if !g.has_reflex {
+        "policy:no-reflex-signal"
+    } else {
+        "policy:auto"
+    }
+    plan.vkd3d_ll_source = vkd3d_ll_src.clone()
 
     // FSR 4 / FFX4 / XeSS upgrades.
     let auto_fsr4 = !is_native
@@ -321,7 +367,7 @@ pub fn resolve_launch_plan(
     let use_xess_upgrade = !is_native && !is_ac && g.has_xess && !safe_baseline && !conservative
 
     // Record Stage 1 experimental flag state for smart 0 -> 2 recovery skip.
-    plan.stage1_experimental_active = use_afmf || use_optiscaler || use_be || use_transfer_queue || use_vk_video_decode || use_reflex_layer
+    plan.stage1_experimental_active = use_afmf || use_optiscaler || use_be || use_transfer_queue || use_vk_video_decode || use_reflex_layer || use_vkd3d_ll || use_dxvk_ll
 
     // Commit booleans to plan.
     plan.afmf = use_afmf
@@ -336,7 +382,7 @@ pub fn resolve_launch_plan(
     plan.use_prime = ov.prime == .On
     plan.use_bench = ov.bench == .On
 
-    // VRR cap calculation.
+    // VRR cap calculation with provenance.
     let vrr_minus = ov.vrr_minus_margin == .On
     let computed_cap: u16 = if m.gamescope_session {
         0u16
@@ -347,6 +393,16 @@ pub fn resolve_launch_plan(
         .Some(c) => c
         .None => computed_cap
     }
+    let vrr_src = match ov.vrr_cap_explicit {
+        .Some(_) => if !ov.vrr_cap_source.is_empty() { ov.vrr_cap_source.clone() } else { "override:VRR_CAP" }
+        .None => {
+            if m.gamescope_session { "session:gamescope" }
+            else if vrr_minus && !ov.vrr_cap_source.is_empty() { ov.vrr_cap_source.clone() }
+            else if vrr_minus { "policy:vrr-minus-margin" }
+            else { "policy:display-hz" }
+        }
+    }
+    plan.vrr_cap_source = vrr_src.clone()
     plan.vrr_cap = vrr_cap
     plan.afmf_vrr_cap = if use_afmf && vrr_cap > 0 { vrr_cap / 2 } else { 0u16 }
 
@@ -431,16 +487,64 @@ pub fn resolve_launch_plan(
         "disabled"
     }
 
-    // HDR decision (Wayland native Proton only, non-AC/non-VR/non-XWayland/non-Gamescope).
-    let hdr_enabled = !is_native
+    // Game HDR decision — strictly decoupled from AUTO_HDR_SWITCH and safe on anti-cheat titles.
+    // AUTO_HDR_SWITCH controls ONLY whether kscreen-doctor toggles desktop HDR on launch/exit.
+    let hdr_surface_ok = !is_native
         && !use_xwayland
         && !m.gamescope_session
         && !is_vr_title
-        && !is_ac
-        && m.hdr_state == "enabled"
-        && ov.auto_hdr_switch != .Off
+        && !conservative
+        && !safe_baseline
+    let hdr_enabled = if !hdr_surface_ok {
+        false
+    } else {
+        match ov.hdr_mode {
+            .Off => false
+            .On => true
+            .Auto => m.hdr_state == "enabled"
+        }
+    }
     plan.hdr = if hdr_enabled { 1u8 } else { 0u8 }
-    plan.use_auto_hdr_switch = hdr_enabled && m.kscreen_doctor_available && ov.auto_hdr_switch != .Off
+    plan.hdr_mode = match ov.hdr_mode {
+        .On => "on"
+        .Off => "off"
+        .Auto => "auto"
+    }
+    plan.use_auto_hdr_switch = ov.auto_hdr_switch == .On
+        && hdr_surface_ok
+        && m.kscreen_doctor_available
+        && ov.hdr_mode != .Off
+    let hdr_var_name = if m.proton_uses_legacy_hdr_var { "PROTON_ENABLE_HDR" } else { "DXVK_HDR" }
+    let hdr_src = if !hdr_surface_ok {
+        if use_xwayland { "display:${plan.display_mode}" }
+        else if conservative || safe_baseline { "recovery:stage-${rec.stage}" }
+        else if m.gamescope_session { "session:gamescope" }
+        else if is_vr_title { "runtime:vr" }
+        else { "runtime:native" }
+    } else if ov.hdr_mode == .Off {
+        if !ov.hdr_source.is_empty() { ov.hdr_source.clone() } else { "policy:hdr-off" }
+    } else if ov.hdr_mode == .On {
+        if !ov.hdr_source.is_empty() { ov.hdr_source.clone() } else { "policy:hdr-on" }
+    } else if m.hdr_state == "enabled" {
+        "display:hdr-enabled (HDR_MODE=auto)"
+    } else {
+        "display:hdr-${m.hdr_state} (graceful SDR)"
+    }
+    plan.hdr_source = hdr_src.clone()
+    let hdr_note = if hdr_enabled {
+        "decoupled from AUTO_HDR_SWITCH=${if plan.use_auto_hdr_switch { 1u8 } else { 0u8 }}"
+    } else if ov.hdr_mode == .Off {
+        "HDR disabled without disabling Wayland"
+    } else {
+        "HDR not exported"
+    }
+    add_trace(mut plan, "hdr", hdr_var_name, if hdr_enabled { "1" } else { "0" }, hdr_src, hdr_note)
+    if hdr_enabled && m.hdr_state == "enabled" {
+        let eff_peak = if m.display_peak_override_nits > 0 { m.display_peak_override_nits } else { m.display_peak_nits }
+        if m.display_sdr_nits > 0 && eff_peak > 0 && (eff_peak <= m.display_sdr_nits || eff_peak - m.display_sdr_nits < 80) {
+            plan.guards.push("HDR advisory: desktop HDR headroom is collapsed (SDR=${m.display_sdr_nits} nits vs Peak=${eff_peak} nits); keeping opportunistic ${hdr_var_name}=1")
+        }
+    }
 
     // Build exported environment map deterministically.
     let env: Vec<EnvPair> = Vec.with_capacity(48)
@@ -509,12 +613,12 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "ALSOFT_CONF", openal_conf)
     }
 
-    // SDL video & input routing.
+    // SDL video & input routing (strictly consistent between SDL2 and SDL3).
     if use_xwayland {
         env_set_kv(mut env, "SDL_VIDEODRIVER", "x11")
         env_set_kv(mut env, "SDL_VIDEO_DRIVER", "x11")
     } else if is_wayland_session {
-        env_set_kv(mut env, "SDL_VIDEODRIVER", "wayland,x11")
+        env_set_kv(mut env, "SDL_VIDEODRIVER", "wayland")
         env_set_kv(mut env, "SDL_VIDEO_DRIVER", "wayland")
     }
     env_set_kv(mut env, "SDL_GRAB_KEYBOARD", "0")
@@ -593,9 +697,14 @@ pub fn resolve_launch_plan(
     }
     plan.guards.push("non-VR launch: OpenXR/OpenVR runtime isolated (XR_RUNTIME_JSON unset, VR_PATHREG_OVERRIDE isolated)")
 
-    // Purge retired and debug-only variables (except caller-explicit PROTON_ENABLE_MEDIACONV).
+    // Purge retired and debug-only variables (except caller-explicit PROTON_ENABLE_MEDIACONV
+    // and legacy Proton builds requiring PROTON_ENABLE_HDR).
     for i in 0..reg.retired_proton_vars.len() {
-        vec_push_unique(mut unset, reg.retired_proton_vars[i].clone())
+        let rv = reg.retired_proton_vars[i]
+        if rv == "PROTON_ENABLE_HDR" && hdr_enabled && m.proton_uses_legacy_hdr_var {
+            continue
+        }
+        vec_push_unique(mut unset, rv.clone())
     }
     for i in 0..reg.debug_only_proton_vars.len() {
         let dv = reg.debug_only_proton_vars[i]
@@ -618,7 +727,8 @@ pub fn resolve_launch_plan(
             "PROTON_DXVK_SAREK", "PROTON_DISCORD_BRIDGE", "PROTON_ADD_CONFIG",
             "STEAM_COMPAT_CONFIG", "WINE_SPATIAL_SOUND", "WINE_DISABLE_VULKAN_OPWR",
             "WINE_NO_WM_DECORATION", "WAYLANDDRV_SHORTCUT_INHIBIT", "WAYLANDDRV_RAWINPUT",
-            "DXVK_HDR", "DXVK_FRAME_RATE", "DXVK_FRAME_PACE", "DXVK_ASYNC",
+            "WAYLANDDRV_PRIMARY_MONITOR",
+            "DXVK_HDR", "DXVK_NO_HDR", "DXVK_FRAME_RATE", "DXVK_FRAME_PACE", "DXVK_ASYNC",
             "DXVK_CONFIG", "VKD3D_CONFIG", "VKD3D_FEATURE_LEVEL", "VKD3D_SHADER_MODEL",
             "VKD3D_FRAME_RATE", "VKD3D_LOW_LATENCY_OFFSET", "LOW_LATENCY_LAYER",
             "LOW_LATENCY_LAYER_REFLEX", "MLFG_UPGRADE",
@@ -646,6 +756,13 @@ pub fn resolve_launch_plan(
         if use_be && !m.gamescope_session && sc_mode == .Off {
             env_set_kv(mut env, "WAYLANDDRV_RAWINPUT", "1")
         }
+        if !ov.caller_wayland_primary_monitor.is_empty() {
+            env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor.clone())
+            add_trace(mut plan, "display", "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor.clone(), "env:WAYLANDDRV_PRIMARY_MONITOR", "explicit monitor pin")
+        } else if m.display_output_count > 1 && !m.display_output.is_empty() {
+            env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", m.display_output.clone())
+            add_trace(mut plan, "display", "WAYLANDDRV_PRIMARY_MONITOR", m.display_output.clone(), "display:multi-monitor", "${m.display_output_count} outputs detected")
+        }
         if is_proton_cachyos {
             vec_push_unique(mut tokens, "wayland")
         }
@@ -656,10 +773,17 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "PROTON_NO_WM_DECORATION", if ov.no_decoration == .On { "1" } else { "0" })
         env_set_kv(mut env, "WINE_NO_WM_DECORATION", if ov.no_decoration == .On { "1" } else { "0" })
         vec_push_unique(mut unset, "WAYLANDDRV_RAWINPUT")
+        vec_push_unique(mut unset, "WAYLANDDRV_PRIMARY_MONITOR")
     }
 
-    // AMD native AGS.
-    let auto_native_ags = is_amd && !is_hunt_594650 && !rule_no_be && !safe_baseline && !conservative && (m.proton_supports_native_ags || is_proton_cachyos)
+    // AMD native AGS (opt-in on anti-cheat titles to avoid DLL overrides unless requested).
+    let auto_native_ags = is_amd
+        && !is_ac
+        && !is_hunt_594650
+        && !rule_no_be
+        && !safe_baseline
+        && !conservative
+        && (m.proton_supports_native_ags || is_proton_cachyos)
     let use_native_ags = resolve_tri(ov.native_ags, auto_native_ags)
     if !is_amd || safe_baseline || conservative {
         use_native_ags = false
@@ -700,7 +824,7 @@ pub fn resolve_launch_plan(
         vec_push_unique(mut unset, "WINE_SPATIAL_SOUND")
     }
 
-    // Low-latency DXVK / VKD3D forks.
+    // Low-latency DXVK / VKD3D forks (authoritative explicit env vars + provenance).
     if use_dxvk_ll {
         env_set_kv(mut env, "PROTON_DXVK_LOWLATENCY", "1")
         if is_proton_cachyos { vec_push_unique(mut tokens, "dxvklowlatency") }
@@ -712,15 +836,15 @@ pub fn resolve_launch_plan(
         if is_proton_cachyos { vec_push_unique(mut tokens, "vkd3dlowlatency") }
         let ll_off = if !ov.vkd3d_low_latency_offset_explicit.is_empty() {
             ov.vkd3d_low_latency_offset_explicit.clone()
-        } else if is_ac {
-            "200"
         } else {
-            "150"
+            "100"
         }
-        env_set_kv(mut env, "VKD3D_LOW_LATENCY_OFFSET", ll_off)
+        env_set_kv(mut env, "VKD3D_LOW_LATENCY_OFFSET", ll_off.clone())
+        add_trace(mut plan, "latency", "PROTON_VKD3D_LOWLATENCY", "1", vkd3d_ll_src, "offset=${ll_off}us")
     } else {
         env_set_kv(mut env, "PROTON_VKD3D_LOWLATENCY", "0")
         vec_push_unique(mut unset, "VKD3D_LOW_LATENCY_OFFSET")
+        add_trace(mut plan, "latency", "PROTON_VKD3D_LOWLATENCY", "0", vkd3d_ll_src, "disabled")
     }
 
     // Reflex -> Anti-Lag 2 layer (hard 0 on RDNA 4 per low_latency_layer#39).
@@ -750,7 +874,8 @@ pub fn resolve_launch_plan(
             }
             add_trace(mut plan, "upscaler", "PROTON_FSR4_MODEL", ov.fsr4_model.clone(), "override", "stripped wmma_rdna3_workaround per #364")
         }
-    } else if ov.fsr4 == .Off {
+    } else {
+        // Explicit 0 prevents proton-cachyos-slr/proton from unconditionally re-enabling fsr4.
         env_set_kv(mut env, "PROTON_FSR4_UPGRADE", "0")
     }
     if ov.fsr_hud == .On {
@@ -821,14 +946,23 @@ pub fn resolve_launch_plan(
         if is_proton_cachyos { vec_push_unique(mut tokens, "sdlinput") }
     }
 
-    // HDR flag (only native Wayland HDR Proton).
+    // HDR flag (DXVK_HDR=1 on modern Proton; PROTON_ENABLE_HDR=1 only on legacy builds lacking DXVK_HDR).
     if hdr_enabled {
-        env_set_kv(mut env, "DXVK_HDR", "1")
+        if m.proton_uses_legacy_hdr_var {
+            env_set_kv(mut env, "PROTON_ENABLE_HDR", "1")
+            vec_push_unique(mut unset, "DXVK_HDR")
+        } else {
+            env_set_kv(mut env, "DXVK_HDR", "1")
+        }
+        vec_push_unique(mut unset, "DXVK_NO_HDR")
     } else {
         vec_push_unique(mut unset, "DXVK_HDR")
+        if ov.dxvk_no_hdr == .On {
+            env_set_kv(mut env, "DXVK_NO_HDR", "1")
+        }
     }
 
-    // VRR frame rate caps & DXVK_FRAME_PACE (omitted when MLFG=1).
+    // VRR frame rate caps & DXVK_FRAME_PACE (omitted when MLFG=1; low-latency-vrr only with dxvk-low-latency).
     if use_mlfg {
         vec_push_unique(mut unset, "DXVK_FRAME_RATE")
         vec_push_unique(mut unset, "VKD3D_FRAME_RATE")
@@ -837,9 +971,16 @@ pub fn resolve_launch_plan(
         let cap_val = if use_afmf { plan.afmf_vrr_cap } else { vrr_cap }
         let cap_str = ""
         std.text.push_u64(mut cap_str, cap_val.to_u64())
-        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str)
-        env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str)
-        env_set_kv(mut env, "DXVK_FRAME_PACE", "low-latency-vrr")
+        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str.clone())
+        env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str.clone())
+        add_trace(mut plan, "vrr", "VRR_CAP", cap_str, plan.vrr_cap_source.clone(), "DXVK/VKD3D frame rate cap")
+        if use_dxvk_ll {
+            env_set_kv(mut env, "DXVK_FRAME_PACE", "low-latency-vrr")
+        } else {
+            vec_push_unique(mut unset, "DXVK_FRAME_PACE")
+        }
+    } else {
+        vec_push_unique(mut unset, "DXVK_FRAME_PACE")
     }
 
     // Non-clobbering DXVK_CONFIG merge for optional low-latency tuning.
@@ -894,13 +1035,53 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "WINEALSA_SPATIAL", "1")
     }
 
-    // Compat tokens (merged without clobbering user PROTON_ADD_CONFIG / STEAM_COMPAT_CONFIG).
-    let tok_csv = std.text.join(tokens, ",")
-    if !tok_csv.is_empty() {
-        let add_cfg = merge_csv_tokens(ov.caller_proton_add_config, tok_csv)
-        let compat_cfg = merge_csv_tokens(ov.caller_steam_compat_config, tok_csv)
-        env_set_kv(mut env, "PROTON_ADD_CONFIG", add_cfg)
-        env_set_kv(mut env, "STEAM_COMPAT_CONFIG", compat_cfg)
+    // Explicit PROTON_* variables are the single authoritative contract for proton-cachyos-slr.
+    // Never emit redundant PROTON_ADD_CONFIG / STEAM_COMPAT_CONFIG macros that could clash with
+    // explicit =0 overrides. If the caller supplied them, strip every managed token whose resolved
+    // state is disabled (keeping unrelated user tokens intact).
+    let disabled_tokens: Vec<str> = []
+    if use_xwayland || !is_wayland_session {
+        disabled_tokens.push("wayland")
+        disabled_tokens.push("noopwr")
+    }
+    if !use_native_ags { disabled_tokens.push("nativeags") }
+    if !use_dxvk_ll { disabled_tokens.push("dxvklowlatency") }
+    if !use_vkd3d_ll { disabled_tokens.push("vkd3dlowlatency") }
+    if !use_fsr4 {
+        disabled_tokens.push("fsr4")
+        disabled_tokens.push("fsr3")
+    }
+    if !use_ffx4 { disabled_tokens.push("ffx4") }
+    if !use_mlfg { disabled_tokens.push("mlfg") }
+    if !use_wow64 { disabled_tokens.push("wow64") }
+    if !use_optiscaler { disabled_tokens.push("optiscaler") }
+    if !use_spatial { disabled_tokens.push("spatialsound") }
+    if !use_pipewire { disabled_tokens.push("pipewire") }
+    if !use_reflex_layer { disabled_tokens.push("lowlatencylayer") }
+    if use_ntsync { disabled_tokens.push("nontsync") }
+    if ov.sdl != .On { disabled_tokens.push("sdlinput") }
+    if safe_baseline { disabled_tokens.push("localshadercache") }
+    if is_ac { disabled_tokens.push("dxvksarek") }
+
+    if !ov.caller_proton_add_config.is_empty() {
+        let cleaned_add = sanitize_compat_config_csv(ov.caller_proton_add_config, disabled_tokens.view_of())
+        if !cleaned_add.is_empty() {
+            env_set_kv(mut env, "PROTON_ADD_CONFIG", cleaned_add)
+        } else {
+            vec_push_unique(mut unset, "PROTON_ADD_CONFIG")
+        }
+    } else {
+        vec_push_unique(mut unset, "PROTON_ADD_CONFIG")
+    }
+    if !ov.caller_steam_compat_config.is_empty() {
+        let cleaned_compat = sanitize_compat_config_csv(ov.caller_steam_compat_config, disabled_tokens.view_of())
+        if !cleaned_compat.is_empty() {
+            env_set_kv(mut env, "STEAM_COMPAT_CONFIG", cleaned_compat)
+        } else {
+            vec_push_unique(mut unset, "STEAM_COMPAT_CONFIG")
+        }
+    } else {
+        vec_push_unique(mut unset, "STEAM_COMPAT_CONFIG")
     }
 
     plan.compat_tokens = tokens
@@ -910,5 +1091,24 @@ pub fn resolve_launch_plan(
     let t1 = std.perf.now_ns()
     plan.policy_time_us = (t1 - t0) / 1000
     plan
+}
+
+priv fn sanitize_compat_config_csv(raw: str, disabled: [str]) -> str {
+    let kept: Vec<str> = []
+    let parts = raw.split(",")
+    for p in move parts {
+        let tok = p.trim()
+        if tok.is_empty() { continue }
+        let key = if (try tok.find("=")) is .Ok(eq) {
+            tok[0..eq].trim()
+        } else {
+            tok
+        }
+        if vec_has_str(disabled, key) {
+            continue
+        }
+        vec_push_unique(mut kept, tok)
+    }
+    std.text.join(kept, ",")
 }
 

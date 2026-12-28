@@ -136,7 +136,6 @@
       "spatial_audio_engine": "CrySpatial",
       "spatial_audio_source": "https://store.steampowered.com/app/594650",
       "no_bleeding_edge": true,
-      "force_xwayland": true,
       "force_safedx12": true,
       "lock_afmf": true,
       "default_sharpen_preset": "sharp-taa"
@@ -174,15 +173,13 @@
       "name": "THE FINALS",
       "issue": "CachyOS/proton-cachyos#369",
       "proton_flavor_prefix": "proton-cachyos",
-      "affected_version_regex": "11\\.0-2026120[34]",
-      "default_xwayland_when_affected": true
+      "affected_version_regex": "11\\.0-2026120[34]"
     },
     "1172620": {
       "name": "Sea of Thieves",
       "issue": "vkd3d-proton#3501",
       "doctor_min_build_date": 20261120,
       "no_bleeding_edge": true,
-      "force_xwayland": true,
       "force_safedx12": true,
       "force_cef_fix": true
     },
@@ -234,7 +231,6 @@
       "auto_optiscaler_rdna34": true,
       "optiscaler_dll": "dbghelp.dll",
       "no_bleeding_edge": true,
-      "force_xwayland": true,
       "force_safedx12": true,
       "force_cef_fix": true,
       "lock_afmf": true
@@ -247,7 +243,6 @@
       "auto_optiscaler_rdna34": true,
       "optiscaler_dll": "dbghelp.dll",
       "no_bleeding_edge": true,
-      "force_xwayland": true,
       "force_safedx12": true,
       "force_cef_fix": true,
       "lock_afmf": true

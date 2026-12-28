@@ -64,11 +64,11 @@ SAP_NO_CACHE=1 steam-auto-run --dry-run 2073850
 On affected versions, `steam-auto-run` emits a guard notice: `AppID 2073850 (#369) guard: XWayland defaulted on Proton-CachyOS ...`.
 
 ### Fix
-- **Automatic protection (recommended):** No action is required on `11.0-20261203` or `11.0-20261204` — `steam-auto-run` automatically switches `USE_XWAYLAND=1` only when the detected Proton-CachyOS version matches `11\.0-2026120[34]`.
-- **Update Proton-CachyOS:** Moving to a fixed newer Proton-CachyOS release automatically removes the temporary XWayland fallback on the next launch.
-- **Manual override (testing a fix on Wayland):**
+- **Wayland-only default (v4.1.2+):** `sap` strictly keeps native Wayland active across automatic launches and all recovery stages. Legacy `default_xwayland_when_affected` rule flags for `2073850` (`CachyOS/proton-cachyos#369`) are ignored at launch.
+- **Update Proton-CachyOS:** Keep Proton-CachyOS up to date to receive upstream `winewayland.drv` fixes.
+- **One-shot diagnostic override (A/B testing only):**
   ```text
-  XWAYLAND=0 PROTON_ENABLE_WAYLAND=1 steam-auto-run %command%
+  PROTON_ENABLE_WAYLAND=0 sap run %command%
   ```
 
 ---
@@ -105,7 +105,7 @@ PROTON_FSR4_MODEL=int8_lite SAP_NO_CACHE=1 steam-auto-run --dry-run <APPID>
 - Uncertainty about using `vkBasalt` sharpening with anti-cheat active.
 
 ### Root Cause
-- **Proton / EAC compatibility:** `594650` is sensitive to `proton-cachyos*` Wine Wayland / DX12 bleeding-edge changes and requires EAC-compatible runtime defaults (`USE_XWAYLAND=1`, `USE_SAFEDX12=1`, `PROTON_NATIVE_AGS=0`, `LOW_LATENCY_LAYER=0`, `USE_BLEEDING_EDGE=0`, `USE_AFMF=0`, `USE_MLFG=0`, `USE_OPTISCALER=0`).
+- **Proton / EAC compatibility:** `594650` stays on native Wayland under SAP v4.1.2's Wayland-only policy with conservative EAC-safe defaults (`USE_SAFEDX12=1`, `PROTON_NATIVE_AGS=0`, `PROTON_VKD3D_LOWLATENCY=0`, `RADV_EXPERIMENTAL` unset, `LOW_LATENCY_LAYER=0`, `USE_BLEEDING_EDGE=0`, `USE_AFMF=0`, `USE_MLFG=0`, `USE_OPTISCALER=0`).
 - **Built-in binaural audio:** Hunt: Showdown 1896 ships **CrySpatial** built-in binaural audio. Enabling Proton-CachyOS Steam Audio (`PROTON_SPATIAL_SOUND=1` / `WINE_SPATIAL_SOUND=1`) on top causes double-HRTF distortion.
 - **Anti-cheat post-processing caveat:** Post-processing layers such as ReShade/vkBasalt carry Crytek/EAC policy caveats, so sharpening stays off (`USE_SHARPEN=0`) by default on `594650`.
 
@@ -165,7 +165,7 @@ grep -E '^(effects|depthCapture|enableOnLaunch|toggleKey)' ~/.config/vkBasalt/pr
 
 ### Root Cause
 - In KDE Plasma 6 Display Configuration, **SDR brightness** controls only the white level of sRGB/SDR content (desktop windows, browsers, Steam UI), whereas **Peak brightness** reports the display's HDR metadata ceiling (in nits) to games and compositors. Setting SDR brightness too high washes out desktop contrast; confusing it with Peak brightness causes clipped highlights in games.
-- Automatic HDR switching (`AUTO_HDR_SWITCH=1`, default on Wayland when `kscreen-doctor` is available and `DXVK_HDR=1`) only runs for non-XWayland, non-Gamescope launches and skips toggling when desktop HDR is already enabled.
+- **Decoupled desktop HDR switching (v4.1.2+):** `AUTO_HDR_SWITCH=0|1` (default `0`) controls ONLY whether `kscreen-doctor` toggles desktop HDR on launch/exit; it NEVER blocks `DXVK_HDR=1` when desktop HDR is already enabled. Use `HDR_MODE=auto|on|off` (default `auto`) or `DXVK_NO_HDR=1` to control per-game HDR.
 
 ### Diagnosis
 ```bash

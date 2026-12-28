@@ -276,8 +276,12 @@ priv fn execute_run_with_context(
     if parsed.want_list_profiles {
         let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
         let entries = std.sys.Fs.list(pdir) catch { _ => [] }
+        entries.sort_by { a, b =>
+            if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+        }
         for ei in 0..entries.len() {
-            if entries[ei].name.ends_with(".env") {
+            if entries[ei].kind == .Dir { continue }
+            if sap_core.parse_profile_filename_appid(entries[ei].name) is .Some(_) {
                 write_stdout("${entries[ei].name}\n")
             }
         }
@@ -652,6 +656,9 @@ pub struct DoctorJsonReport {
     pub openal_status: str = ""
     pub openal_warning: bool = false
     pub catalog_freshness: sap_db.CatalogFreshness = sap_db.CatalogFreshness {}
+    pub profile_hygiene: Vec<sap_core.ProfileHygieneEntry> = []
+    pub profile_hygiene_warnings: u64 = 0
+    pub profile_ignored_files: u64 = 0
     pub fixed_stale_recoveries: u64 = 0
     pub fixed_symlinks: u64 = 0
     pub db_integrity: str = ""
@@ -814,7 +821,36 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         }
     }
 
-    // 4. User systemd units status.
+    // 4. Profile Hygiene Audit (strictly read-only; ignores *.bak.*, *.tmp, dotfiles, dirs).
+    let (hygiene_entries, ignored_count) = collect_profile_hygiene(paths)
+    let hyg_warns: u64 = 0
+    for hi in 0..hygiene_entries.len() {
+        let he = hygiene_entries[hi]
+        if !he.deprecated_keys.is_empty() || !he.redundant_keys.is_empty() {
+            hyg_warns += 1
+        }
+    }
+    report.profile_hygiene = hygiene_entries.clone()
+    report.profile_hygiene_warnings = hyg_warns
+    report.profile_ignored_files = ignored_count
+    if !want_json {
+        if hyg_warns == 0 {
+            write_stdout("[OK] Profile hygiene: ${hygiene_entries.len()} active profile(s) clean (${ignored_count} backup/non-profile file(s) ignored)\n")
+        } else {
+            write_stdout("[WARN] Profile hygiene: ${hyg_warns}/${hygiene_entries.len()} active profile(s) contain legacy keys (${ignored_count} backup/non-profile file(s) ignored)\n")
+            for hi in 0..hygiene_entries.len() {
+                let he = hygiene_entries[hi]
+                if !he.deprecated_keys.is_empty() || !he.redundant_keys.is_empty() {
+                    let dep_s = if he.deprecated_keys.is_empty() { "none" } else { std.text.join(he.deprecated_keys, ",") }
+                    let red_s = if he.redundant_keys.is_empty() { "none" } else { std.text.join(he.redundant_keys, ",") }
+                    write_stdout("[WARN]   ${he.filename}: deprecated=[${dep_s}] redundant=[${red_s}]\n")
+                }
+            }
+            write_stdout("[INFO]   Preview cleanup with 'sap profiles migrate --dry-run' (use '--apply' for automatic .bak backups)\n")
+        }
+    }
+
+    // 5. User systemd units status.
     let units = ["sap-db-sync.path", "sap-db-sync.timer", "sap-db-online-sync.timer", "steam-auto-profiler-sync.path", "steam-auto-proton-update.timer"]
     for u in units {
         let st = sap_probe.run_cmd_capture("systemctl", ["--user", "is-enabled", u.clone()], 2).trim()

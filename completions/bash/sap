@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Bash completion for sap (SAP — Steam Auto-Profiler v4.1.0)
+# Bash completion for sap (SAP — Steam Auto-Profiler v4.1.2)
 
 _sap_completions() {
     local cur prev subcmds opts
@@ -7,7 +7,7 @@ _sap_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    subcmds="run vr vr-run detect db stats recovery doctor bench clean-shaders clean-prefixes rules sync proton-update ui tui version help --validate-rules"
+    subcmds="run vr vr-run detect db stats recovery doctor bench clean-shaders clean-prefixes rules profiles sync proton-update ui tui version help --validate-rules"
     opts="-h --help -V --version --validate-rules"
 
     if ((COMP_CWORD == 1)); then
@@ -62,6 +62,13 @@ _sap_completions() {
                 return 0
             fi
             opts="-h --help --check --json"
+            ;;
+        profiles)
+            if ((COMP_CWORD == 2)); then
+                mapfile -t COMPREPLY < <(compgen -W "migrate audit --help" -- "$cur")
+                return 0
+            fi
+            opts="-h --help --dry-run --apply --json"
             ;;
         clean-shaders)
             opts="-h --help --dry-run --report --json --user --hook"

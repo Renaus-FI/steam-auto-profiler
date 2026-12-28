@@ -1,8 +1,8 @@
-# SAP v4.1.0 — Steam Auto-Profiler User Guide (English)
+# SAP v4.1.2 — Steam Auto-Profiler User Guide (English)
 
 > Russian edition: [Руководство пользователя (RU)](i18n/cis/USER_GUIDE.ru.md) · Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Troubleshooting: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · FAQ: [FAQ.md](FAQ.md)
 
-**SAP v4.1.0 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2, 19 tables), Steam-native A/B benchmark orchestrator with Welch's t-test, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
+**SAP v4.1.2 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2, 19 tables), Steam-native A/B benchmark orchestrator with Welch's t-test, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
 
 Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%`**. All legacy aliases (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) remain supported via `argv[0]` symlinks to `sap`, and `sap sync --migrate-to-sap` migrates existing Steam configs cleanly while Steam is closed.
 
@@ -65,11 +65,11 @@ sap db diff                          # Change history across packages, drivers, 
 1. **Offline & Fail-Open Launch Path:** `sap run` never touches the network, reads `machine.db` through a single read-only handle (`load_warm_bundle_ro`), refreshes volatile PipeWire/display state when needed, and degrades safely on any error.
 2. **5-Tier Classification Priority:** `competitive-anticheat` (local files + `AreWeAntiCheatYet`) > `vr` > `native-fsr4` / `native-fsr` > `legacy-upscaler` > `standard`.
 3. **Driver, Proton & Audio Policy:**
-   - Native Wayland, PipeWire, `/dev/ntsync`, discrete GPU pinning, verified `RADV_EXPERIMENTAL` / `RADV_PERFTEST` tokens, `PROTON_FSR4_UPGRADE=1` / `PROTON_FSR4_MODEL`, `VKD3D_CONFIG=descriptor_heap,dxr12`, `PROTON_DXVK_LOWLATENCY=1` / `PROTON_VKD3D_LOWLATENCY=1`, and dynamic `PROTON_DISCORD_BRIDGE=1`.
+   - Native Wayland-only policy (`PROTON_ENABLE_WAYLAND=1`), decoupled game HDR (`HDR_MODE=auto|on|off` emitting `DXVK_HDR=1` regardless of `AUTO_HDR_SWITCH=0`), PipeWire, `/dev/ntsync`, discrete GPU pinning, verified `RADV_EXPERIMENTAL` / `RADV_PERFTEST` tokens, `PROTON_FSR4_UPGRADE=1` / `PROTON_FSR4_MODEL`, `VKD3D_CONFIG=dxr12`, `PROTON_DXVK_LOWLATENCY=1` (and Reflex-gated `PROTON_VKD3D_LOWLATENCY=1`), multi-monitor `WAYLANDDRV_PRIMARY_MONITOR`, and dynamic `PROTON_DISCORD_BRIDGE=1`.
    - Experimental RDNA 4 compute flags (`hic,bfloat16,msrtss`) stay opt-in behind `RADV_EXP_COMPUTE=1`.
    - Headphones-only spatial audio (`PROTON_SPATIAL_SOUND=1` + OpenAL Soft 1.25 HRTF) never triggers on speaker setups or built-in binaural titles (`594650`).
-   - Late-December 2026 guards enforced automatically: `LOW_LATENCY_LAYER=0` on RDNA 4 (`Korthos-Software/low_latency_layer#39`), `wmma_rdna3_workaround` stripping with `PROTON_FSR4_MODEL` (`#364`), version-gated XWayland guard for `2073850` (`#369`), and full `PROTON_*`/`WINE_*`/`DXVK_*`/`VKD3D_*`/`WAYLANDDRV_*` scrubbing on native Linux games.
-4. **3-Stage Self-Healing Recovery:** Escalates fast crashes and `amdgpu` ring timeouts across `SAFE_LAYERS` -> `CONSERVATIVE_XWAYLAND` -> `SAFE_BASELINE` inside `machine.db`, auto-expiring on Mesa/Proton upgrades or after 30 days.
+   - Guards enforced automatically: `LOW_LATENCY_LAYER=0` on RDNA 4 (`Korthos-Software/low_latency_layer#39`), `wmma_rdna3_workaround` stripping with `PROTON_FSR4_MODEL` (`#364`), one-shot shell `PROTON_ENABLE_WAYLAND=0` diagnostic override only (legacy profile `USE_XWAYLAND` ignored and audited by `sap doctor` / `sap profiles migrate`), and full `PROTON_*`/`WINE_*`/`DXVK_*`/`VKD3D_*`/`WAYLANDDRV_*` scrubbing on native Linux games.
+4. **3-Stage Self-Healing Recovery (Wayland-Only):** Escalates fast crashes and `amdgpu` ring timeouts across `SAFE_LAYERS` -> `CONSERVATIVE_WAYLAND` -> `SAFE_BASELINE` inside `machine.db` without ever dropping native Wayland, auto-expiring on Mesa/Proton upgrades or after 30 days.
 
 ---
 
@@ -86,6 +86,7 @@ sap run --dry-run --json 1091500                      # Structured launch previe
 sap run --explain 1091500                             # Decision trace (engine/API, AWACY, ProtonDB, timing)
 sap run --export-diag 1091500 --output diag.txt       # PII-redacted diagnostic bundle
 sap run --doctor                                      # Alias for sap doctor
+sap profiles migrate [--dry-run] [--apply] [--json]   # Audit & safely migrate legacy USE_XWAYLAND / AUTO_HDR_SWITCH=0 profiles
 SAP_NO_CACHE=1 sap run --dry-run 1091500              # Volatile display/audio/session refresh only
 SAP_FORCE_DB_REBUILD=1 sap run --dry-run 1091500      # Full local packages/ELF/games rebuild
 ```

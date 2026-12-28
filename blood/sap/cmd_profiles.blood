@@ -1,0 +1,196 @@
+namespace sap
+
+// Strict profile hygiene audit and safe timestamped-backup migration (`sap profiles migrate`).
+
+@derive(Eq, Show, std.Json)
+pub struct ProfileMigrateEntryJson {
+    pub appid: str
+    pub file: str
+    pub backup_path: str = ""
+    pub removed_deprecated: Vec<str> = []
+    pub removed_redundant: Vec<str> = []
+    pub kept_keys: Vec<str> = []
+    pub action: str = "unchanged"
+}
+
+@derive(Eq, Show, std.Json)
+pub struct ProfileMigrateReport {
+    pub mode: str = "dry-run"
+    pub profiles_dir: str = ""
+    pub profiles_scanned: u64 = 0
+    pub profiles_needing_migration: u64 = 0
+    pub profiles_modified: u64 = 0
+    pub ignored_non_profile_files: u64 = 0
+    pub entries: Vec<ProfileMigrateEntryJson> = []
+}
+
+/// Strictly scan active numeric `<appid>.env` profiles (ignoring `*.bak.*`, `*.tmp`, dotfiles, dirs).
+pub fn collect_profile_hygiene(paths: sap_probe.HostPaths) -> (Vec<sap_core.ProfileHygieneEntry>, u64) needs { std.sys.Fs } {
+    let out: Vec<sap_core.ProfileHygieneEntry> = []
+    let ignored: u64 = 0
+    let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
+    let entries = std.sys.Fs.list(pdir) catch { _ => return (out, 0u64) }
+    entries.sort_by { a, b =>
+        if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+    }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.kind == .Dir {
+            ignored += 1
+            continue
+        }
+        let .Some(aid) = sap_core.parse_profile_filename_appid(e.name) else {
+            ignored += 1
+            continue
+        }
+        let txt = std.sys.Fs.read_text("${pdir}/${e.name}") catch { _ => continue }
+        out.push(sap_core.audit_profile_text(aid, e.name, txt))
+    }
+    (out, ignored)
+}
+
+priv fn print_profiles_help() needs { std.sys.Stdio } {
+    write_stdout("""
+Usage:
+  sap profiles migrate [--dry-run] [--apply] [--json]
+  sap profiles audit [--json]
+
+Options:
+  --dry-run   Preview deprecated/redundant keys without modifying any file (default)
+  --apply     Write timestamped .bak.<epoch> backups, then remove legacy keys safely
+  --json      Emit machine-readable JSON output
+  -h, --help  Show this help message
+""")
+}
+
+/// Handle `sap profiles <migrate|audit> [--dry-run] [--apply] [--json]`.
+/// Default is strictly read-only (`--dry-run`). Under `--apply`, every modified/removed
+/// profile gets a timestamped `.bak.<epoch>` backup BEFORE any change is written.
+pub fn cmd_profiles(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let action = if args.len() > 0 { args[0].clone() } else { "audit" }
+    if action == "--help" || action == "-h" || action == "help" {
+        print_profiles_help()
+        return 0u8
+    }
+    if action != "migrate" && action != "audit" {
+        write_stderr("sap profiles: unknown subcommand '${action}' (expected 'migrate' or 'audit')")
+        return 2u8
+    }
+
+    let apply_mode: bool = false
+    let want_json: bool = false
+    for i in 1..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                print_profiles_help()
+                return 0u8
+            }
+            "--dry-run" => apply_mode = false
+            "--apply" => {
+                if action == "migrate" {
+                    apply_mode = true
+                }
+            }
+            "--json" => want_json = true
+            other => {
+                write_stderr("sap profiles ${action}: unknown option '${other}'")
+                return 2u8
+            }
+        }
+    }
+
+    let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
+    let report = ProfileMigrateReport {
+        mode: if apply_mode { "apply" } else { "dry-run" }
+        profiles_dir: pdir.clone()
+    }
+    let dir_entries = std.sys.Fs.list(pdir) catch { _ => [] }
+    dir_entries.sort_by { a, b =>
+        if a.name < b.name { .Less } else if a.name > b.name { .Greater } else { .Equal }
+    }
+    let ts = now_epoch_u64()
+
+    for i in 0..dir_entries.len() {
+        let de = dir_entries[i]
+        if de.kind == .Dir {
+            report.ignored_non_profile_files += 1
+            continue
+        }
+        let .Some(aid) = sap_core.parse_profile_filename_appid(de.name) else {
+            report.ignored_non_profile_files += 1
+            continue
+        }
+        report.profiles_scanned += 1
+        let full = "${pdir}/${de.name}"
+        let txt = std.sys.Fs.read_text(full) catch { _ => continue }
+        let (new_txt, rem_dep, rem_red, kept) = sap_core.migrate_profile_text(txt)
+        let needs_edit = !rem_dep.is_empty() || !rem_red.is_empty()
+        let entry = ProfileMigrateEntryJson {
+            appid: aid
+            file: de.name.clone()
+            removed_deprecated: rem_dep
+            removed_redundant: rem_red
+            kept_keys: kept
+            action: "unchanged"
+        }
+        if needs_edit {
+            report.profiles_needing_migration += 1
+            if apply_mode {
+                let bak = "${full}.bak.${ts}"
+                write_text_atomic(bak, txt) catch {
+                    e => {
+                        write_stderr("sap profiles migrate: failed creating backup '${bak}': $e")
+                        return 1u8
+                    }
+                }
+                entry.backup_path = bak
+                if new_txt.is_empty() {
+                    std.sys.Fs.remove(full) catch {
+                        e => {
+                            write_stderr("sap profiles migrate: failed removing empty '${full}': $e")
+                            return 1u8
+                        }
+                    }
+                    entry.action = "removed-empty"
+                } else {
+                    write_text_atomic(full, new_txt) catch {
+                        e => {
+                            write_stderr("sap profiles migrate: failed updating '${full}': $e")
+                            return 1u8
+                        }
+                    }
+                    entry.action = "updated"
+                }
+                report.profiles_modified += 1
+            } else {
+                entry.action = if new_txt.is_empty() { "would-remove-empty" } else { "would-update" }
+            }
+        }
+        report.entries.push(entry)
+    }
+
+    if want_json {
+        write_stdout("${std.json.encode(report)}\n")
+        return 0u8
+    }
+
+    write_stdout("=== SAP v${sap_core.VERSION} — Profile Hygiene (${report.mode}) ===\n")
+    write_stdout("Directory: ${report.profiles_dir}\n")
+    write_stdout("Scanned:   ${report.profiles_scanned} active profile(s) (${report.ignored_non_profile_files} backup/non-profile file(s) ignored)\n")
+    for i in 0..report.entries.len() {
+        let e = report.entries[i]
+        let dep_s = if e.removed_deprecated.is_empty() { "none" } else { std.text.join(e.removed_deprecated, ",") }
+        let red_s = if e.removed_redundant.is_empty() { "none" } else { std.text.join(e.removed_redundant, ",") }
+        let keep_s = if e.kept_keys.is_empty() { "none" } else { std.text.join(e.kept_keys, ",") }
+        let bak_s = if e.backup_path.is_empty() { "" } else { " | backup=${e.backup_path}" }
+        write_stdout("  [${e.action}] ${e.file}: deprecated=[${dep_s}] redundant=[${red_s}] kept=[${keep_s}]${bak_s}\n")
+    }
+    if report.profiles_needing_migration == 0 {
+        write_stdout("OK: all active profiles are clean.\n")
+    } else if !apply_mode {
+        write_stdout("Dry-run only (no files modified). Run 'sap profiles migrate --apply' to create .bak.<ts> backups and clean ${report.profiles_needing_migration} profile(s).\n")
+    } else {
+        write_stdout("Applied migration to ${report.profiles_modified} profile(s) with timestamped .bak backups.\n")
+    }
+    0u8
+}

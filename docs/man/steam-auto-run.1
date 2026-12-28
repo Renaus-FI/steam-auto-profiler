@@ -108,8 +108,11 @@ disables capping).
 .BR VRR_MINUS_MARGIN=1
 Enable an optional 6% VRR safety margin.
 .TP
-.BR XWAYLAND=1
-Force XWayland instead of native Wayland.
+.BR PROTON_ENABLE_WAYLAND=0
+One-shot diagnostic shell override to force XWayland (automatic launches are strictly Wayland-only).
+.TP
+.BR HDR_MODE=auto|on|off
+Control optional game HDR (\fBDXVK_HDR=1\fR), decoupled from desktop \fBAUTO_HDR_SWITCH\fR.
 .TP
 .BR MLFG=1
 Enable frame generation (disables Anti-Lag, AFMF, and VRR caps).

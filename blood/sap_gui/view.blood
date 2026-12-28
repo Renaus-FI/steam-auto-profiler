@@ -335,9 +335,10 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
                     }
 
                     ui.kit.card_titled(mut v, "tog_card", tr(s.lang, "lbl_experimental"), tr(s.lang, "lbl_toggles"), .Default, .Dark) { mut v =>
-                        v.row("t_row1", ui.Box { gap: 6.0 }) { mut v =>
-                            ui.kit.button(mut v, "tw", "Wayland: ${sap_core.wayland_label(tog.xwayland)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.xwayland != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleWayland)
-                            ui.kit.button(mut v, "th", "HDR: ${sap_core.tri_label(tog.hdr)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.hdr != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleHdr)
+                        v.row("t_row1", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                            ui.kit.badge(mut v, "tw", "Wayland: NATIVE", .Ok, .Dark)
+                            ui.kit.button(mut v, "th", "HDR: ${sap_core.hdr_mode_label(tog.hdr_mode)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.hdr_mode != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleHdr)
+                            ui.kit.button(mut v, "ths", "Mon HDR Switch: ${sap_core.monitor_hdr_switch_label(tog.auto_hdr_switch)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.auto_hdr_switch == .On { .Primary } else { .Secondary } }, .Dark, .ToggleMonitorHdrSwitch)
                             ui.kit.button(mut v, "tu", "FSR4: ${sap_core.tri_label(tog.fsr4)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4 != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleFsr4)
                             ui.kit.button(mut v, "tfm", "FSR4M: ${sap_core.fsr4_model_label(tog.fsr4_model)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.fsr4_model != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleFsr4Model)
                             ui.kit.button(mut v, "tm", "MLFG: ${sap_core.tri_label(tog.mlfg)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.mlfg != .Auto { .Primary } else { .Secondary } }, .Dark, .ToggleMlfg)
@@ -465,7 +466,6 @@ priv fn draw_rules_storage(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_
             ui.kit.card_titled(mut v, "lrules_card", tr(s.lang, "lbl_local_rules"), s.local_rules_path, .Subtle, .Dark) { mut v =>
                 ui.kit.field(mut v, "lr_appid", "AppID (numeric)...", s.local_rule_appid, .Dark, |move c| GuiMsg.LocalRuleAppIdEdit(move c))
                 v.row("lr_flags", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    ui.kit.button(mut v, "lrf_xw", "XWayland: ${if s.local_rule_xwayland { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_xwayland { .Primary } else { .Secondary } }, .Dark, .ToggleRuleXwayland)
                     ui.kit.button(mut v, "lrf_sd", "SafeDX12: ${if s.local_rule_safedx12 { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_safedx12 { .Primary } else { .Secondary } }, .Dark, .ToggleRuleSafeDx12)
                     ui.kit.button(mut v, "lrf_nb", "No-BE: ${if s.local_rule_no_be { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_no_be { .Primary } else { .Secondary } }, .Dark, .ToggleRuleNoBe)
                     ui.kit.button(mut v, "lrf_af", "Lock-AFMF: ${if s.local_rule_lock_afmf { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_lock_afmf { .Primary } else { .Secondary } }, .Dark, .ToggleRuleLockAfmf)
@@ -577,8 +577,8 @@ priv fn cycle_lact_value(cur: str, available: [str]) -> str {
 priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
     let .Some(idx) = selected_game_index(s) else { return }
     match which {
-        "wayland" => s.games[idx].toggles.xwayland = sap_core.cycle_tri(s.games[idx].toggles.xwayland)
-        "hdr" => s.games[idx].toggles.hdr = sap_core.cycle_tri(s.games[idx].toggles.hdr)
+        "hdr" => s.games[idx].toggles.hdr_mode = sap_core.cycle_tri(s.games[idx].toggles.hdr_mode)
+        "hdr_switch" => s.games[idx].toggles.auto_hdr_switch = sap_core.cycle_monitor_hdr_switch(s.games[idx].toggles.auto_hdr_switch)
         "fsr4" => s.games[idx].toggles.fsr4 = sap_core.cycle_tri(s.games[idx].toggles.fsr4)
         "fsr4_model" => s.games[idx].toggles.fsr4_model = sap_core.cycle_fsr4_model(s.games[idx].toggles.fsr4_model)
         "mlfg" => s.games[idx].toggles.mlfg = sap_core.cycle_tri(s.games[idx].toggles.mlfg)
@@ -593,6 +593,7 @@ priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
+    s.games[idx].toggles_dirty = true
     s.games[idx].has_custom = !sap_core.is_all_auto(s.games[idx].toggles) || !s.games[idx].lact_profile.is_empty()
     let aid = s.games[idx].row.appid.clone()
     s.status_line = "Updated overrides for AppID ${aid}"
@@ -605,7 +606,7 @@ priv fn refresh_local_rules_preview(mut s: GuiState) {
     let aid = s.local_rule_appid.value.trim()
     let merged = build_merged_local_rules_json(
         s.local_rules_preview, aid,
-        s.local_rule_xwayland, s.local_rule_safedx12,
+        s.local_rule_safedx12,
         s.local_rule_no_be, s.local_rule_lock_afmf, s.local_rule_binaural,
     )
     let errs = sap_core.validate_local_rules_json(merged)
@@ -650,8 +651,8 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
                 s.worker_busy = true
             }
         }
-        .ToggleWayland => apply_toggle_and_queue(mut s, "wayland")
         .ToggleHdr => apply_toggle_and_queue(mut s, "hdr")
+        .ToggleMonitorHdrSwitch => apply_toggle_and_queue(mut s, "hdr_switch")
         .ToggleFsr4 => apply_toggle_and_queue(mut s, "fsr4")
         .CycleFsr4Model => apply_toggle_and_queue(mut s, "fsr4_model")
         .ToggleMlfg => apply_toggle_and_queue(mut s, "mlfg")
@@ -679,6 +680,7 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .ResetProfile => {
             if selected_game_index(s) is .Some(idx) {
                 s.games[idx].toggles = sap_core.ProfileToggleState {}
+                s.games[idx].toggles_dirty = true
                 s.games[idx].lact_profile = ""
                 s.games[idx].has_custom = false
                 let aid = s.games[idx].row.appid.clone()
@@ -718,7 +720,6 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
             let _ = s.local_rule_appid.apply_change(change)
             refresh_local_rules_preview(mut s)
         }
-        .ToggleRuleXwayland => { s.local_rule_xwayland = !s.local_rule_xwayland; refresh_local_rules_preview(mut s) }
         .ToggleRuleSafeDx12 => { s.local_rule_safedx12 = !s.local_rule_safedx12; refresh_local_rules_preview(mut s) }
         .ToggleRuleNoBe => { s.local_rule_no_be = !s.local_rule_no_be; refresh_local_rules_preview(mut s) }
         .ToggleRuleLockAfmf => { s.local_rule_lock_afmf = !s.local_rule_lock_afmf; refresh_local_rules_preview(mut s) }
@@ -730,7 +731,7 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
             } else {
                 let merged = build_merged_local_rules_json(
                     s.local_rules_preview, aid,
-                    s.local_rule_xwayland, s.local_rule_safedx12,
+                    s.local_rule_safedx12,
                     s.local_rule_no_be, s.local_rule_lock_afmf, s.local_rule_binaural,
                 )
                 let errs = sap_core.validate_local_rules_json(merged)

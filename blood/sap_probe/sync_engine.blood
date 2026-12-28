@@ -84,6 +84,7 @@ pub fn load_rules_merged(paths: HostPaths, repo_rules_fallback: str) -> sap_core
 
 /// Load overrides in strict precedence order:
 /// caller env > per-game .env > environment.d/*.conf > smart defaults.
+/// Prevents systemd's inherited ambient copy of environment.d from clobbering a per-game profile override.
 pub fn load_profile_overrides(
     paths: HostPaths,
     appid: str,
@@ -91,6 +92,7 @@ pub fn load_profile_overrides(
     let ov = sap_core.ProfileOverrides {}
 
     // 1. Global environment.d/*.conf
+    let env_d_pairs: Vec<sap_core.EnvPair> = []
     let env_d = "${paths.config_home}/environment.d"
     let conf_files = std.sys.Fs.list(env_d) catch { _ => [] }
     conf_files.sort_by { a, b =>
@@ -100,53 +102,86 @@ pub fn load_profile_overrides(
         if !conf_files[i].name.ends_with(".conf") { continue }
         let txt = std.sys.Fs.read_text("${env_d}/${conf_files[i].name}") catch { _ => continue }
         let pairs = sap_core.parse_env_text_allowlisted(txt, true)
-        sap_core.apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "")
+        for pi in 0..pairs.len() {
+            sap_core.env_set_kv(mut env_d_pairs, pairs[pi].key, pairs[pi].value)
+        }
+    }
+    if env_d_pairs.len() > 0 {
+        sap_core.apply_env_pairs_with_layer(mut ov, env_d_pairs.view_of(), "environment.d")
     }
 
-    // 2. Per-game saved .env profile
-    if !appid.is_empty() {
-        let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${appid}.env"
+    // 2. Per-game saved .env profile (strictly numeric AppID only).
+    let profile_pairs: Vec<sap_core.EnvPair> = []
+    let norm_id = sap_core.normalize_appid(appid)
+    if !norm_id.is_empty() {
+        let pfile = "${paths.config_home}/steam-auto-profiler/profiles/${norm_id}.env"
         if std.sys.Fs.exists(pfile) catch { _ => false } {
             let txt = std.sys.Fs.read_text(pfile) catch { _ => "" }
             let pairs = sap_core.parse_env_text_allowlisted(txt, false)
-            sap_core.apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "profile")
+            for pi in 0..pairs.len() {
+                sap_core.env_set_kv(mut profile_pairs, pairs[pi].key, pairs[pi].value)
+            }
+            sap_core.apply_env_pairs_with_layer(mut ov, profile_pairs.view_of(), "profile")
         }
     }
 
-    // 3. Caller environment overrides
+    // 3. Explicit caller shell environment overrides (complete list).
     let caller_keys = [
-        "XWAYLAND", "USE_XWAYLAND", "SAFEDX12", "USE_SAFEDX12",
-        "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "CONSERVATIVE", "USE_CONSERVATIVE",
-        "FSR4", "USE_FSR4", "PROTON_FSR4_MODEL", "FSR4_MODEL", "FSR_HUD",
-        "PROTON_FFX4_UPGRADE", "MLFG", "USE_MLFG", "PROTON_MLFG_UPGRADE",
+        "PROTON_ENABLE_WAYLAND", "PROTON_USE_WAYLAND",
+        "HDR_MODE", "USE_HDR", "DXVK_HDR", "DXVK_NO_HDR", "AUTO_HDR_SWITCH",
+        "PROTON_VKD3D_LOWLATENCY", "USE_VKD3D_LOWLATENCY", "VKD3D_LOW_LATENCY_OFFSET",
+        "PROTON_DXVK_LOWLATENCY", "USE_DXVK_LOWLATENCY",
+        "DXVK_LOW_LATENCY_OFFSET", "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP",
+        "SAFEDX12", "USE_SAFEDX12",
+        "BLEEDING_EDGE", "USE_BLEEDING_EDGE", "CONSERVATIVE", "USE_CONSERVATIVE", "USE_SAFE_BASELINE",
+        "FSR4", "USE_FSR4", "PROTON_FSR4_UPGRADE", "PROTON_FSR4_MODEL", "FSR4_MODEL", "FSR_HUD", "USE_FSR_HUD",
+        "PROTON_FFX4_UPGRADE", "MLFG", "USE_MLFG", "PROTON_MLFG_UPGRADE", "MLFG_UPGRADE",
         "AFMF", "USE_AFMF", "LSFG", "USE_LSFG",
         "LSFG_MULTIPLIER", "LSFG_MODEL", "LSFG_HDR_MODE",
         "LACT_PROFILE", "AUTO_SAVE_BACKUP",
         "USE_NATIVE_AGS", "PROTON_NATIVE_AGS", "PROTON_OPTISCALER_CONFIG",
-        "OPTISCALER", "USE_OPTISCALER",
-        "SHARPEN", "USE_SHARPEN", "SHARPEN_PRESET", "TRANSFER_QUEUE", "USE_TRANSFER_QUEUE",
+        "OPTISCALER", "USE_OPTISCALER", "PROTON_USE_OPTISCALER",
+        "SHARPEN", "USE_SHARPEN", "RCAS", "SHARPEN_PRESET", "TRANSFER_QUEUE", "USE_TRANSFER_QUEUE",
         "NATIVE_ANTILAG", "USE_NATIVE_ANTILAG", "REFLEX_LAYER", "USE_REFLEX_LAYER",
         "VK_VIDEO_DECODE", "USE_VK_VIDEO_DECODE", "RADV_EXP_COMPUTE",
-        "SPATIAL_SOUND", "USE_SPATIAL_SOUND", "USE_OPENAL_HRTF", "OPENAL_HRTF",
-        "PROTON_USE_PIPEWIRE", "NO_NTSYNC", "NO_DECORATION", "KEEP_OVERLAY", "NO_OVERLAY",
+        "SPATIAL_SOUND", "USE_SPATIAL_SOUND", "PROTON_SPATIAL_SOUND", "WINE_SPATIAL_SOUND",
+        "USE_OPENAL_HRTF", "OPENAL_HRTF",
+        "PROTON_USE_PIPEWIRE", "USE_PIPEWIRE", "NO_NTSYNC", "USE_NO_NTSYNC", "PROTON_NO_NTSYNC",
+        "NO_DECORATION", "USE_NO_DECORATION", "KEEP_OVERLAY", "USE_KEEP_OVERLAY", "NO_OVERLAY", "USE_NO_OVERLAY",
         "NETOPT", "USE_NET_OPT", "SDL", "USE_SDL", "CEF", "USE_CEF_FIX", "VULKAN", "PRIME",
-        "BENCH", "BENCH_DURATION", "AUTO_HDR_SWITCH", "DXVK_NO_HDR",
-        "VRR_CAP", "VRR_MINUS_MARGIN", "WAYLANDDRV_SHORTCUT_INHIBIT",
+        "BENCH", "BENCH_DURATION",
+        "VRR_CAP", "VRR_MINUS_MARGIN", "WAYLANDDRV_SHORTCUT_INHIBIT", "WAYLANDDRV_PRIMARY_MONITOR",
         "STEAM_CONTROLLER", "USE_STEAM_CONTROLLER", "SAP_DISCORD_IPC",
-        "DXVK_LOW_LATENCY_OFFSET", "DXVK_LOW_LATENCY_ALLOW_CPU_OVERLAP",
-        "VKD3D_LOW_LATENCY_OFFSET", "DXVK_CONFIG", "VKD3D_CONFIG", "MESA_SHADER_CACHE_MAX_SIZE",
+        "DXVK_CONFIG", "MESA_SHADER_CACHE_MAX_SIZE",
         "RADV_EXPERIMENTAL", "RADV_PERFTEST", "WINE_AUDIO_DRIVER", "WINEALSA_CHANNELS",
     ]
     let caller_pairs: Vec<sap_core.EnvPair> = []
     for k in caller_keys {
         if std.sys.Env.var(k) is .Some(v) {
             if !v.is_empty() || k == "VRR_CAP" {
+                // Skip unchanged ambient values inherited from environment.d when they would
+                // clobber a differing per-game profile override or fabricate shell Wayland provenance.
+                let matches_env_d = sap_core.env_get(env_d_pairs.view_of(), k) == .Some(v.clone())
+                if matches_env_d {
+                    let prof_val = sap_core.env_get(profile_pairs.view_of(), k)
+                    if prof_val is .Some(pv) {
+                        if pv != v {
+                            continue
+                        }
+                    }
+                    if (k == "PROTON_ENABLE_WAYLAND" || k == "PROTON_USE_WAYLAND") && v == "1" {
+                        continue
+                    }
+                    if k == "VRR_MINUS_MARGIN" || k == "WAYLANDDRV_SHORTCUT_INHIBIT" || k == "AUTO_HDR_SWITCH" {
+                        continue
+                    }
+                }
                 sap_core.env_set_kv(mut caller_pairs, k, v)
             }
         }
     }
     if caller_pairs.len() > 0 {
-        sap_core.apply_env_pairs_to_overrides(mut ov, caller_pairs.view_of(), "")
+        sap_core.apply_env_pairs_with_layer(mut ov, caller_pairs.view_of(), "env")
     }
     ov.caller_alsoft_conf = std.sys.Env.var("ALSOFT_CONF") ?? ""
     ov.caller_vkd3d_config = std.sys.Env.var("VKD3D_CONFIG") ?? ""
@@ -483,6 +518,7 @@ pub fn sync_machine_db(
         session: xdg_sess
         gamescope_session: gs_sess
         display_output: disp_res.output
+        display_output_count: std.num.max(disp_res.output_count, 1u64)
         display_width: disp_res.width
         display_height: disp_res.height
         display_hz: disp_res.hz
@@ -536,6 +572,7 @@ pub fn sync_machine_db(
         proton_supports_optiscaler: chosen_sw.contains("PROTON_USE_OPTISCALER")
         proton_supports_xess_upgrade: chosen_sw.contains("PROTON_XESS_UPGRADE")
         proton_supports_discord_bridge: chosen_sw.contains("PROTON_DISCORD_BRIDGE")
+        proton_uses_legacy_hdr_var: chosen_sw.contains("PROTON_ENABLE_HDR") && !chosen_sw.contains("DXVK_HDR") && !sap_core.contains_ci(chosen_flavor, "proton-cachyos")
         default_shader_cache_size: "16G"
         cache_home: paths.cache_home.clone()
         config_home: paths.config_home.clone()
@@ -658,6 +695,7 @@ pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) n
     }
     if !disp_res.output.is_empty() || disp_res.width > 0 {
         mf.display_output = disp_res.output
+        mf.display_output_count = std.num.max(disp_res.output_count, 1u64)
         mf.display_width = disp_res.width
         mf.display_height = disp_res.height
         mf.display_hz = disp_res.hz

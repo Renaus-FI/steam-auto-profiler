@@ -61,26 +61,49 @@ test "headless Vulkan GUI renders all 4 tabs and toggles EN/RU cleanly" {
 
 test "local rules merger validates strictly and GUI profile+LACT persists in MemFs" {
     let existing = "{\n  \"schema_version\": 1,\n  \"per_appid_rules\": {\n    \"1091500\": { \"no_bleeding_edge\": true }\n  }\n}\n"
-    let merged = build_merged_local_rules_json(existing, "548430", true, true, false, true, true)
+    let merged = build_merged_local_rules_json(existing, "548430", true, false, true, true)
     assert sap_core.validate_local_rules_json(merged).is_empty()
     assert merged.contains("\"1091500\"")
     assert merged.contains("\"548430\"")
-    assert merged.contains("\"force_xwayland\": true")
+    assert merged.contains("\"force_safedx12\": true")
+    assert !merged.contains("force_xwayland")
     assert merged.contains("\"spatial_audio_source\": \"user-local-override\"")
 
     provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg/steam-auto-profiler/profiles")?
+        std.sys.write_text("/cfg/steam-auto-profiler/profiles/1091500.env", "USE_XWAYLAND=1\nAUTO_HDR_SWITCH=0\nVRR_CAP=220\n")?
         let tog = sap_core.ProfileToggleState {
-            xwayland: .Off, fsr4: .On, fsr4_model: .Int8,
+            hdr_mode: .On, auto_hdr_switch: .On, fsr4: .On, fsr4_model: .Int8,
             lsfg: .On, lsfg_model: .V40, lsfg_mult: 3,
             auto_save_backup: .On, low_latency: .On,
         }
         let p = persist_gui_profile_with_lact("/cfg", "1091500", tog, "Gaming")?
         let txt = std.sys.Fs.read_text(p)?
+        assert !txt.contains("USE_XWAYLAND")
+        assert txt.contains("VRR_CAP=220")
+        assert txt.contains("HDR_MODE=on")
+        assert txt.contains("AUTO_HDR_SWITCH=1")
         let back = sap_core.profile_toggles_from_env(txt)
         let lact = sap_core.parse_profile_lact_from_env(txt)
         assert back == tog
         assert lact == "Gaming"
         let _ = persist_gui_profile_with_lact("/cfg", "1091500", sap_core.ProfileToggleState {}, "")?
-        assert !(std.sys.Fs.exists(p)?)
+        assert std.sys.Fs.exists(p)?
+        assert (std.sys.Fs.read_text(p)?).contains("VRR_CAP=220")
     }
+}
+
+test "GUI explain matches CLI VRR cap=225 when base_overrides carry VRR_MINUS_MARGIN=1" {
+    let s = build_demo_state(.En)
+    s.games[0].base_overrides = sap_core.ProfileOverrides {
+        vrr_minus_margin: .On
+        vrr_cap_source: "environment.d:VRR_MINUS_MARGIN=1"
+        profile_source: "profile"
+    }
+    let exp = build_explain_for_selected(s)
+    assert exp.contains("cap=225")
+    assert exp.contains("DXVK_FRAME_RATE=225")
+    assert exp.contains("DisplayMode:     wayland")
+    assert exp.contains("DXVK_HDR=1")
+    assert exp.contains("PROTON_ENABLE_WAYLAND=1")
 }

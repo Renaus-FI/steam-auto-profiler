@@ -152,6 +152,8 @@ pub struct GuiGameItem {
     pub save_has_manifest: bool = false
     pub save_has_backup: bool = false
     pub toggles: sap_core.ProfileToggleState = sap_core.ProfileToggleState {}
+    pub base_overrides: sap_core.ProfileOverrides = sap_core.ProfileOverrides {}
+    pub toggles_dirty: bool = false
     pub lact_profile: str = ""
     pub has_custom: bool = false
     pub banner_path: str = ""
@@ -170,8 +172,8 @@ pub enum GuiMsg {
     SearchEdit(ui.FieldChange)
     LaunchSelectedGame
     LaunchSelectedVr
-    ToggleWayland
     ToggleHdr
+    ToggleMonitorHdrSwitch
     ToggleFsr4
     CycleFsr4Model
     ToggleMlfg
@@ -193,7 +195,6 @@ pub enum GuiMsg {
     RunDbDiff
     RunUpdateRules
     LocalRuleAppIdEdit(ui.FieldChange)
-    ToggleRuleXwayland
     ToggleRuleSafeDx12
     ToggleRuleNoBe
     ToggleRuleLockAfmf
@@ -251,7 +252,6 @@ pub struct GuiState {
     pub local_rules_path: str = ""
     pub local_rules_preview: str = ""
     pub local_rule_appid: ui.TextField = ui.TextField {}
-    pub local_rule_xwayland: bool = false
     pub local_rule_safedx12: bool = false
     pub local_rule_no_be: bool = false
     pub local_rule_lock_afmf: bool = false
@@ -310,7 +310,10 @@ pub fn build_explain_for_selected(s: GuiState) -> str {
     gf.awacy_status = item.awacy_status.clone()
     gf.awacy_anticheats = item.awacy_anticheats.clone()
     gf.protondb_tier = item.protondb_tier.clone()
-    let ov = sap_core.toggles_to_overrides(item.toggles)
+    let ov = item.base_overrides.clone()
+    if s.demo_mode || item.toggles_dirty {
+        sap_core.apply_toggles_onto_overrides(mut ov, item.toggles, item.lact_profile)
+    }
     let rec = sap_core.RecoveryState {
         appid: item.row.appid.clone()
         stage: item.recovery_stage
@@ -391,7 +394,6 @@ pub fn find_local_steam_header(steam_roots: [str], appid: str) -> str needs { st
 pub fn build_merged_local_rules_json(
     existing_json: str,
     appid: str,
-    xwayland: bool,
     safedx12: bool,
     no_be: bool,
     lock_afmf: bool,
@@ -423,7 +425,6 @@ pub fn build_merged_local_rules_json(
     }
     if !norm.is_empty() {
         let fields: Vec<str> = []
-        if xwayland { fields.push("\"force_xwayland\": true") }
         if safedx12 { fields.push("\"force_safedx12\": true") }
         if no_be { fields.push("\"no_bleeding_edge\": true") }
         if lock_afmf { fields.push("\"lock_afmf\": true") }
@@ -707,30 +708,31 @@ pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, 
         }
     }
 
-    // Load saved per-game .env profile toggles + LACT_PROFILE.
+    // Load saved per-game .env profile toggles + LACT_PROFILE (strictly numeric *.env only).
     let prof_map: Map<str, sap_core.ProfileToggleState> = Map.new<str, sap_core.ProfileToggleState>()
     let lact_map: Map<str, str> = Map.new<str, str>()
     let pdir = "${paths.config_home}/steam-auto-profiler/profiles"
     let pentries = std.sys.Fs.list(pdir) catch { _ => [] }
     for i in 0..pentries.len() {
-        let fname = pentries[i].name
-        if fname.ends_with(".env") && fname.len() > 4 {
-            let aid = sap_core.normalize_appid(fname[0..(fname.len() - 4)])
-            if !aid.is_empty() {
-                let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
-                if !txt.is_empty() {
-                    prof_map.insert(aid.clone(), sap_core.profile_toggles_from_env(txt))
-                    let lp = sap_core.parse_profile_lact_from_env(txt)
-                    if !lp.is_empty() { lact_map.insert(aid, lp) }
-                }
-            }
+        let pe = pentries[i]
+        if pe.kind == .Dir { continue }
+        let fname = pe.name
+        let .Some(aid) = sap_core.parse_profile_filename_appid(fname) else { continue }
+        let txt = std.sys.Fs.read_text("${pdir}/${fname}") catch { _ => "" }
+        if !txt.is_empty() {
+            prof_map.insert(aid.clone(), sap_core.profile_toggles_from_env(txt))
+            let lp = sap_core.parse_profile_lact_from_env(txt)
+            if !lp.is_empty() { lact_map.insert(aid, lp) }
         }
     }
 
     let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
     for i in 0..raw_games.len() {
         let g = raw_games[i]
-        let item = GuiGameItem { row: g.clone() }
+        let item = GuiGameItem {
+            row: g.clone()
+            base_overrides: sap_probe.load_profile_overrides(paths, g.appid)
+        }
         item.banner_path = find_local_steam_header(roots.view_of(), g.appid)
         if gi_map.lookup(g.appid) is .Some(gi) {
             item.engine_name = gi.engine_name
@@ -788,7 +790,8 @@ pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, 
     s
 }
 
-/// Atomically persist per-game toggles and optional LACT_PROFILE from GUI.
+/// Atomically persist per-game toggles and optional LACT_PROFILE from GUI,
+/// preserving unrelated valid keys and stripping deprecated XWayland/redundant AUTO_HDR_SWITCH=0.
 pub fn persist_gui_profile_with_lact(
     config_home: str,
     appid: str,
@@ -798,7 +801,9 @@ pub fn persist_gui_profile_with_lact(
     let dir = "${config_home}/steam-auto-profiler/profiles"
     let path = "${dir}/${appid}.env"
     let clean_lact = sap_core.sanitize_lact_profile_name(lact_profile)
-    if sap_core.is_all_auto(t) && clean_lact.is_empty() {
+    let existing = std.sys.Fs.read_text(path) catch { _ => "" }
+    let merged = sap_core.merge_toggles_into_env_text(existing, t, clean_lact)
+    if merged.is_empty() {
         if std.sys.Fs.exists(path) catch { _ => false } {
             let _ = try std.sys.Fs.remove(path)
         }
@@ -806,7 +811,7 @@ pub fn persist_gui_profile_with_lact(
     }
     std.sys.Fs.make_dir_all(dir)?
     let tmp = "${path}.sap.tmp"
-    std.sys.write_text(tmp, sap_core.format_profile_toggles_env_with_lact(t, clean_lact))?
+    std.sys.write_text(tmp, merged)?
     std.sys.Fs.rename(tmp, path)?
     path
 }

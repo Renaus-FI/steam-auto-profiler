@@ -81,7 +81,7 @@ test "load_warm_bundle_ro sees WAL writes from sql.sqlite.Open" {
             save_recovery_state(sap_core.RecoveryState {
                 appid: "1091500"
                 stage: 2
-                mode: .ConservativeXWayland
+                mode: .ConservativeWayland
                 consecutive_crashes: 2
                 last_crash_reason: "test-sig"
                 recorded_proton_version: "11.0"
@@ -97,7 +97,7 @@ test "load_warm_bundle_ro sees WAL writes from sql.sqlite.Open" {
         assert bundle.machine.display_hz == 240
         assert bundle.machine.known_audio_sinks.len() == 2
         assert bundle.game is .Some(g) && g.appid == "1091500" && g.game_class == .NativeFsr4
-        assert bundle.recovery.stage == 2 && bundle.recovery.mode == .ConservativeXWayland
+        assert bundle.recovery.stage == 2 && bundle.recovery.mode == .ConservativeWayland
     }
 }
 
@@ -128,7 +128,7 @@ test "stats, recovery clear, and maintain_db work on in-memory machine.db" {
             recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 1020
         }, 1020)?
         save_recovery_state(sap_core.RecoveryState {
-            appid: "594650", stage: 2, mode: .ConservativeXWayland, consecutive_crashes: 2
+            appid: "594650", stage: 2, mode: .ConservativeWayland, consecutive_crashes: 2
             recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 1025
         }, 1025)?
         let rm1 = delete_recovery_state_count("1091500")?
@@ -271,9 +271,11 @@ test "load_warm_bundle_ro warm sidecar caches, invalidates on DB write, and surv
         // Updating machine.db invalidates sidecar via (mtime_ns, size) fingerprint immediately.
         provide { sql.sqlite.Open(db_path, local_open_options()) } {
             save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }, 2000)?
-            save_recovery_state(sap_core.RecoveryState { appid: "1091500", stage: 2, mode: .ConservativeXWayland, consecutive_crashes: 2, recorded_epoch: 2000 }, 2000)?
+            save_recovery_state(sap_core.RecoveryState { appid: "1091500", stage: 2, mode: .ConservativeWayland, consecutive_crashes: 2, recorded_epoch: 2000 }, 2000)?
         }
         let b4 = load_warm_bundle_ro(db_path, "1091500")
-        assert b4 is .Some(x4) && x4.machine.display_hz == 240 && x4.recovery.stage == 2 && x4.recovery.mode == .ConservativeXWayland
+        assert b4 is .Some(x4) && x4.machine.display_hz == 240 && x4.recovery.stage == 2 && x4.recovery.mode == .ConservativeWayland
+        assert sap_core.parse_recovery_mode("CONSERVATIVE_XWAYLAND") == .ConservativeWayland
+        assert sap_core.parse_recovery_mode("CONSERVATIVE_WAYLAND") == .ConservativeWayland
     }
 }

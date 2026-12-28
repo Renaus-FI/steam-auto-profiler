@@ -15,6 +15,7 @@ _sap() {
         'clean-shaders:Safe Mesa/RADV shader cache cleaner'
         'clean-prefixes:Read-only compatdata/shadercache orphan audit'
         'rules:Schema-validated upstream rules overlay (update)'
+        'profiles:Audit and safely migrate legacy profile keys'
         'sync:Span-accurate VDF LaunchOptions sync and migration'
         'proton-update:Proton-CachyOS tracker (host curl/gh + sha512sum)'
         'ui:Native Vulkan GUI (sap-gui) with sap tui fallback'
@@ -93,6 +94,14 @@ _sap() {
                 '1:action:(update)' \
                 '(-h --help)'{-h,--help}'[Show help message]' \
                 '--check[Check upstream rules without writing]' \
+                '--json[Output JSON]'
+            ;;
+        profiles)
+            _arguments -s \
+                '1:action:(migrate audit)' \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--dry-run[Preview changes without writing (default)]' \
+                '--apply[Back up and clean legacy profile keys]' \
                 '--json[Output JSON]'
             ;;
         clean-prefixes)

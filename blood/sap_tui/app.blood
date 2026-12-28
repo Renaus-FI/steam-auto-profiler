@@ -15,11 +15,14 @@ pub enum Tab {
 }
 
 /// Atomically persist interactive toggle overrides to `<config_home>/steam-auto-profiler/profiles/<appid>.env`.
-/// Deletes the file if all toggles return to AUTO.
+/// Preserves unrelated valid overrides, strips deprecated XWayland/redundant AUTO_HDR_SWITCH=0,
+/// and deletes the file if no keys remain.
 pub fn persist_profile_toggles(config_home: str, appid: str, t: sap_core.ProfileToggleState) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = "${config_home}/steam-auto-profiler/profiles"
     let path = "${dir}/${appid}.env"
-    if sap_core.is_all_auto(t) {
+    let existing = std.sys.Fs.read_text(path) catch { _ => "" }
+    let body = sap_core.merge_toggles_into_env_text(existing, t, "")
+    if body.is_empty() {
         if std.sys.Fs.exists(path) catch { _ => false } {
             let _ = try std.sys.Fs.remove(path)
         }
@@ -27,7 +30,6 @@ pub fn persist_profile_toggles(config_home: str, appid: str, t: sap_core.Profile
     }
     std.sys.Fs.make_dir_all(dir)?
     let tmp = "${path}.sap.tmp"
-    let body = sap_core.format_profile_toggles_env(t)
     std.sys.write_text(tmp, body)?
     std.sys.Fs.rename(tmp, path)?
     path
@@ -58,6 +60,8 @@ pub struct TuiGameItem {
     pub save_has_manifest: bool = false
     pub save_has_backup: bool = false
     pub toggles: sap_core.ProfileToggleState = sap_core.ProfileToggleState {}
+    pub base_overrides: sap_core.ProfileOverrides = sap_core.ProfileOverrides {}
+    pub toggles_dirty: bool = false
     pub lact_profile: str = ""
     pub has_custom: bool = false
     pub recovery_stage: u8 = 0
@@ -87,8 +91,8 @@ pub enum Msg {
     SearchBackspace
     SearchAccept
     SearchClear
-    ToggleWayland
     ToggleHdr
+    ToggleMonitorHdrSwitch
     ToggleFsr4
     ToggleMlfg
     ToggleLowLatency
@@ -219,6 +223,25 @@ pub fn apply_tui_v41_extras(
                 break
             }
         }
+    }
+}
+
+/// Attach CLI-equivalent base ProfileOverrides (environment.d + profile + caller env)
+/// to each TUI game entry so `sap tui` matches `sap run --explain` identically.
+pub fn apply_tui_base_overrides(
+    mut s: TuiState,
+    default_ov: sap_core.ProfileOverrides,
+    per_game: [(str, sap_core.ProfileOverrides)],
+) {
+    for gi in 0..s.games.len() {
+        let ov = default_ov.clone()
+        for pi in 0..per_game.len() {
+            if per_game[pi].0 == s.games[gi].row.appid {
+                ov = per_game[pi].1.clone()
+                break
+            }
+        }
+        s.games[gi].base_overrides = ov
     }
 }
 
@@ -444,7 +467,10 @@ pub fn build_selected_explain_text(s: TuiState) -> str {
     gf.graphics_api = item.graphics_api.clone()
     gf.awacy_status = item.awacy_status.clone()
     gf.protondb_tier = item.protondb_tier.clone()
-    let ov = sap_core.toggles_to_overrides(item.toggles)
+    let ov = item.base_overrides.clone()
+    if item.toggles_dirty {
+        sap_core.apply_toggles_onto_overrides(mut ov, item.toggles, item.lact_profile)
+    }
     let rec = sap_core.RecoveryState {
         appid: item.row.appid.clone()
         stage: item.recovery_stage
@@ -534,7 +560,7 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                                 let sel_badges = format_game_badges(item)
                                 v.divider()
                                 v.text("Badges: ${sel_badges}", .{ dim: true })
-                                v.text("Toggles: [w]${sap_core.wayland_label(t.xwayland)} [h]HDR:${sap_core.tri_label(t.hdr)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.tri_label(t.mlfg)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
+                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.tri_label(t.mlfg)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
                                 let explain = build_selected_explain_text(s)
                                 let elines = explain.split("\n")
                                 let elen = std.num.min(elines.len(), 8u64)
@@ -572,8 +598,8 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
         }
         let footer = tr(
             s.lang,
-            "1-4: Tabs | /: Fuzzy | j/k: Move | w/h/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
-            "1-4: Вкладки | /: Поиск | j/k: Выбор | w/h/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
+            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
+            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
         )
         v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
     }
@@ -585,8 +611,8 @@ priv fn apply_profile_toggle(mut s: TuiState, which: str) -> tui.Action {
         return .Redraw
     }
     match which {
-        "wayland" => s.games[idx].toggles.xwayland = sap_core.cycle_tri(s.games[idx].toggles.xwayland)
-        "hdr" => s.games[idx].toggles.hdr = sap_core.cycle_tri(s.games[idx].toggles.hdr)
+        "hdr" => s.games[idx].toggles.hdr_mode = sap_core.cycle_tri(s.games[idx].toggles.hdr_mode)
+        "hdr_switch" => s.games[idx].toggles.auto_hdr_switch = sap_core.cycle_monitor_hdr_switch(s.games[idx].toggles.auto_hdr_switch)
         "fsr4" => s.games[idx].toggles.fsr4 = sap_core.cycle_tri(s.games[idx].toggles.fsr4)
         "mlfg" => s.games[idx].toggles.mlfg = sap_core.cycle_tri(s.games[idx].toggles.mlfg)
         "ll" => s.games[idx].toggles.low_latency = sap_core.cycle_tri(s.games[idx].toggles.low_latency)
@@ -594,6 +620,7 @@ priv fn apply_profile_toggle(mut s: TuiState, which: str) -> tui.Action {
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
+    s.games[idx].toggles_dirty = true
     s.games[idx].has_custom = !sap_core.is_all_auto(s.games[idx].toggles)
     let aid = s.games[idx].row.appid.clone()
     let tog = s.games[idx].toggles
@@ -663,8 +690,8 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
             s.status_msg = tr(s.lang, "Search cleared.", "Поиск очищен.")
             .Redraw
         }
-        .ToggleWayland => apply_profile_toggle(mut s, "wayland")
         .ToggleHdr => apply_profile_toggle(mut s, "hdr")
+        .ToggleMonitorHdrSwitch => apply_profile_toggle(mut s, "hdr_switch")
         .ToggleFsr4 => apply_profile_toggle(mut s, "fsr4")
         .ToggleMlfg => apply_profile_toggle(mut s, "mlfg")
         .ToggleLowLatency => apply_profile_toggle(mut s, "ll")
@@ -795,8 +822,8 @@ pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
         return update(mut s, .RequestExportDiag)
     }
     if s.tab == .Games {
-        if tui.matches_chord(tui.chord('w', 0), ev) || tui.matches_chord(tui.chord('W', 0), ev) { return update(mut s, .ToggleWayland) }
-        if tui.matches_chord(tui.chord('h', 0), ev) || tui.matches_chord(tui.chord('H', 0), ev) { return update(mut s, .ToggleHdr) }
+        if tui.matches_chord(tui.chord('h', 0), ev) { return update(mut s, .ToggleHdr) }
+        if tui.matches_chord(tui.chord('H', 0), ev) { return update(mut s, .ToggleMonitorHdrSwitch) }
         if tui.matches_chord(tui.chord('u', 0), ev) || tui.matches_chord(tui.chord('U', 0), ev) { return update(mut s, .ToggleFsr4) }
         if tui.matches_chord(tui.chord('m', 0), ev) || tui.matches_chord(tui.chord('M', 0), ev) { return update(mut s, .ToggleMlfg) }
         if tui.matches_chord(tui.chord('x', 0), ev) || tui.matches_chord(tui.chord('X', 0), ev) { return update(mut s, .ToggleLowLatency) }

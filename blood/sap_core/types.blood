@@ -149,7 +149,7 @@ pub fn parse_steam_controller_mode(s: str) -> SteamControllerMode {
 pub enum RecoveryMode {
     None
     SafeLayers
-    ConservativeXWayland
+    ConservativeWayland
     SafeBaseline
 }
 
@@ -157,7 +157,7 @@ pub fn RecoveryMode.as_str(m: RecoveryMode) -> str {
     match m {
         .None => "none"
         .SafeLayers => "SAFE_LAYERS"
-        .ConservativeXWayland => "CONSERVATIVE_XWAYLAND"
+        .ConservativeWayland => "CONSERVATIVE_WAYLAND"
         .SafeBaseline => "SAFE_BASELINE"
     }
 }
@@ -165,7 +165,7 @@ pub fn RecoveryMode.as_str(m: RecoveryMode) -> str {
 pub fn parse_recovery_mode(s: str) -> RecoveryMode {
     match s {
         "SAFE_LAYERS" => .SafeLayers
-        "CONSERVATIVE_XWAYLAND" => .ConservativeXWayland
+        "CONSERVATIVE_WAYLAND" | "CONSERVATIVE_XWAYLAND" => .ConservativeWayland
         "SAFE_BASELINE" => .SafeBaseline
         _ => .None
     }
@@ -280,6 +280,7 @@ pub struct MachineFacts {
     pub session: str = "wayland"
     pub gamescope_session: bool = false
     pub display_output: str = ""
+    pub display_output_count: u64 = 1
     pub display_width: u64 = 0
     pub display_height: u64 = 0
     pub display_hz: u16 = 60
@@ -334,6 +335,7 @@ pub struct MachineFacts {
     pub proton_supports_optiscaler: bool = false
     pub proton_supports_xess_upgrade: bool = false
     pub proton_supports_discord_bridge: bool = false
+    pub proton_uses_legacy_hdr_var: bool = false
     pub default_shader_cache_size: str = "16G"
     pub cache_home: str = ""
     pub config_home: str = ""
@@ -407,6 +409,8 @@ pub enum TriBool {
 @derive(Show, std.Json)
 pub struct ProfileOverrides {
     pub xwayland: TriBool = .Auto
+    pub shell_wayland_override: TriBool = .Auto
+    pub deprecated_profile_xwayland: TriBool = .Auto
     pub safedx12: TriBool = .Auto
     pub bleeding_edge: TriBool = .Auto
     pub conservative: TriBool = .Auto
@@ -431,6 +435,8 @@ pub struct ProfileOverrides {
     pub transfer_queue: TriBool = .Auto
     pub native_antilag: TriBool = .Auto
     pub reflex_layer: TriBool = .Auto
+    pub vkd3d_low_latency: TriBool = .Auto
+    pub dxvk_low_latency: TriBool = .Auto
     pub vk_video_decode: TriBool = .Auto
     pub radv_exp_compute: TriBool = .Auto
     pub spatial_sound: TriBool = .Auto
@@ -447,6 +453,8 @@ pub struct ProfileOverrides {
     pub prime: TriBool = .Auto
     pub bench: TriBool = .Auto
     pub bench_duration: u64 = 60
+    pub hdr_mode: TriBool = .Auto
+    pub dxvk_no_hdr: TriBool = .Auto
     pub auto_hdr_switch: TriBool = .Auto
     pub vrr_cap_explicit: Option<u16> = .None
     pub vrr_minus_margin: TriBool = .Auto
@@ -467,8 +475,16 @@ pub struct ProfileOverrides {
     pub caller_steam_compat_config: str = ""
     pub caller_enable_mediaconv: str = ""
     pub caller_ld_preload: str = ""
+    pub caller_wayland_primary_monitor: str = ""
     pub wine_audio_driver: str = ""
     pub winealsa_channels: u64 = 0
+    pub display_override_source: str = ""
+    pub hdr_source: str = ""
+    pub vrr_cap_source: str = ""
+    pub vkd3d_ll_source: str = ""
+    pub dxvk_ll_source: str = ""
+    pub fsr4_source: str = ""
+    pub native_ags_source: str = ""
     pub profile_source: str = "auto"
 }
 
@@ -483,8 +499,14 @@ pub struct ResolvedPlan {
     pub proton_version: str = ""
     pub proton_toolchain: str = "gcc"
     pub session: str = "wayland"
+    pub display_mode: str = "wayland"
+    pub display_mode_source: str = "policy:wayland-only"
     pub hdr: u8 = 0
     pub hdr_state: str = "unknown"
+    pub hdr_mode: str = "auto"
+    pub hdr_source: str = "policy:auto"
+    pub vrr_cap_source: str = "policy:display-hz"
+    pub vkd3d_ll_source: str = "policy:auto"
     pub ntsync: u8 = 0
     pub sched_ext: str = ""
     pub game_performance: u8 = 0
@@ -853,8 +875,8 @@ pub fn fsr4_model_label(m: Fsr4ModelOpt) -> str {
 /// Interactive per-game quick-toggle state shared by sap_tui, sap_gui, and formal tests.
 @derive(Copy, Eq, Show)
 pub struct ProfileToggleState {
-    pub xwayland: TriBool = .Auto
-    pub hdr: TriBool = .Auto
+    pub hdr_mode: TriBool = .Auto
+    pub auto_hdr_switch: TriBool = .Auto
     pub fsr4: TriBool = .Auto
     pub fsr4_model: Fsr4ModelOpt = .Auto
     pub mlfg: TriBool = .Auto
@@ -876,6 +898,13 @@ pub fn cycle_tri(tb: TriBool) -> TriBool {
     }
 }
 
+pub fn cycle_monitor_hdr_switch(tb: TriBool) -> TriBool {
+    match tb {
+        .On => .Auto
+        _ => .On
+    }
+}
+
 pub fn tri_label(tb: TriBool) -> str {
     match tb {
         .Auto => "AUTO"
@@ -884,17 +913,25 @@ pub fn tri_label(tb: TriBool) -> str {
     }
 }
 
-pub fn wayland_label(tb: TriBool) -> str {
+pub fn hdr_mode_label(tb: TriBool) -> str {
     match tb {
         .Auto => "AUTO"
-        .Off => "WAYLAND"
-        .On => "XWAYLAND"
+        .On => "ON"
+        .Off => "OFF"
     }
 }
 
+pub fn monitor_hdr_switch_label(tb: TriBool) -> str {
+    if tb == .On { "ON" } else { "OFF" }
+}
+
+pub fn wayland_only_label() -> str {
+    "NATIVE (Wayland-Only)"
+}
+
 pub fn is_all_auto(t: ProfileToggleState) -> bool {
-    t.xwayland == .Auto
-        && t.hdr == .Auto
+    t.hdr_mode == .Auto
+        && t.auto_hdr_switch == .Auto
         && t.fsr4 == .Auto
         && t.fsr4_model == .Auto
         && t.mlfg == .Auto
@@ -920,7 +957,7 @@ pub fn parse_profile_lact_from_env(text: str) -> str {
 pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
     let ov = ProfileOverrides {}
     let pairs = parse_env_text_allowlisted(text, false)
-    apply_env_pairs_to_overrides(mut ov, pairs.view_of(), "profile")
+    apply_env_pairs_with_layer(mut ov, pairs.view_of(), "profile")
     let has_lsfg_mult = env_get(pairs.view_of(), "LSFG_MULTIPLIER") is .Some(_)
     let lsfg_model = match ov.lsfg_model {
         "3.1" => LsfgModelOpt.V31
@@ -935,8 +972,8 @@ pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
         _ => Fsr4ModelOpt.Auto
     }
     ProfileToggleState {
-        xwayland: ov.xwayland
-        hdr: ov.auto_hdr_switch
+        hdr_mode: ov.hdr_mode
+        auto_hdr_switch: if ov.auto_hdr_switch == .On { .On } else { .Auto }
         fsr4: ov.fsr4
         fsr4_model
         mlfg: ov.mlfg
@@ -957,10 +994,9 @@ pub fn format_profile_toggles_env(t: ProfileToggleState) -> str {
 
 pub fn format_profile_toggles_env_with_lact(t: ProfileToggleState, lact_profile: str) -> str {
     let lines: Vec<str> = []
-    if t.xwayland == .On { lines.push("USE_XWAYLAND=1") }
-    else if t.xwayland == .Off { lines.push("USE_XWAYLAND=0") }
-    if t.hdr == .On { lines.push("AUTO_HDR_SWITCH=1") }
-    else if t.hdr == .Off { lines.push("AUTO_HDR_SWITCH=0") }
+    if t.hdr_mode == .On { lines.push("HDR_MODE=on") }
+    else if t.hdr_mode == .Off { lines.push("HDR_MODE=off") }
+    if t.auto_hdr_switch == .On { lines.push("AUTO_HDR_SWITCH=1") }
     if t.fsr4 == .On { lines.push("USE_FSR4=1") }
     else if t.fsr4 == .Off { lines.push("USE_FSR4=0") }
     match t.fsr4_model {
@@ -1003,34 +1039,107 @@ pub fn format_profile_toggles_env_with_lact(t: ProfileToggleState, lact_profile:
     }
 }
 
-pub fn toggles_to_overrides(t: ProfileToggleState) -> ProfileOverrides {
-    let any_set = !is_all_auto(t)
-    let fsr4_m = match t.fsr4_model {
+priv fn is_managed_toggle_env_key(key: str) -> bool {
+    match key {
+        "USE_XWAYLAND" | "XWAYLAND" | "PROTON_ENABLE_WAYLAND" | "PROTON_USE_WAYLAND"
+        | "HDR_MODE" | "USE_HDR" | "DXVK_HDR" | "DXVK_NO_HDR" | "AUTO_HDR_SWITCH"
+        | "USE_FSR4" | "FSR4" | "PROTON_FSR4_UPGRADE" | "PROTON_FSR4_MODEL" | "FSR4_MODEL"
+        | "USE_MLFG" | "MLFG" | "PROTON_MLFG_UPGRADE" | "MLFG_UPGRADE"
+        | "USE_LSFG" | "LSFG" | "LSFG_MODEL" | "LSFG_MULTIPLIER"
+        | "USE_NATIVE_ANTILAG" | "NATIVE_ANTILAG"
+        | "USE_SPATIAL_SOUND" | "SPATIAL_SOUND" | "PROTON_SPATIAL_SOUND" | "WINE_SPATIAL_SOUND"
+        | "AUTO_SAVE_BACKUP" | "USE_OPTISCALER" | "OPTISCALER" | "PROTON_USE_OPTISCALER"
+        | "USE_SAFE_BASELINE" | "LACT_PROFILE" => true
+        _ => false
+    }
+}
+
+/// Merge interactive toggle updates into existing profile `.env` text while preserving
+/// unrelated valid overrides (e.g. `VRR_CAP`, `VRR_MINUS_MARGIN`, `DXVK_CONFIG`) and
+/// stripping deprecated `USE_XWAYLAND=*` / `XWAYLAND=*` and redundant `AUTO_HDR_SWITCH=0`.
+pub fn merge_toggles_into_env_text(existing_text: str, t: ProfileToggleState, lact_profile: str) -> str {
+    let lines: Vec<str> = []
+    if !existing_text.trim().is_empty() {
+        let raw_lines = existing_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        for rl in move raw_lines {
+            let trimmed = rl.trim()
+            if trimmed.is_empty() { continue }
+            if trimmed.starts_with("#") {
+                lines.push(rl)
+                continue
+            }
+            let body = if trimmed.starts_with("export ") { trimmed[7..trimmed.len()].trim() } else { trimmed }
+            let eq = body.find("=") catch { _ => { lines.push(rl); continue } }
+            let k = body[0..eq].trim()
+            if is_managed_toggle_env_key(k) {
+                continue
+            }
+            lines.push(rl)
+        }
+    }
+    let managed = format_profile_toggles_env_with_lact(t, lact_profile)
+    if !managed.is_empty() {
+        let mlines = managed.split("\n")
+        for ml in move mlines {
+            if !ml.trim().is_empty() {
+                lines.push(ml)
+            }
+        }
+    }
+    if lines.is_empty() {
+        ""
+    } else {
+        "${std.text.join(lines, "\n")}\n"
+    }
+}
+
+/// Overlay interactive GUI/TUI toggle changes onto an existing CLI-equivalent ProfileOverrides
+/// without discarding environment.d defaults, VRR settings, or non-toggle profile keys.
+pub fn apply_toggles_onto_overrides(mut ov: ProfileOverrides, t: ProfileToggleState, lact_profile: str) {
+    ov.hdr_mode = t.hdr_mode
+    if t.hdr_mode == .On {
+        ov.dxvk_no_hdr = .Off
+        ov.hdr_source = "profile:HDR_MODE=on"
+    } else if t.hdr_mode == .Off {
+        ov.hdr_source = "profile:HDR_MODE=off"
+    }
+    ov.auto_hdr_switch = if t.auto_hdr_switch == .On { .On } else { .Auto }
+    ov.fsr4 = t.fsr4
+    if t.fsr4 != .Auto {
+        ov.fsr4_source = if t.fsr4 == .On { "profile:USE_FSR4=1" } else { "profile:USE_FSR4=0" }
+    }
+    ov.fsr4_model = match t.fsr4_model {
         .Fp8 => "fp8"
         .Int8 => "int8"
         .Int8Lite => "int8_lite"
         .Int8Rdna2 => "int8_rdna2"
         .Auto => ""
     }
-    let lsfg_m = match t.lsfg_model {
+    ov.mlfg = t.mlfg
+    ov.lsfg = t.lsfg
+    ov.lsfg_model = match t.lsfg_model {
         .V31 => "3.1"
         .V40 => "4.0"
         .Auto => "auto"
     }
-    ProfileOverrides {
-        xwayland: t.xwayland
-        auto_hdr_switch: t.hdr
-        fsr4: t.fsr4
-        fsr4_model: fsr4_m
-        mlfg: t.mlfg
-        lsfg: t.lsfg
-        lsfg_model: lsfg_m
-        lsfg_multiplier: if t.lsfg_mult >= 2 && t.lsfg_mult <= 4 { t.lsfg_mult } else { 2 }
-        native_antilag: t.low_latency
-        spatial_sound: t.spatial_audio
-        auto_save_backup: t.auto_save_backup
-        optiscaler: t.optiscaler_preset
-        safe_baseline: t.safe_baseline
-        profile_source: if any_set { "profile" } else { "auto" }
+    ov.lsfg_multiplier = if t.lsfg_mult >= 2 && t.lsfg_mult <= 4 { t.lsfg_mult } else { 2 }
+    ov.native_antilag = t.low_latency
+    ov.spatial_sound = t.spatial_audio
+    ov.auto_save_backup = t.auto_save_backup
+    ov.optiscaler = t.optiscaler_preset
+    ov.safe_baseline = t.safe_baseline
+    let clean_lact = sanitize_lact_profile_name(lact_profile)
+    let has_lact = !clean_lact.is_empty()
+    if has_lact {
+        ov.lact_profile = clean_lact
     }
+    if !is_all_auto(t) || has_lact {
+        ov.profile_source = "profile"
+    }
+}
+
+pub fn toggles_to_overrides(t: ProfileToggleState) -> ProfileOverrides {
+    let ov = ProfileOverrides {}
+    apply_toggles_onto_overrides(mut ov, t, "")
+    ov
 }

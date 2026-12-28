@@ -99,7 +99,7 @@ pub fn advance_recovery_state(
     }
     let next_mode: RecoveryMode = match next_stage {
         1 => .SafeLayers
-        2 => .ConservativeXWayland
+        2 => .ConservativeWayland
         _ => .SafeBaseline
     }
     RecoveryState {

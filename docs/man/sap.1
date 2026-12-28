@@ -1,4 +1,4 @@
-.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.0" "User Commands"
+.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.1.2" "User Commands"
 .SH NAME
 sap \- SAP \(em Steam Auto-Profiler (100% Pure Blood, Zero Python)
 .SH SYNOPSIS
@@ -63,6 +63,11 @@ Welch's t-test significance history (\fIbench_runs\fR + \fIbench_run_stats\fR).
 .B rules update \fR[\fB\-\-check\fR] [\fB\-\-json\fR]
 Fetch upstream \fIrules.json\fR via host \fBcurl\fR (\fBETag\fR cached) and
 validate strictly against the schema before atomic overlay installation.
+.TP
+.B profiles migrate \fR[\fB\-\-dry\-run\fR] [\fB\-\-apply\fR] [\fB\-\-json\fR]
+Audit active numeric \fI*.env\fR profiles (strictly ignoring backup files) and
+safely remove deprecated \fBUSE_XWAYLAND\fR and redundant
+\fBAUTO_HDR_SWITCH=0\fR keys after writing timestamped \fI.bak\fR backups.
 .TP
 .B clean-shaders \fR[\fB\-\-dry\-run\fR] [\fB\-\-report\fR]
 Safe Mesa/RADV shader cache cleaner.

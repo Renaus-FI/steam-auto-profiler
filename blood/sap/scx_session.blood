@@ -1,0 +1,183 @@
+namespace sap
+
+// Non-interactive, refcounted, strictly fail-open per-game scx_loader D-Bus session lifecycle.
+// Never triggers a Polkit authentication popup mid-launch.
+
+priv fn scx_sessions_dir(paths: sap_probe.HostPaths) -> str {
+    "${paths.state_home}/steam-auto-profiler/scx-sessions"
+}
+
+priv fn scx_pid_alive(pid: u64) -> bool needs { std.sys.Fs } {
+    if pid == 0 { return false }
+    std.sys.Fs.exists("/proc/${pid}") catch { _ => false }
+}
+
+priv fn load_scx_state_from_dir(dir: str) -> sap_core.ScxSessionState needs { std.sys.Fs } {
+    let st = sap_core.ScxSessionState {}
+    let entries = std.sys.Fs.list(dir) catch { _ => return st }
+    let alive_pids: Vec<u64> = []
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".pid") { continue }
+        let p_path = "${dir}/${name}"
+        let txt = std.sys.Fs.read_text(p_path) catch { _ => continue }
+        let lines = txt.split("\n")
+        let pid_s = if lines.len() > 0 { lines[0].trim() } else { "" }
+        let mode_s = if lines.len() > 1 { lines[1].trim() } else { "" }
+        let pid = std.num.parse_u64(pid_s) catch { _ => 0 }
+        let mode = sap_core.parse_sched_mode(mode_s)
+        if pid == 0 || !scx_pid_alive(pid) || mode == .Auto || mode == .Off {
+            let _ = try std.sys.Fs.remove(p_path)
+            continue
+        }
+        alive_pids.push(pid)
+        st.entries.push(sap_core.ScxSessionEntry { pid, mode })
+    }
+    let meta = (std.sys.Fs.read_text("${dir}/active.mode") catch { _ => "" }).trim()
+    if !meta.is_empty() && !st.entries.is_empty() {
+        st.active_mode = sap_core.parse_sched_mode(meta)
+        st.switched = st.active_mode != .Auto && st.active_mode != .Off
+    }
+    sap_core.scx_session_prune(mut st, alive_pids.view_of())
+    st
+}
+
+priv fn busctl_switch_scx(scheduler: str, mode: sap_core.SchedMode) -> Result<(), str> needs { std.sys.Process } {
+    let .Some(mode_id) = sap_core.sched_mode_dbus_id(mode) else {
+        return .Ok(())
+    }
+    let cmd = std.sys.command("busctl")
+    for tok in [
+        "--system",
+        "--allow-interactive-authorization=no",
+        "--timeout=2",
+        "call",
+        "org.scx.Loader",
+        "/org/scx/Loader",
+        "org.scx.Loader",
+        "SwitchScheduler",
+        "su",
+        scheduler.clone(),
+        "${mode_id}",
+    ] {
+        std.sys.arg(mut cmd, tok)
+    }
+    std.sys.timeout(mut cmd, 3 * 1000000000)
+    let out = std.sys.Process.run_status(cmd) catch {
+        e => return .Err("busctl spawn failed: $e")
+    }
+    match out.status {
+        .Code { code } if code == 0 => .Ok(())
+        _ => {
+            let detail = out.stderr.trim()
+            if detail.is_empty() {
+                .Err("scx_loader SwitchScheduler rejected (Polkit auth required or unsupported mode)")
+            } else {
+                .Err("scx_loader SwitchScheduler failed: ${detail}")
+            }
+        }
+    }
+}
+
+priv fn busctl_restore_default_scx() needs { std.sys.Process } {
+    let cmd = std.sys.command("busctl")
+    for tok in [
+        "--system",
+        "--allow-interactive-authorization=no",
+        "--timeout=2",
+        "call",
+        "org.scx.Loader",
+        "/org/scx/Loader",
+        "org.scx.Loader",
+        "RestoreDefault",
+    ] {
+        std.sys.arg(mut cmd, tok)
+    }
+    std.sys.timeout(mut cmd, 3 * 1000000000)
+    let _ = try std.sys.Process.run_status(cmd)
+}
+
+/// Acquire a refcounted non-interactive `scx_loader` mode switch for this launch.
+/// Returns `true` if this launch registered an active switch that must be released on exit.
+pub fn scx_session_try_acquire(
+    paths: sap_probe.HostPaths,
+    mf: sap_core.MachineFacts,
+    plan: sap_core.ResolvedPlan,
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    if !plan.sched_dbus_switch || !mf.scx_loader_active {
+        return false
+    }
+    if (std.sys.Env.var("SAP_NO_SCX_SWITCH") ?? "0") == "1" {
+        return false
+    }
+    if sap_probe.find_in_path("busctl", paths.path_env) is .None {
+        return false
+    }
+    let req_mode = sap_core.parse_sched_mode(plan.sched_mode)
+    if req_mode == .Auto || req_mode == .Off {
+        return false
+    }
+    let target_sched = if !plan.sched_target_scheduler.is_empty() {
+        plan.sched_target_scheduler.clone()
+    } else {
+        mf.scx_loader_scheduler.clone()
+    }
+    if target_sched.is_empty() {
+        return false
+    }
+    let pid = std.os.current_pid().to_u64()
+    if pid == 0 { return false }
+
+    let dir = scx_sessions_dir(paths)
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let lock_path = "${dir}/.lock"
+    let registered: bool = false
+    let _ = try std.sys.Fs.with_lock(lock_path, std.os.FlockMode.Exclusive) {
+        let cur = load_scx_state_from_dir(dir)
+        let (switch_opt, next) = sap_core.scx_session_acquire(cur, pid, req_mode)
+        if switch_opt is .Some(eff_mode) {
+            match busctl_switch_scx(target_sched, eff_mode) {
+                .Ok(()) => {
+                    let _ = try write_text_atomic("${dir}/${pid}.pid", "${pid}\n${req_mode.as_str()}\n")
+                    let _ = try write_text_atomic("${dir}/active.mode", "${next.active_mode.as_str()}\n")
+                    registered = true
+                }
+                .Err(msg) => {
+                    log_launch_error(paths, "${msg} (hint: run 'sap doctor' for optional Polkit rule)")
+                }
+            }
+        } else if next.switched {
+            // Another higher-priority session already switched scx_loader; register our refcount.
+            let _ = try write_text_atomic("${dir}/${pid}.pid", "${pid}\n${req_mode.as_str()}\n")
+            registered = true
+        }
+    }
+    registered
+}
+
+/// Release this launch's refcounted `scx_loader` session and call `RestoreDefault`
+/// only when the last active session exits.
+pub fn scx_session_release_on_exit(
+    paths: sap_probe.HostPaths,
+    target_sched: str,
+    acquired: bool,
+) needs { std.sys.Fs, std.sys.Process } {
+    if !acquired {
+        return
+    }
+    let pid = std.os.current_pid().to_u64()
+    let dir = scx_sessions_dir(paths)
+    let lock_path = "${dir}/.lock"
+    let _ = try std.sys.Fs.with_lock(lock_path, std.os.FlockMode.Exclusive) {
+        let cur = load_scx_state_from_dir(dir)
+        let (do_restore, switch_opt, next) = sap_core.scx_session_release(cur, pid)
+        let _ = try std.sys.Fs.remove("${dir}/${pid}.pid")
+        if do_restore {
+            let _ = try std.sys.Fs.remove("${dir}/active.mode")
+            busctl_restore_default_scx()
+        } else if switch_opt is .Some(eff_mode) && !target_sched.is_empty() {
+            let _ = try write_text_atomic("${dir}/active.mode", "${next.active_mode.as_str()}\n")
+            let _ = busctl_switch_scx(target_sched, eff_mode)
+        }
+    }
+}

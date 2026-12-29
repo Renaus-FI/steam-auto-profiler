@@ -1288,3 +1288,129 @@ test "verify: sap-net-boost privilege boundary, refcount, static-cake, and lan_e
         verify.breaks("planted_missing_lan_exempt", m_lan, op: .Some("net_helper"), kind: .Some(.Custom("lan_exempt_missing"))),
     ])
 }
+
+// === Model 6: Exhaustive Concurrent scx_loader Session Refcount & Conflict Safety ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum ScxAct {
+    ConcurrentPriorityAndRestore
+    PowerSaveDisablesGamePerf
+    MinimalSkipsSwitch
+    OffOverridesAuto
+}
+
+@derive(Copy)
+struct ScxSessionModel {
+    plant_early_restore_bug: bool = false
+    plant_downgrade_bug: bool = false
+    plant_powersave_gp_conflict: bool = false
+}
+
+impl verify.Named<ScxAct> for ScxSessionModel {
+    fn action_name(_m: Self, a: ScxAct) -> str {
+        match a {
+            .ConcurrentPriorityAndRestore => "concurrent_priority_restore"
+            .PowerSaveDisablesGamePerf => "powersave_disables_gp"
+            .MinimalSkipsSwitch => "minimal_skips_switch"
+            .OffOverridesAuto => "off_overrides_auto"
+        }
+    }
+}
+
+impl verify.Model<u8, ScxAct> for ScxSessionModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+    fn actions(_m: Self, s: u8, mut out: Vec<ScxAct>) {
+        if s == 0u8 {
+            out.push(.ConcurrentPriorityAndRestore)
+            out.push(.PowerSaveDisablesGamePerf)
+            out.push(.MinimalSkipsSwitch)
+            out.push(.OffOverridesAuto)
+        }
+    }
+    fn step(_m: Self, _s: u8, a: ScxAct) -> Option<u8> {
+        match a {
+            .ConcurrentPriorityAndRestore => .Some(1u8)
+            .PowerSaveDisablesGamePerf => .Some(2u8)
+            .MinimalSkipsSwitch => .Some(3u8)
+            .OffOverridesAuto => .Some(4u8)
+        }
+    }
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        match s {
+            1u8 => {
+                let s0 = ScxSessionState {}
+                let (sw1, s1) = scx_session_acquire(s0, 10, .LowLatency)
+                let (sw2, s2) = scx_session_acquire(s1, 20, .Gaming)
+                if m.plant_downgrade_bug {
+                    sw2 = .Some(.Gaming)
+                }
+                if sw1 != .Some(.LowLatency) || sw2 is .Some(_) || s2.active_mode != .LowLatency {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_priority_downgraded")))
+                }
+                let (rst1, sw3, s3) = scx_session_release(s2, 10)
+                if m.plant_early_restore_bug {
+                    rst1 = true
+                }
+                if rst1 || sw3 != .Some(.Gaming) || s3.active_mode != .Gaming {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_premature_restore")))
+                }
+                let (rst2, sw4, s4) = scx_session_release(s3, 20)
+                if !rst2 || sw4 is .Some(_) || s4.switched || !s4.entries.is_empty() {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_missing_final_restore")))
+                }
+            }
+            2u8 => {
+                let mf = MachineFacts {
+                    gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland", display_hz: 240,
+                    game_performance_available: true, scx_loader_active: true, scx_loader_scheduler: "scx_cake",
+                }
+                let gf = GameFacts { appid: "1091500", name: "Sample", runtime_target: .Proton, game_class: .Standard }
+                let ov = ProfileOverrides { sched_mode: .PowerSave, sched_mode_source: "profile:SCHED_MODE=powersave" }
+                let p = resolve_launch_plan(default_rules(), mf, gf, ov, RecoveryState { appid: "1091500" }, 1000, "mem")
+                if m.plant_powersave_gp_conflict {
+                    p.game_performance = 1u8
+                }
+                if p.sched_mode != "powersave" || p.game_performance != 0u8 {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_powersave_gp_conflict")))
+                }
+            }
+            3u8 => {
+                let mf = MachineFacts {
+                    gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland", display_hz: 240,
+                    scx_loader_active: true, scx_loader_scheduler: "scx_cake",
+                }
+                let gf = GameFacts { appid: "594650", name: "SampleAC", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+                let ov = ProfileOverrides { minimal_mode: .On, minimal_mode_source: "env:SAP_MINIMAL=1" }
+                let p = resolve_launch_plan(default_rules(), mf, gf, ov, RecoveryState { appid: "594650" }, 1000, "mem")
+                if p.sched_dbus_switch {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_minimal_switched")))
+                }
+            }
+            4u8 => {
+                let mf = MachineFacts {
+                    gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland", display_hz: 240,
+                    scx_loader_active: true, scx_loader_scheduler: "scx_cake",
+                }
+                let gf = GameFacts { appid: "594650", name: "SampleAC", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+                let ov = ProfileOverrides { sched_mode: .Off, sched_mode_source: "env:SCHED_MODE=off" }
+                let p = resolve_launch_plan(default_rules(), mf, gf, ov, RecoveryState { appid: "594650" }, 1000, "mem")
+                if p.sched_mode != "off" || p.sched_dbus_switch {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_off_ignored")))
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+test "verify: scx_loader concurrent refcount, priority, and PowerSave conflict proofs" {
+    let _ = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel {}).explore(.{ name: "scx", deadlock: false })
+    let m_early = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel { plant_early_restore_bug: true }).try_explore(.{ name: "scx", deadlock: false }).verdict
+    let m_down = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel { plant_downgrade_bug: true }).try_explore(.{ name: "scx", deadlock: false }).verdict
+    let m_ps = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel { plant_powersave_gp_conflict: true }).try_explore(.{ name: "scx", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_scx_early_restore", m_early, op: .Some("scx"), kind: .Some(.Custom("scx_premature_restore"))),
+        verify.breaks("planted_scx_priority_downgrade", m_down, op: .Some("scx"), kind: .Some(.Custom("scx_priority_downgraded"))),
+        verify.breaks("planted_scx_powersave_gp_conflict", m_ps, op: .Some("scx"), kind: .Some(.Custom("scx_powersave_gp_conflict"))),
+    ])
+}

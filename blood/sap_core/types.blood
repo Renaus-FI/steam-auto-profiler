@@ -171,6 +171,78 @@ pub fn parse_recovery_mode(s: str) -> RecoveryMode {
     }
 }
 
+/// Per-game or rule sched_ext (`scx_loader`) mode.
+/// Exact org.scx.Loader D-Bus mode IDs: Auto=0, Gaming=1, PowerSave=2, LowLatency=3, Server=4.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum SchedMode {
+    Auto
+    Gaming
+    LowLatency
+    PowerSave
+    Off
+}
+
+pub fn SchedMode.as_str(m: SchedMode) -> str {
+    match m {
+        .Auto => "auto"
+        .Gaming => "gaming"
+        .LowLatency => "lowlatency"
+        .PowerSave => "powersave"
+        .Off => "off"
+    }
+}
+
+pub fn parse_sched_mode(raw: str) -> SchedMode {
+    match to_ascii_lower(raw.trim()) {
+        "gaming" | "game" | "performance" | "perf" => .Gaming
+        "lowlatency" | "low-latency" | "low_latency" | "ll" | "vr" => .LowLatency
+        "powersave" | "power-save" | "power_save" | "eco" => .PowerSave
+        "off" | "0" | "none" | "disabled" => .Off
+        _ => .Auto
+    }
+}
+
+pub fn cycle_sched_mode(m: SchedMode) -> SchedMode {
+    match m {
+        .Auto => .Gaming
+        .Gaming => .LowLatency
+        .LowLatency => .PowerSave
+        .PowerSave => .Off
+        .Off => .Auto
+    }
+}
+
+pub fn sched_mode_label(m: SchedMode) -> str {
+    match m {
+        .Auto => "AUTO"
+        .Gaming => "GAMING"
+        .LowLatency => "LOWLAT"
+        .PowerSave => "ECO"
+        .Off => "OFF"
+    }
+}
+
+/// Map SchedMode to exact org.scx.Loader uint32 mode ID (None for Off).
+pub fn sched_mode_dbus_id(m: SchedMode) -> Option<u32> {
+    match m {
+        .Auto => .Some(0u32)
+        .Gaming => .Some(1u32)
+        .PowerSave => .Some(2u32)
+        .LowLatency => .Some(3u32)
+        .Off => .None
+    }
+}
+
+pub fn dbus_mode_name(id: u32) -> str {
+    match id {
+        1u32 => "gaming"
+        2u32 => "powersave"
+        3u32 => "lowlatency"
+        4u32 => "server"
+        _ => "auto"
+    }
+}
+
 /// Key/value pair used for deterministic JSON and ordered env maps.
 @derive(Eq, Show, std.Json)
 pub struct EnvPair {
@@ -219,6 +291,7 @@ pub struct AppRule {
     pub native_linux_preferred: bool = false
     pub doctor_min_build_date: u64 = 0
     pub net_profile: str = ""
+    pub sched_mode: str = ""
 }
 
 @derive(Show, std.Json)
@@ -251,6 +324,13 @@ pub struct MachineFacts {
     pub ntsync_available: bool = false
     pub sched_ext_state: str = ""
     pub sched_ext_ops: str = ""
+    pub scx_loader_active: bool = false
+    pub scx_loader_scheduler: str = ""
+    pub scx_loader_mode: str = ""
+    pub scx_loader_default_scheduler: str = ""
+    pub scx_loader_default_mode: u32 = 0
+    pub scx_loader_supported: Vec<str> = []
+    pub scx_loader_polkit_ready: bool = false
     pub game_performance_available: bool = false
     pub ananicy_active: bool = false
     pub gpu_vendor: GpuVendor = .Unknown
@@ -464,6 +544,8 @@ pub struct ProfileOverrides {
     pub net_opt: TriBool = .Auto
     pub net_profile: NetProfile = .Auto
     pub net_profile_source: str = ""
+    pub sched_mode: SchedMode = .Auto
+    pub sched_mode_source: str = ""
     pub sdl: TriBool = .Auto
     pub cef_fix: TriBool = .Auto
     pub vulkan_flag: TriBool = .Auto
@@ -529,6 +611,10 @@ pub struct ResolvedPlan {
     pub minimal_mode: bool = false
     pub ntsync: u8 = 0
     pub sched_ext: str = ""
+    pub sched_mode: str = "auto"
+    pub sched_mode_source: str = "policy:auto"
+    pub sched_target_scheduler: str = ""
+    pub sched_dbus_switch: bool = false
     pub game_performance: u8 = 0
     pub anticheat: u8 = 0
     pub profile_source: str = "auto"
@@ -916,6 +1002,7 @@ pub struct ProfileToggleState {
     pub minimal_mode: TriBool = .Auto
     pub dxvk_low_latency: TriBool = .Auto
     pub net_profile: NetProfile = .Auto
+    pub sched_mode: SchedMode = .Auto
 }
 
 pub fn cycle_minimal(tb: TriBool) -> TriBool {
@@ -1005,6 +1092,7 @@ pub fn is_all_auto(t: ProfileToggleState) -> bool {
         && t.minimal_mode == .Auto
         && t.dxvk_low_latency == .Auto
         && t.net_profile == .Auto
+        && t.sched_mode == .Auto
 }
 
 pub fn parse_profile_lact_from_env(text: str) -> str {
@@ -1050,6 +1138,7 @@ pub fn profile_toggles_from_env(text: str) -> ProfileToggleState {
         minimal_mode: if ov.minimal_mode == .On { .On } else { .Auto }
         dxvk_low_latency: ov.dxvk_low_latency
         net_profile: ov.net_profile
+        sched_mode: ov.sched_mode
     }
 }
 
@@ -1099,6 +1188,9 @@ pub fn format_profile_toggles_env_with_lact(t: ProfileToggleState, lact_profile:
     if t.net_profile != .Auto {
         lines.push("NET_PROFILE=${t.net_profile.as_str()}")
     }
+    if t.sched_mode != .Auto {
+        lines.push("SCHED_MODE=${t.sched_mode.as_str()}")
+    }
     let clean_lact = sanitize_lact_profile_name(lact_profile)
     if !clean_lact.is_empty() {
         lines.push("LACT_PROFILE=${clean_lact}")
@@ -1123,7 +1215,7 @@ priv fn is_managed_toggle_env_key(key: str) -> bool {
         | "USE_SAFE_BASELINE" | "LACT_PROFILE"
         | "SAP_MINIMAL" | "MINIMAL_MODE" | "USE_MINIMAL"
         | "USE_DXVK_LOWLATENCY" | "PROTON_DXVK_LOWLATENCY"
-        | "NET_PROFILE" => true
+        | "NET_PROFILE" | "SCHED_MODE" => true
         _ => false
     }
 }
@@ -1215,6 +1307,10 @@ pub fn apply_toggles_onto_overrides(mut ov: ProfileOverrides, t: ProfileToggleSt
     ov.net_profile = t.net_profile
     if t.net_profile != .Auto {
         ov.net_profile_source = "profile:NET_PROFILE=${t.net_profile.as_str()}"
+    }
+    ov.sched_mode = t.sched_mode
+    if t.sched_mode != .Auto {
+        ov.sched_mode_source = "profile:SCHED_MODE=${t.sched_mode.as_str()}"
     }
     let clean_lact = sanitize_lact_profile_name(lact_profile)
     let has_lact = !clean_lact.is_empty()

@@ -235,6 +235,7 @@ priv fn parse_app_rule_cursor(appid: str, rc: std.json.Cursor) -> AppRule {
     r.native_linux_preferred = rc.bool_or("native_linux_preferred", false) catch { _ => false }
     r.doctor_min_build_date = rc.u64_or("doctor_min_build_date", 0) catch { _ => 0 }
     r.net_profile = rc.str_or("net_profile", "") catch { _ => "" }
+    r.sched_mode = rc.str_or("sched_mode", "") catch { _ => "" }
     r
 }
 

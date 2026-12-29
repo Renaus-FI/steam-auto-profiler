@@ -392,6 +392,16 @@ pub fn resolve_launch_plan(
     plan.net_protect_lan_vr = net_dec.protect_lan_vr
     plan.use_net_opt = net_dec.boost_active
     add_trace(mut plan, "net", "NET_PROFILE", plan.net_profile.clone(), net_dec.profile_source, "${net_dec.dscp} / ${net_dec.cake_tin}")
+    let (sched_m, sched_src, sched_tgt, sched_sw) = resolve_sched_decision(reg, m, g, ov, plan.net_profile, is_vr_title)
+    plan.sched_mode = sched_m.as_str()
+    plan.sched_mode_source = sched_src.clone()
+    plan.sched_target_scheduler = sched_tgt.clone()
+    plan.sched_dbus_switch = sched_sw
+    if sched_m == .PowerSave && plan.game_performance == 1u8 {
+        plan.game_performance = 0u8
+        plan.guards.push("SCHED_MODE=powersave conflicts with game-performance wrapper; disabling game-performance for this launch")
+    }
+    add_trace(mut plan, "scheduler", "SCHED_MODE", plan.sched_mode.clone(), sched_src, "target=${if sched_tgt.is_empty() { "none" } else { sched_tgt }} switch=${sched_sw}")
     plan.use_cef_fix = resolve_tri(ov.cef_fix, rule_force_cef)
     plan.use_vulkan_flag = ov.vulkan_flag == .On
     plan.use_prime = ov.prime == .On

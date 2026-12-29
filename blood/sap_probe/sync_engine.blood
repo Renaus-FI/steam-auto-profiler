@@ -149,7 +149,7 @@ pub fn load_profile_overrides(
         "USE_OPENAL_HRTF", "OPENAL_HRTF",
         "PROTON_USE_PIPEWIRE", "USE_PIPEWIRE", "NO_NTSYNC", "USE_NO_NTSYNC", "PROTON_NO_NTSYNC",
         "NO_DECORATION", "USE_NO_DECORATION", "KEEP_OVERLAY", "USE_KEEP_OVERLAY", "NO_OVERLAY", "USE_NO_OVERLAY",
-        "NETOPT", "USE_NET_OPT", "NET_PROFILE", "SDL", "USE_SDL", "CEF", "USE_CEF_FIX", "VULKAN", "PRIME",
+        "NETOPT", "USE_NET_OPT", "NET_PROFILE", "SCHED_MODE", "SDL", "USE_SDL", "CEF", "USE_CEF_FIX", "VULKAN", "PRIME",
         "BENCH", "BENCH_DURATION",
         "VRR_CAP", "VRR_MINUS_MARGIN", "WAYLANDDRV_SHORTCUT_INHIBIT", "WAYLANDDRV_PRIMARY_MONITOR",
         "STEAM_CONTROLLER", "USE_STEAM_CONTROLLER", "SAP_DISCORD_IPC",
@@ -264,6 +264,7 @@ pub fn sync_machine_db(
     let proton_res: Vec<ProtonBuildInfo> = []
     let games_res: Vec<sap_core.GameFacts> = []
     let vr_res = VrInfo {}
+    let scx_res = ScxLoaderInfo {}
 
     scope {
         let t_pkgs = fork {
@@ -284,6 +285,7 @@ pub fn sync_machine_db(
             if need_games { probe_all_games(reg, steam_root) } else { [] }
         }
         let t_vr = fork { probe_vr_stack(paths.home, paths.config_home, paths.data_home, paths.runtime_dir) }
+        let t_scx = fork { probe_scx_loader() }
 
         pkgs_res = std.tasks.Task.join_ok(move t_pkgs)
         elf_res = std.tasks.Task.join_ok(move t_elf)
@@ -293,6 +295,7 @@ pub fn sync_machine_db(
         proton_res = std.tasks.Task.join_ok(move t_proton)
         games_res = std.tasks.Task.join_ok(move t_games)
         vr_res = std.tasks.Task.join_ok(move t_vr)
+        scx_res = std.tasks.Task.join_ok(move t_scx)
     }
 
     // Persist packages.
@@ -540,6 +543,13 @@ pub fn sync_machine_db(
         ntsync_available: probe_ntsync()
         sched_ext_state: scx_state
         sched_ext_ops: scx_ops
+        scx_loader_active: scx_res.active
+        scx_loader_scheduler: scx_res.current_scheduler.clone()
+        scx_loader_mode: scx_res.scheduler_mode.clone()
+        scx_loader_default_scheduler: scx_res.default_scheduler.clone()
+        scx_loader_default_mode: scx_res.default_mode_id
+        scx_loader_supported: scx_res.supported_schedulers.clone()
+        scx_loader_polkit_ready: scx_res.polkit_ready
         game_performance_available: gp_ok
         mesa_version: mesa_version.clone()
         vulkan_api_major: std.num.parse_u64(sap_db.get_meta("vk_api_major")? ?? "1") catch { _ => 1 }
@@ -652,6 +662,9 @@ pub fn sync_machine_db(
     sap_db.set_meta("fp_audio", fp_audio, now_s)?
     sap_db.save_machine_facts(mf, now_s)?
     sap_db.upsert_hardware("cpu", "primary", "{}", "${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})", now_s)?
+    if scx_res.active {
+        sap_db.upsert_hardware("scheduler", "scx_loader", std.json.encode(scx_res), "${scx_res.current_scheduler} mode=${scx_res.scheduler_mode} polkit=${scx_res.polkit_ready}", now_s)?
+    }
     for i in 0..gpus.len() {
         let g = gpus[i]
         sap_db.upsert_hardware("gpu", g.card_name, std.json.encode(g), "${g.pci_vendor}:${g.pci_device} (${g.vram_bytes / (1024 * 1024)} MiB)", now_s)?
@@ -781,6 +794,14 @@ pub fn refresh_volatile_facts(paths: HostPaths, mut mf: sap_core.MachineFacts) n
     let (scx_state, scx_ops) = probe_sched_ext()
     mf.sched_ext_state = scx_state
     mf.sched_ext_ops = scx_ops
+    let scx_l = probe_scx_loader()
+    mf.scx_loader_active = scx_l.active
+    mf.scx_loader_scheduler = scx_l.current_scheduler
+    mf.scx_loader_mode = scx_l.scheduler_mode
+    mf.scx_loader_default_scheduler = scx_l.default_scheduler
+    mf.scx_loader_default_mode = scx_l.default_mode_id
+    mf.scx_loader_supported = scx_l.supported_schedulers
+    mf.scx_loader_polkit_ready = scx_l.polkit_ready
     mf.discord_ipc_active = probe_discord_ipc(paths.runtime_dir)
     let (alsoft_path, alsoft_basic, alsoft_hrtf, alsoft_pw) = probe_user_alsoft_v4(paths.home, paths.config_home)
     mf.user_alsoft_path = alsoft_path

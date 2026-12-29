@@ -1,0 +1,78 @@
+name: Blood Release Watch
+
+on:
+  schedule:
+    - cron: "0 7 * * *" # ежедневно в 07:00 UTC
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+jobs:
+  check-blood-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect pinned Blood version
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          PINNED="$(grep -oE '0\.[0-9]+\.[0-9]+' blood/workspace.blood | head -n1 || true)"
+          if [[ -z "$PINNED" ]]; then
+            echo "Could not detect pinned Blood version in blood/workspace.blood" >&2
+            exit 1
+          fi
+          echo "pinned=$PINNED" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch latest anomalyco/blood release
+        id: upstream
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="$(gh api repos/anomalyco/blood/releases/latest --jq '.tag_name')"
+          URL="$(gh api repos/anomalyco/blood/releases/latest --jq '.html_url')"
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update tracking issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.pin.outputs.pinned }}
+          VER: ${{ steps.upstream.outputs.version }}
+          TAG: ${{ steps.upstream.outputs.tag }}
+          URL: ${{ steps.upstream.outputs.url }}
+        run: |
+          set -euo pipefail
+          if [[ "$VER" == "$PINNED" ]]; then
+            echo "Up to date ($VER)"
+            exit 0
+          fi
+
+          TITLE="Blood toolchain update available: ${PINNED} -> ${VER}"
+          EXISTING="$(gh issue list --state open --search "in:title \"Blood toolchain update available:\"" --json number --jq '.[0].number // empty')"
+
+          BODY=$(cat <<EOF
+          Upstream \`anomalyco/blood\` published release **${TAG}** (${URL}), while \`blood/workspace.blood\` is pinned to **${PINNED}**.
+
+          Checklist:
+          - [ ] Review \`UPGRADE.md\` and \`api-diff.txt\`
+          - [ ] Bump pins in \`blood/workspace.blood\`, \`package.blood\`, and CI/release workflows
+          - [ ] Run \`blood rewrite\` and audit silent semantic changes
+          - [ ] Verify \`./scripts/check.sh\`, \`blood lint\`, and \`ldd build/sap\`
+          EOF
+          )
+
+          if [[ -n "$EXISTING" ]]; then
+            gh issue comment "$EXISTING" --body "$BODY"
+          else
+            gh issue create --title "$TITLE" --label "dependencies" --body "$BODY" || gh issue create --title "$TITLE" --body "$BODY"
+          fi

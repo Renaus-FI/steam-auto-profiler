@@ -4,6 +4,35 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.0] - 2026-12-29
+
+### Added
+- **SAP Net Engine (`sap net probe|status|apply|calibrate|explain`):** Auto-detects bufferbloat, link type, and NIC parameters, calibrates HTB + `sch_cake` diffserv4 (with optional IFB ingress and 1 Gbps LAN bypass for WiVRn VR streaming), enforces cgroupv2 nftables DSCP QoS (`AF41` Video tin for co-op, `EF` Voice tin guarded against low-UL starvation, `CS1` Bulk), persists history in 3 new `machine.db` v2 tables (`net_probes`, `net_profiles`, `net_shaper_state`, bringing the schema to **22 tables**), and verifies invariants via `pkg/verify` Model 4 (`NetPolicyModel`) + 6 `verify.breaks` mutation gates (**4 models, 17 `verify.breaks` total**).
+- **Blood `0.0.26` Regression Tests (87 → 91 tests):** Added targeted regression coverage for explicit `#7118` field/constant matching, malformed/fused-tail JSON fail-open handling, `std.NonEmptyVec` / `std.Option.cloned` / `std.bytes.Bytes.with_vec`, `WARM_CACHE_VERSION` sidecar invalidation, uninitialized SQLite missing-schema fail-open behavior, fallible `pkg/image` decoding, non-finite `NaN`/`Inf` GPU canvas stroke sanitization, and `terminal.caps_from_env()` under explicit `std.sys.Env` capability.
+
+### Changed
+- **Blood `0.0.26` (`5e39bf1df33b`, store vintage `#33f2e756`) Toolchain Upgrade & Lockfile:** Upgraded `blood/workspace.blood`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml` to pinned Blood `v0.0.26` (SHA-256 `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6`), refreshed all 19 locked packages (`427981f4d5a5` → `5e39bf1df33b`), declared direct `#8925` package edges (`terminal` in `sap`, `sql`/`sql.sqlite` in `sap_probe`, `sql`/`sql.sqlite`/`terminal`/`ui.tokens` in `sap_tui`), and removed the redundant `Grant { via: ["tui", "terminal"] }` from `blood/workspace.blood`.
+- **Idiomatic Blood `0.0.26` Modernization & Hot-Path Optimization:**
+  - `sap_core/rules.blood` + `sap_probe/sync_engine.blood`: mutated `RulesRegistry` in-place inside `merge_rules_json`, eliminating the 23.6 KiB / 28-allocation `reg.clone()`.
+  - `sap_core/policy_explain.blood` & `sap_db/store.blood`: pre-sized JSON output buffer to `8192` bytes and replaced `b.to_str()` with zero-copy `std.bytes.Bytes.into_str(move b)`.
+  - `sap_core/types.blood` & `sap_core/env_parser.blood`: switched ASCII case helpers to `Bytes.into_str`, guarded CRLF `.replace(...)` behind `text.contains("\r")`, removed the extra `text.clone()` in the LF path, and adopted `std.Option.cloned(m.known_audio_sinks.get_view(i))`.
+  - `sap_core/bench.blood`: adopted `std.f64.is_finite`, `std.f64.is_nan`, hardware `std.u32.trailing_zeros`, slice-borrowed `summarize_frametimes(frametimes_ms: [f64])` (eliminating 6 caller `.clone()`s), and `std.NonEmptyVec.from_vec` + `.first()`/`.last()`.
+  - `sap_probe/elf_radv.blood` & `sap_probe/runtime_probe.blood`: adopted `std.bytes.Bytes.with_vec` for C-string needle construction and added `@derive(Copy)` to `Vkd3dDllCaps`.
+  - `sap_gui/view.blood`: adopted `std.NonEmptyVec.one("")` in `cycle_lact_value` and added `finite_pos_f64` sanitization guards for `v.canvas` under `v0.0.26` `in_clip` non-finite stroke culling.
+  - `sap_db/store.blood`: added `WARM_CACHE_VERSION: u64 = 2` and `cache_ver` to `WarmCacheRecord` so any pre-`0.0.26` `.warm-cache/*.json` invalidates cleanly on first launch.
+  - Eliminated 22 `blood lint[needless_clone]` sites across `sap_core`, `sap_gui`, and `sap` and removed dead `let pick` in `verify_tests.blood`.
+
+### Benchmarks (BEFORE Blood `0.0.25` @ `1dc252b` vs AFTER v4.2.0 / Blood `0.0.26`)
+- Warm launch (`make bench`, 5 runs): **1.11 ms → 1.07 ms** median (min **1.02 ms**).
+- `SAP_NO_CACHE=1` volatile refresh (5 runs): **13.83 ms → 13.53 ms** median (min **13.43 ms**).
+- `blood profile sap.main --alloc --no-checksum -- run --dry-run --json 1091500`:
+  - Wall: **0.78 ms → 0.76 ms** | RSS: **5.6 MiB → 5.7 MiB**
+  - PMU: insns **4.14M → 4.07M**, cycles **2.18M → 1.98M** (−9.2%), IPC **1.90 → 2.06** (+8.4%), br-miss **19.9K → 19.2K**, l1d **17.4K → 15.7K**, dtlb **544 → 533**
+  - Allocations: allocs **374 → 317** (−15.2%), bytes **140.9 KiB → 98.8 KiB** (−29.9%), buf-copies **30 → 0**
+- `sap db sync --force`: wall **1251.42 ms → 723.97 ms** (**1.73× faster**, internal `1222 ms → 696 ms`).
+- Cold `blood check` (fresh temp `--db`): **4.319 s → 4.424 s** (19 locked deps).
+- Stripped binary sizes: `build/sap` **8,852,136 B → 8,925,864 B** (`libc.so.6` + `libm.so.6` only); `build/sap-gui` **9,202,848 B → 9,395,424 B**.
+
 ## [4.1.3] - 2026-12-28
 
 ### Fixed

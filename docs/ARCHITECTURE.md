@@ -1,4 +1,4 @@
-# SAP v4.1.3 — Steam Auto-Profiler Architecture (100% Pure Blood)
+# SAP v4.2.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
 
 ## Design Goal
 
@@ -12,7 +12,7 @@ Core `sap` and native Vulkan `sap-gui` are built as **two strictly separate bina
 
 ## Workspace & Module Map (`blood/workspace.blood`)
 
-The Blood workspace is pinned to toolchain `0.0.25` (`blood/workspace.blood`) and split across six packages with strict capability isolation:
+The Blood workspace is pinned to toolchain `0.0.26` (`blood/workspace.blood`) and split across six packages with strict capability isolation:
 
 ```text
 blood/
@@ -29,12 +29,13 @@ blood/
 │   ├── policy_conflicts.blood conflict rules, LSFG 4.0+HDR, LACT guard helpers, backup eligibility, trace helper
 │   ├── policy_resolve.blood   Bleeding-Edge Auto solver, VKD3D 3.2+, ELF/Vulkan gating, mutual exclusions
 │   ├── policy_explain.blood   JSON & --explain provenance formatting
-│   ├── verify_tests.blood     pkg/verify proofs (PolicySafetyModel, RecoveryModel, LactGuardModel, verify.breaks)
-│   └── core_tests.blood       std.Tape property tests, Welch, LSFG/VKD3D, catalog/migration/rules tests & @budget
-├── sap_db/       (pure-Blood SQLite via pkg/bsqlite + pkg/sql / sql.sqlite, SCHEMA_VERSION = 2, 19 tables)
-│   ├── schema.blood           19-table DDL + @derive(sql.Row, std.Json, Show) row structs + CatalogFreshness
-│   ├── store.blood            WAL-mode bound queries, fingerprinted warm cache, bench_sessions/stats, save_backups
-│   └── store_tests.blood      v1->v2 migration, CRUD for all 7 v4 tables, warm RO enrichment test
+│   ├── verify_tests.blood     pkg/verify proofs (PolicySafetyModel, RecoveryModel, LactGuardModel, NetPolicyModel, 17 verify.breaks)
+│   ├── net.blood              SAP Net Engine pure logic (diffserv4 DSCP/CAKE calibration, bufferbloat grading)
+│   └── core_tests.blood       std.Tape property tests, Welch, LSFG/VKD3D, catalog/migration/rules & v0.0.26 regression tests
+├── sap_db/       (pure-Blood SQLite via pkg/bsqlite + pkg/sql / sql.sqlite, SCHEMA_VERSION = 2, 22 tables)
+│   ├── schema.blood           22-table DDL + @derive(sql.Row, std.Json, Show) row structs + CatalogFreshness
+│   ├── store.blood            WAL-mode bound queries, WARM_CACHE_VERSION=2 sidecar cache, bench/backup/net tables
+│   └── store_tests.blood      v1->v2 migration, CRUD, net tables, warm RO & stale-cache/uninit-DB tests
 ├── sap_probe/    (zero-hardcoded live workstation discovery)
 │   ├── elf_radv.blood         std.simd.u8x32 ELF64/ELF32 libvulkan_radeon.so token extractor (64 ∩ 32)
 │   ├── game_scanner.blood     bounded SIMD PE/ELF engine/API/upscaler/DirectStorage scanner (4 MiB cap)
@@ -77,7 +78,7 @@ Companion files outside `blood/`:
 
 ---
 
-## Machine Knowledge Database (`machine.db` v2 — 19 Tables)
+## Machine Knowledge Database (`machine.db` v2 — 22 Tables)
 
 Stored at `${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/machine.db` (WAL mode, `busy_ms: 5000`, `SCHEMA_VERSION = 2`; auto-migrates v1 databases seamlessly without losing user telemetry or recovery states).
 
@@ -102,6 +103,9 @@ Stored at `${XDG_STATE_HOME:-$HOME/.local/state}/steam-auto-profiler/machine.db`
 | `save_backups` | `appid` | Detached post-exit `ludusavi` backup status & timestamps (`AUTO_SAVE_BACKUP=1`) |
 | `bench_sessions` | `appid` | Persistent Steam-native 2-launch A/B benchmark sessions (`sap bench arm|status|cancel`) |
 | `bench_run_stats` | `run_id` | Sample `avg_ms`, `var_ms`, `median_ms`, `p95_ms` for exact Welch's t-test significance |
+| `net_probes` | `id` (auto) | Live bufferbloat, RTT, jitter, packet loss, DNS latency, and stability score history |
+| `net_profiles` | `appid` | Resolved per-AppID DSCP/CAKE tin policy and provenance |
+| `net_shaper_state` | `iface` | Calibrated HTB + CAKE / IFB ingress shaper parameters and LAN bypass state |
 
 ### Refresh Triggers
 1. **Local Background (`systemd --user`):** `sap-db-sync.{service,path,timer}` watches `/var/lib/pacman/local`, `~/.config/pipewire`, WirePlumber `default-nodes`, and `compatibilitytools.d`.

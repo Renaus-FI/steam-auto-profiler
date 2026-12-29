@@ -32,13 +32,28 @@ Options:
     write_stdout("${msg}\n")
 }
 
-priv fn find_net_boost_helper(paths: sap_probe.HostPaths) -> (str, bool) needs { std.sys.Fs } {
+priv fn find_net_boost_helper(paths: sap_probe.HostPaths) -> (str, bool) needs { std.sys.Fs, std.sys.Process } {
     if std.sys.Fs.exists("/usr/local/bin/steam-net-boost") catch { _ => false } {
         return ("/usr/local/bin/steam-net-boost", true)
+    }
+    if (try std.sys.Process.self_path()) is .Ok(sp) {
+        if (try std.path.parent(sp)) is .Ok(dir) {
+            let sib = std.path.join(dir, "sap-net-boost")
+            if std.sys.Fs.exists(sib) catch { _ => false } {
+                return (sib, false)
+            }
+        }
+    }
+    let user_native = "${paths.home}/.local/bin/sap-net-boost"
+    if std.sys.Fs.exists(user_native) catch { _ => false } {
+        return (user_native, false)
     }
     let user_helper = "${paths.home}/.local/bin/steam-net-boost"
     if std.sys.Fs.exists(user_helper) catch { _ => false } {
         return (user_helper, false)
+    }
+    if std.sys.Fs.exists("./build/sap-net-boost") catch { _ => false } {
+        return ("./build/sap-net-boost", false)
     }
     ("./bin/steam-net-boost", false)
 }
@@ -49,6 +64,14 @@ priv fn run_dry_net_boost_with_fallback(
     h_args: [str],
 ) -> str needs { std.sys.Fs, std.sys.Process } {
     let candidates: Vec<str> = [primary_helper.clone()]
+    let user_native = "${paths.home}/.local/bin/sap-net-boost"
+    if user_native != primary_helper && (std.sys.Fs.exists(user_native) catch { _ => false }) {
+        candidates.push(user_native)
+    }
+    let build_native = "./build/sap-net-boost"
+    if build_native != primary_helper && (std.sys.Fs.exists(build_native) catch { _ => false }) {
+        candidates.push(build_native)
+    }
     let user_helper = "${paths.home}/.local/bin/steam-net-boost"
     if user_helper != primary_helper && (std.sys.Fs.exists(user_helper) catch { _ => false }) {
         candidates.push(user_helper)
@@ -119,7 +142,7 @@ priv fn format_net_status_text(s: sap_probe.NetStatusSnapshot, last_opt: Option<
     out.push("  Errors / IRQs:    tx_err=${s.tx_errors} rx_err=${s.rx_errors} rx_miss=${s.rx_missed} | IRQs=${std.text.join(s.irq_numbers, ",")}\n")
     out.push("  Qdisc / Shaper:   root=${s.root_qdisc} | wan_cap=${sap_core.fmt_1dp(s.active_shaper_rate_mbps)} Mbps | IFB0=${s.ifb_present}${if s.active_ingress_shaper_rate_mbps > 0.0 { " (${sap_core.fmt_1dp(s.active_ingress_shaper_rate_mbps)} Mbps)" } else { "" }} | link_type=${s.link_type}\n")
     out.push("  LAN/WiVRn Bypass: egress_ok=${s.lan_bypass_ok} (${s.lan_bypass_rate}, ${s.lan_bypass_filter}) | ingress_bypass=${s.ingress_lan_bypass_ok} | WiVRn=${s.wivrn_active}\n")
-    out.push("  Services:         wan-cake-shaper=${s.wan_cake_service} | bpftune=${s.bpftune_service} (${std.text.join(s.bpftune_tuners, ",")})\n")
+    out.push("  Services:         sap-net-shaper=${s.sap_net_shaper_service} | wan-cake-shaper=${s.wan_cake_service} | bpftune=${s.bpftune_service} (${std.text.join(s.bpftune_tuners, ",")})\n")
     out.push("  Sysctl:           cc=${s.tcp_cc} qdisc=${s.default_qdisc} notsent_lowat=${s.tcp_notsent_lowat} ecn=${s.tcp_ecn} ts=${s.tcp_timestamps} sack=${s.tcp_sack} winscale=${s.tcp_window_scaling}\n")
     out.push("  DNS:              ${s.dns_server} (DoT=${s.dns_dot_enabled})\n")
     out.push("  Helper Ready:     sudo_ok=${s.sudo_net_boost_ok} | ${s.sudo_net_boost_status}\n")

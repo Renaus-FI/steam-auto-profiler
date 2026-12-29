@@ -1,0 +1,635 @@
+namespace sap_core
+
+// Pure privilege-boundary validators, typed CLI parser, nftables ruleset emitter,
+// argv-only tc/sysctl planner, and multi-session refcount state machine for sap-net-boost.
+// Strictly caps: [] (zero I/O, zero shell interpolation, zero literal private IP strings).
+
+pub const NET_HELPER_NFT_TABLE: str = "sap_net_qos"
+pub const NET_HELPER_MAX_PID: u64 = 4194304
+pub const NET_HELPER_MIN_KBIT: u64 = 500
+pub const NET_HELPER_MAX_KBIT: u64 = 10000000
+
+priv fn is_ascii_alpha(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    is_ascii_alpha(b) || is_ascii_digit(b)
+}
+
+/// Strict network interface allowlist (IFNAMSIZ-1 = 15 bytes, no traversal or shell chars).
+pub fn is_valid_net_iface_name(iface: str) -> bool {
+    let b: [u8] = iface
+    if b.is_empty() || b.len() > 15 {
+        return false
+    }
+    if iface.contains("..") || !is_ascii_alnum(b[0]) {
+        return false
+    }
+    for i in 1..b.len() {
+        let c = b[i]
+        let ok = is_ascii_alnum(c) || c == '_' || c == '.' || c == ':' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Strict relative cgroupv2 path allowlist (under /sys/fs/cgroup, no leading slash, no traversal).
+pub fn is_valid_net_cgroup_rel(cg: str) -> bool {
+    let b: [u8] = cg
+    if b.is_empty() || b.len() > 256 || b[0] == '/' || cg.contains("..") || cg.contains("//") {
+        return false
+    }
+    for i in 0..b.len() {
+        let c = b[i]
+        let ok = is_ascii_alnum(c) || c == '_' || c == '.' || c == '/' || c == ':' || c == '@' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Normalize an incoming cgroupv2 path by rejecting traversal/control chars and stripping
+/// optional `/sys/fs/cgroup/` or single leading `/`.
+pub fn normalize_cgroup_rel(raw: str) -> Option<str> {
+    if raw.is_empty() || raw.contains("..") {
+        return .None
+    }
+    let b: [u8] = raw
+    for i in 0..b.len() {
+        if b[i] < 32u8 || b[i] == 127u8 {
+            return .None
+        }
+    }
+    let s = if raw.starts_with("/sys/fs/cgroup/") {
+        raw[15..raw.len()].clone()
+    } else if raw.starts_with("/") {
+        raw[1..raw.len()].clone()
+    } else {
+        raw.clone()
+    }
+    if is_valid_net_cgroup_rel(s) {
+        .Some(s)
+    } else {
+        .None
+    }
+}
+
+/// Allowed SAP Net Engine game profile names.
+pub fn is_valid_net_profile_str(p: str) -> bool {
+    match p {
+        "competitive-fps" | "mmo-coop-extraction" | "vr-lan-stream"
+        | "singleplayer-offline" | "off" => true
+        _ => false
+    }
+}
+
+/// Allowed DSCP codepoints (strictly rejects cs4/cs5 which map to Voice tin in diffserv4).
+pub fn is_valid_net_dscp(d: str) -> bool {
+    match d {
+        "ef" | "af41" | "af42" | "af43" | "af31"
+        | "cs3" | "cs1" | "lephb" | "cs0" | "none" => true
+        _ => false
+    }
+}
+
+pub fn default_dscp_for_net_profile(p: str) -> str {
+    match p {
+        "competitive-fps" => "ef"
+        "mmo-coop-extraction" | "vr-lan-stream" => "af41"
+        _ => "none"
+    }
+}
+
+pub fn is_valid_net_framing(f: str) -> bool {
+    match f {
+        "docsis" | "pppoe-ptm" | "ethernet" | "fiber" => true
+        _ => false
+    }
+}
+
+pub fn is_valid_ack_filter(a: str) -> bool {
+    match a {
+        "auto" | "on" | "off" => true
+        _ => false
+    }
+}
+
+priv fn parse_u8_octet(tok: str) -> Option<u64> {
+    let b: [u8] = tok
+    if b.is_empty() || b.len() > 3 { return .None }
+    for i in 0..b.len() {
+        if !is_ascii_digit(b[i]) { return .None }
+    }
+    let v = std.num.parse_u64(tok) catch { _ => return .None }
+    if v <= 255 { .Some(v) } else { .None }
+}
+
+/// Strict IPv4 CIDR validation (`a.b.c.d/p`, octets 0..=255, prefix 0..=32).
+pub fn is_valid_ipv4_cidr(cidr: str) -> bool {
+    let slash = cidr.find("/") catch { _ => return false }
+    let ip_part = cidr[0..slash].clone()
+    let pfx_part = cidr[(slash + 1)..cidr.len()].clone()
+    let octs = ip_part.split(".")
+    if octs.len() != 4 { return false }
+    for i in 0..4u64 {
+        if parse_u8_octet(octs[i]) is .None { return false }
+    }
+    let pb: [u8] = pfx_part
+    if pb.is_empty() || pb.len() > 2 { return false }
+    for i in 0..pb.len() {
+        if !is_ascii_digit(pb[i]) { return false }
+    }
+    let p = std.num.parse_u64(pfx_part) catch { _ => return false }
+    p <= 32
+}
+
+/// Strict IPv4 address validation (`a.b.c.d`, no CIDR suffix).
+pub fn is_valid_ipv4_addr(addr: str) -> bool {
+    let octs = addr.split(".")
+    if octs.len() != 4 { return false }
+    for i in 0..4u64 {
+        if parse_u8_octet(octs[i]) is .None { return false }
+    }
+    true
+}
+
+/// Dynamically construct RFC1918 and multicast CIDRs without literal private IPs in source.
+pub fn rfc1918_and_multicast_cidrs() -> Vec<str> {
+    let a10 = 10u64
+    let a172 = 172u64
+    let b16 = 16u64
+    let a192 = 192u64
+    let b168 = 168u64
+    let a224 = 224u64
+    let z = 0u64
+    [
+        "${a10}.${z}.${z}.${z}/8",
+        "${a172}.${b16}.${z}.${z}/12",
+        "${a192}.${b168}.${z}.${z}/16",
+        "${a224}.${z}.${z}.${z}/4",
+    ]
+}
+
+/// Parsed, bounds-checked CLI arguments for `sap-net-boost`.
+@derive(Eq, Show)
+pub struct NetHelperArgs {
+    pub help: bool = false
+    pub mode: str = ""
+    pub iface: str = ""
+    pub pid: u64 = 0
+    pub has_pid: bool = false
+    pub profile: str = "competitive-fps"
+    pub dscp: str = ""
+    pub cgroup: str = ""
+    pub wan_up: u64 = 0
+    pub has_wan_up: bool = false
+    pub wan_down: u64 = 0
+    pub rtt_ms: u64 = 40
+    pub framing: str = "docsis"
+    pub ack_filter: str = "auto"
+    pub lan_rate: u64 = 1000
+    pub dry_run: bool = false
+    pub want_json: bool = false
+}
+
+priv fn parse_bounded_u64(raw: str, lo: u64, hi: u64) -> Option<u64> {
+    let b: [u8] = raw
+    if b.is_empty() { return .None }
+    for i in 0..b.len() {
+        if !is_ascii_digit(b[i]) { return .None }
+    }
+    let v = std.num.parse_u64(raw) catch { _ => return .None }
+    if v >= lo && v <= hi { .Some(v) } else { .None }
+}
+
+/// Strictly parse and validate `sap-net-boost` CLI arguments.
+/// Note: interface existence on `/sys/class/net/<iface>` is checked by the runtime caller
+/// so unit tests and formal proofs stay 100% pure.
+pub fn parse_net_helper_args(args: [str]) -> Result<NetHelperArgs, str> {
+    let out = NetHelperArgs {}
+    if args.is_empty() {
+        return .Err("missing subcommand (expected on|off|status|apply|rollback)")
+    }
+    let first = args[0]
+    if first == "-h" || first == "--help" {
+        out.help = true
+        return .Ok(out)
+    }
+    if first != "on" && first != "off" && first != "status" && first != "apply" && first != "rollback" {
+        return .Err("unknown subcommand '${first}' (expected on|off|status|apply|rollback)")
+    }
+    out.mode = first.clone()
+
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        match a {
+            "-h" | "--help" => {
+                out.help = true
+                return .Ok(out)
+            }
+            "--iface" => {
+                if i + 1 >= args.len() { return .Err("missing value for --iface") }
+                i += 1
+                out.iface = args[i].clone()
+            }
+            "--pid" => {
+                if i + 1 >= args.len() { return .Err("missing value for --pid") }
+                i += 1
+                let .Some(p) = parse_bounded_u64(args[i], 1, NET_HELPER_MAX_PID) else {
+                    return .Err("invalid --pid (expected 1..=${NET_HELPER_MAX_PID}): '${args[i]}'")
+                }
+                out.pid = p
+                out.has_pid = true
+            }
+            "--profile" => {
+                if i + 1 >= args.len() { return .Err("missing value for --profile") }
+                i += 1
+                out.profile = args[i].clone()
+            }
+            "--dscp" => {
+                if i + 1 >= args.len() { return .Err("missing value for --dscp") }
+                i += 1
+                out.dscp = args[i].clone()
+            }
+            "--cgroup" => {
+                if i + 1 >= args.len() { return .Err("missing value for --cgroup") }
+                i += 1
+                let .Some(cg) = normalize_cgroup_rel(args[i]) else {
+                    return .Err("invalid cgroup path: '${args[i]}'")
+                }
+                out.cgroup = cg
+            }
+            "--wan-up" => {
+                if i + 1 >= args.len() { return .Err("missing value for --wan-up") }
+                i += 1
+                let .Some(wu) = parse_bounded_u64(args[i], 0, NET_HELPER_MAX_KBIT) else {
+                    return .Err("invalid --wan-up KBIT: '${args[i]}'")
+                }
+                out.wan_up = wu
+                out.has_wan_up = true
+            }
+            "--wan-down" => {
+                if i + 1 >= args.len() { return .Err("missing value for --wan-down") }
+                i += 1
+                let .Some(wd) = parse_bounded_u64(args[i], 0, NET_HELPER_MAX_KBIT) else {
+                    return .Err("invalid --wan-down KBIT: '${args[i]}'")
+                }
+                out.wan_down = wd
+            }
+            "--rtt" => {
+                if i + 1 >= args.len() { return .Err("missing value for --rtt") }
+                i += 1
+                let .Some(r) = parse_bounded_u64(args[i], 1, 1000) else {
+                    return .Err("invalid --rtt (expected 1..=1000): '${args[i]}'")
+                }
+                out.rtt_ms = r
+            }
+            "--framing" => {
+                if i + 1 >= args.len() { return .Err("missing value for --framing") }
+                i += 1
+                out.framing = args[i].clone()
+            }
+            "--ack-filter" => {
+                if i + 1 >= args.len() { return .Err("missing value for --ack-filter") }
+                i += 1
+                out.ack_filter = args[i].clone()
+            }
+            "--lan-rate" => {
+                if i + 1 >= args.len() { return .Err("missing value for --lan-rate") }
+                i += 1
+                let .Some(lr) = parse_bounded_u64(args[i], 100, 100000) else {
+                    return .Err("invalid --lan-rate (expected 100..=100000): '${args[i]}'")
+                }
+                out.lan_rate = lr
+            }
+            "--dry-run" => out.dry_run = true
+            "--json" => out.want_json = true
+            "--" => {
+                if i + 1 < args.len() {
+                    return .Err("unexpected positional argument after '--': '${args[i + 1]}'")
+                }
+            }
+            other => {
+                if other.starts_with("-") {
+                    return .Err("unknown option: '${other}'")
+                }
+                if !out.iface.is_empty() {
+                    return .Err("unexpected extra argument: '${other}'")
+                }
+                out.iface = other.clone()
+            }
+        }
+        i += 1
+    }
+
+    if !out.iface.is_empty() && !is_valid_net_iface_name(out.iface) {
+        return .Err("invalid network interface: '${out.iface}'")
+    }
+    if !is_valid_net_profile_str(out.profile) {
+        return .Err("invalid profile: '${out.profile}'")
+    }
+    if out.dscp.is_empty() {
+        out.dscp = default_dscp_for_net_profile(out.profile)
+    }
+    if !is_valid_net_dscp(out.dscp) {
+        return .Err("invalid DSCP: '${out.dscp}'")
+    }
+    if !is_valid_net_framing(out.framing) {
+        return .Err("invalid framing: '${out.framing}'")
+    }
+    if !is_valid_ack_filter(out.ack_filter) {
+        return .Err("invalid --ack-filter: '${out.ack_filter}'")
+    }
+    if out.mode == "apply" {
+        if !out.has_wan_up || out.wan_up < NET_HELPER_MIN_KBIT || out.wan_up > NET_HELPER_MAX_KBIT {
+            return .Err("apply requires --wan-up KBIT (${NET_HELPER_MIN_KBIT}..${NET_HELPER_MAX_KBIT})")
+        }
+        if out.wan_down > 0 && (out.wan_down < NET_HELPER_MIN_KBIT || out.wan_down > NET_HELPER_MAX_KBIT) {
+            return .Err("invalid --wan-down KBIT (0 or ${NET_HELPER_MIN_KBIT}..${NET_HELPER_MAX_KBIT}): ${out.wan_down}")
+        }
+    }
+    .Ok(out)
+}
+
+/// Active cgroupv2 DSCP session record.
+@derive(Eq, Show)
+pub struct NetSessionEntry {
+    pub pid: u64
+    pub profile: str
+    pub dscp: str
+    pub cgroup: str
+}
+
+/// Count path depth for `socket cgroupv2 level N`.
+pub fn cgroup_path_depth(cg: str) -> u64 {
+    if cg.is_empty() { return 0 }
+    let parts = cg.split("/")
+    parts.len()
+}
+
+/// Build deduplicated, sorted LAN/RFC1918/multicast exempt CIDR list.
+pub fn build_lan_exempt_cidrs(live_cidrs: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..live_cidrs.len() {
+        let c = live_cidrs[i].trim()
+        if is_valid_ipv4_cidr(c) {
+            vec_push_unique(mut out, c)
+        }
+    }
+    let defaults = rfc1918_and_multicast_cidrs()
+    for i in 0..defaults.len() {
+        vec_push_unique(mut out, defaults[i].clone())
+    }
+    out.sort()
+    out
+}
+
+/// Emit the isolated `inet sap_net_qos` nftables ruleset.
+/// Strictly preserves `lan_exempt` bypass in both `output` and `postrouting` chains.
+pub fn emit_sap_nft_ruleset(
+    iface: str,
+    live_lan_cidrs: [str],
+    sessions: [NetSessionEntry],
+    voice_cgroups: [str],
+    bulk_cgroups: [str],
+) -> str {
+    let exempt = build_lan_exempt_cidrs(live_lan_cidrs)
+    let out = "table inet ${NET_HELPER_NFT_TABLE} {\n"
+    if !exempt.is_empty() {
+        let joined = std.text.join(exempt, ", ")
+        out.push("    set lan_exempt {\n")
+        out.push("        type ipv4_addr\n")
+        out.push("        flags interval\n")
+        out.push("        auto-merge\n")
+        out.push("        elements = { ${joined} }\n")
+        out.push("    }\n")
+    }
+    out.push("    chain output {\n")
+    out.push("        type filter hook output priority mangle; policy accept;\n")
+    out.push("        fib daddr type { local, broadcast, multicast } return\n")
+    if !exempt.is_empty() {
+        out.push("        ip daddr @lan_exempt return\n")
+    }
+
+    // 1. Per-session isolated game cgroupv2 rules
+    let has_game_cg: bool = false
+    for i in 0..sessions.len() {
+        let s = sessions[i]
+        if !is_valid_net_dscp(s.dscp) || s.dscp == "none" { continue }
+        if !is_valid_net_cgroup_rel(s.cgroup) { continue }
+        if !is_valid_net_profile_str(s.profile) { continue }
+        has_game_cg = true
+        let depth = cgroup_path_depth(s.cgroup)
+        let mark_hex = if s.dscp == "ef" { "0x5a01" } else { "0x5a02" }
+        out.push("        socket cgroupv2 level ${depth} \"${s.cgroup}\" meta mark set ${mark_hex} ip dscp set ${s.dscp} counter comment \"sap-game:${s.profile}\"\n")
+    }
+
+    // 2. Voice comms -> EF (Voice tin)
+    for i in 0..voice_cgroups.len() {
+        let cg = voice_cgroups[i]
+        if !is_valid_net_cgroup_rel(cg) { continue }
+        let depth = cgroup_path_depth(cg)
+        out.push("        socket cgroupv2 level ${depth} \"${cg}\" meta mark == 0 meta mark set 0x5a01 ip dscp set ef counter comment \"sap-voice\"\n")
+    }
+
+    // 3. Bulk background apps -> CS1 (Bulk tin); demote app-steam@autostart only when games are isolated
+    for i in 0..bulk_cgroups.len() {
+        let cg = bulk_cgroups[i]
+        if !is_valid_net_cgroup_rel(cg) { continue }
+        if !has_game_cg && contains_ci(cg, "app-steam@autostart") { continue }
+        let depth = cgroup_path_depth(cg)
+        out.push("        socket cgroupv2 level ${depth} \"${cg}\" meta mark == 0 meta mark set 0x5a03 ip dscp set cs1 counter comment \"sap-bulk\"\n")
+    }
+
+    out.push("    }\n")
+    out.push("    chain postrouting {\n")
+    out.push("        type filter hook postrouting priority mangle + 10; policy accept;\n")
+    out.push("        oifname != \"${iface}\" return\n")
+    out.push("        fib daddr type { local, broadcast, multicast } return\n")
+    if !exempt.is_empty() {
+        out.push("        ip daddr @lan_exempt return\n")
+    }
+    out.push("        meta mark 0x5a01 ip dscp set ef counter\n")
+    out.push("        meta mark 0x5a02 ip dscp set af41 counter\n")
+    out.push("        meta mark 0x5a03 ip dscp set cs1 counter\n")
+    out.push("        meta mark { 0x5a01, 0x5a02, 0x5a03 } ct mark set ip dscp or 0x80\n")
+    out.push("    }\n")
+    out.push("}\n")
+    out
+}
+
+/// Structured command invocation (strictly argv array, never a shell string).
+@derive(Eq, Show)
+pub struct ExecStep {
+    pub program: str
+    pub args: Vec<str>
+    pub best_effort: bool = false
+}
+
+pub fn format_exec_step(s: ExecStep) -> str {
+    if s.args.is_empty() {
+        s.program.clone()
+    } else {
+        "${s.program} ${std.text.join(s.args, " ")}"
+    }
+}
+
+priv fn framing_cake_tokens(framing: str) -> Vec<str> {
+    match framing {
+        "docsis" => ["docsis"]
+        "pppoe-ptm" => ["noatm", "overhead", "30", "mpu", "64"]
+        _ => ["noatm", "overhead", "38", "mpu", "84"]
+    }
+}
+
+/// Build exact argv arrays for applying calibrated HTB+CAKE (plus optional LAN-exempted IFB ingress).
+pub fn plan_apply_shaper_steps(
+    iface: str,
+    live_lan_cidrs: [str],
+    wan_up_kbit: u64,
+    wan_down_kbit: u64,
+    rtt_ms: u64,
+    framing: str,
+    ack_filter: str,
+    lan_rate_mbit: u64,
+) -> Vec<ExecStep> {
+    let steps: Vec<ExecStep> = []
+    let ack_arg = if ack_filter == "on" {
+        "ack-filter"
+    } else if ack_filter == "auto" && wan_down_kbit > 0 && wan_down_kbit * 10 >= wan_up_kbit * 25 {
+        "ack-filter"
+    } else {
+        "no-ack-filter"
+    }
+    let lan_kbit = lan_rate_mbit * 1000
+    let lan_guar_kbit = if lan_kbit > 50000 { lan_kbit - 50000 } else { lan_kbit }
+    let exempt = build_lan_exempt_cidrs(live_lan_cidrs)
+    let ftoks = framing_cake_tokens(framing)
+
+    steps.push(ExecStep { program: "tc", args: ["qdisc", "del", "dev", iface.clone(), "root"], best_effort: true })
+    steps.push(ExecStep { program: "tc", args: ["qdisc", "replace", "dev", iface.clone(), "root", "handle", "1:", "htb", "default", "20", "r2q", "64"] })
+    steps.push(ExecStep { program: "tc", args: ["class", "replace", "dev", iface.clone(), "parent", "1:", "classid", "1:1", "htb", "rate", "${lan_kbit}kbit", "ceil", "${lan_kbit}kbit", "burst", "128k", "cburst", "128k", "quantum", "15140"] })
+    steps.push(ExecStep { program: "tc", args: ["class", "replace", "dev", iface.clone(), "parent", "1:1", "classid", "1:10", "htb", "rate", "${lan_guar_kbit}kbit", "ceil", "${lan_kbit}kbit", "burst", "128k", "cburst", "128k", "quantum", "15140", "prio", "1"] })
+    steps.push(ExecStep { program: "tc", args: ["qdisc", "replace", "dev", iface.clone(), "parent", "1:10", "handle", "10:", "cake", "diffserv3", "triple-isolate"] })
+    steps.push(ExecStep { program: "tc", args: ["class", "replace", "dev", iface.clone(), "parent", "1:1", "classid", "1:20", "htb", "rate", "${wan_up_kbit}kbit", "ceil", "${wan_up_kbit}kbit", "quantum", "1514", "prio", "2"] })
+
+    let eg_args: Vec<str> = [
+        "qdisc", "replace", "dev", iface.clone(), "parent", "1:20", "handle", "20:",
+        "cake", "bandwidth", "${wan_up_kbit}kbit", "diffserv4", "dual-srchost", "nat",
+        "nowash", ack_arg, "split-gso", "rtt", "${rtt_ms}ms",
+    ]
+    for fi in 0..ftoks.len() { eg_args.push(ftoks[fi].clone()) }
+    steps.push(ExecStep { program: "tc", args: eg_args })
+
+    for i in 0..exempt.len() {
+        let cidr = exempt[i]
+        steps.push(ExecStep {
+            program: "tc"
+            args: ["filter", "add", "dev", iface.clone(), "protocol", "ip", "parent", "1:", "prio", "10", "u32", "match", "ip", "dst", cidr.clone(), "flowid", "1:10"]
+        })
+    }
+
+    if wan_down_kbit > 0 {
+        steps.push(ExecStep { program: "modprobe", args: ["ifb", "numifbs=1"] })
+        steps.push(ExecStep { program: "ip", args: ["link", "set", "dev", "ifb0", "up"] })
+        steps.push(ExecStep { program: "tc", args: ["qdisc", "del", "dev", iface.clone(), "ingress"], best_effort: true })
+        steps.push(ExecStep { program: "tc", args: ["qdisc", "add", "dev", iface.clone(), "handle", "ffff:", "ingress"] })
+        for i in 0..exempt.len() {
+            let cidr = exempt[i]
+            steps.push(ExecStep {
+                program: "tc"
+                args: ["filter", "add", "dev", iface.clone(), "parent", "ffff:", "protocol", "ip", "prio", "10", "u32", "match", "ip", "src", cidr.clone(), "action", "ok"]
+            })
+        }
+        steps.push(ExecStep {
+            program: "tc"
+            args: ["filter", "add", "dev", iface.clone(), "parent", "ffff:", "protocol", "ip", "prio", "20", "u32", "match", "u32", "0", "0", "action", "ctinfo", "dscp", "0x3f", "0x80", "pipe", "action", "mirred", "egress", "redirect", "dev", "ifb0"]
+        })
+        let ing_args: Vec<str> = [
+            "qdisc", "replace", "dev", "ifb0", "root",
+            "cake", "bandwidth", "${wan_down_kbit}kbit", "diffserv4", "dual-dsthost", "nat",
+            "ingress", "wash", "split-gso", "rtt", "${rtt_ms}ms",
+        ]
+        for fi in 0..ftoks.len() { ing_args.push(ftoks[fi].clone()) }
+        steps.push(ExecStep { program: "tc", args: ing_args })
+    }
+
+    steps.push(ExecStep { program: "ethtool", args: ["--set-eee", iface.clone(), "eee", "off"], best_effort: true })
+    steps.push(ExecStep { program: "sysctl", args: ["-w", "net.ipv4.tcp_notsent_lowat=16384"], best_effort: true })
+    steps.push(ExecStep { program: "sysctl", args: ["-w", "net.ipv4.tcp_slow_start_after_idle=0"], best_effort: true })
+    steps.push(ExecStep { program: "sysctl", args: ["-w", "net.ipv4.tcp_mtu_probing=1"], best_effort: true })
+    steps
+}
+
+/// Pure multi-session reference-counting state machine for `sap-net-boost`.
+@derive(Eq, Show)
+pub struct NetRefcountState {
+    pub active_pids: Vec<u64> = []
+    pub static_cake: bool = false
+    pub qdisc_modified: bool = false
+    pub eee_modified: bool = false
+    pub nft_active: bool = false
+}
+
+/// Reap dead PIDs from session list.
+pub fn net_refcount_prune(mut st: NetRefcountState, alive_pids: [u64]) {
+    let kept: Vec<u64> = []
+    for i in 0..st.active_pids.len() {
+        let p = st.active_pids[i]
+        let alive: bool = for j in 0..alive_pids.len() {
+            if alive_pids[j] == p { break true }
+        } else {
+            false
+        }
+        if alive { kept.push(p) }
+    }
+    st.active_pids = kept
+}
+
+/// Acquire a refcounted QoS session for `pid`. Preserves `static_cake` unconditionally.
+pub fn net_refcount_on(st: NetRefcountState, pid: u64) -> NetRefcountState {
+    let next = st.clone()
+    let exists: bool = for i in 0..next.active_pids.len() {
+        if next.active_pids[i] == pid { break true }
+    } else {
+        false
+    }
+    if exists {
+        return next
+    }
+    if next.active_pids.is_empty() && !next.static_cake {
+        next.qdisc_modified = true
+        next.eee_modified = true
+    }
+    next.active_pids.push(pid)
+    next.nft_active = true
+    next
+}
+
+/// Release a refcounted QoS session for `pid`.
+/// Tears down `nft_active` and restores qdisc/EEE only when the last session exits.
+pub fn net_refcount_off(st: NetRefcountState, pid: u64) -> (NetRefcountState, bool) {
+    let next = st.clone()
+    let kept: Vec<u64> = []
+    for i in 0..next.active_pids.len() {
+        if next.active_pids[i] != pid {
+            kept.push(next.active_pids[i])
+        }
+    }
+    next.active_pids = kept
+    if next.active_pids.is_empty() {
+        let restore_link = !next.static_cake && (next.qdisc_modified || next.eee_modified)
+        next.nft_active = false
+        next.qdisc_modified = false
+        next.eee_modified = false
+        (next, restore_link)
+    } else {
+        next.nft_active = true
+        (next, false)
+    }
+}

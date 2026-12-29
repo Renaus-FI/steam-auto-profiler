@@ -1,5 +1,6 @@
 BLOOD ?= $(shell command -v blood 2>/dev/null || echo $(HOME)/.blood/bin/blood)
 SAP_BIN := build/sap
+SAP_NET_BIN := build/sap-net-boost
 SAP_GUI_BIN := build/sap-gui
 
 .PHONY: build check test verify profile db-sync db-sync-online install bench
@@ -7,6 +8,7 @@ SAP_GUI_BIN := build/sap-gui
 build:
 	@mkdir -p build
 	cd blood && $(BLOOD) build sap.main --release -o ../$(SAP_BIN)
+	cd blood && $(BLOOD) build sap_net_helper.main --release -o ../$(SAP_NET_BIN)
 	cd blood && $(BLOOD) build sap_gui.main --release -o ../$(SAP_GUI_BIN)
 
 check:

@@ -109,7 +109,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user daemon-reload 2>/dev/null || true
     fi
-    for cmd in "${CLI_COMMANDS[@]}" sap-gui; do
+    for cmd in "${CLI_COMMANDS[@]}" sap-gui sap-net-boost; do
         rm -f "$TARGET_DIR/$cmd"
         echo "Removed $TARGET_DIR/$cmd"
     done
@@ -127,6 +127,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
 fi
 
 SAP_SRC="$REPO_DIR/build/sap"
+SAP_NET_SRC="$REPO_DIR/build/sap-net-boost"
 SAP_GUI_SRC="$REPO_DIR/build/sap-gui"
 BLOOD_BIN="$(command -v blood || echo "$TARGET_HOME/.blood/bin/blood")"
 if [[ ! -x "$SAP_SRC" ]]; then
@@ -136,6 +137,16 @@ if [[ ! -x "$SAP_SRC" ]]; then
         (cd "$REPO_DIR/blood" && "$BLOOD_BIN" build sap.main --release -o "$SAP_SRC")
     else
         echo "Error: build/sap missing and 'blood' compiler not found." >&2
+        exit 1
+    fi
+fi
+if [[ ! -x "$SAP_NET_SRC" ]]; then
+    if [[ -x "$BLOOD_BIN" ]]; then
+        echo "Building native Blood binary sap-net-boost..."
+        mkdir -p "$REPO_DIR/build"
+        (cd "$REPO_DIR/blood" && "$BLOOD_BIN" build sap_net_helper.main --release -o "$SAP_NET_SRC")
+    else
+        echo "Error: build/sap-net-boost missing and 'blood' compiler not found." >&2
         exit 1
     fi
 fi
@@ -164,8 +175,11 @@ for link in "${MULTICALL_LINKS[@]}"; do
     echo "Linked $TARGET_DIR/$link -> sap"
 done
 
-install -m 755 "$REPO_DIR/bin/steam-net-boost" "$TARGET_DIR/steam-net-boost"
-echo "Installed $TARGET_DIR/steam-net-boost"
+install -m 755 "$SAP_NET_SRC" "$TARGET_DIR/sap-net-boost"
+echo "Installed $TARGET_DIR/sap-net-boost"
+
+ln -sfn "sap-net-boost" "$TARGET_DIR/steam-net-boost"
+echo "Linked $TARGET_DIR/steam-net-boost -> sap-net-boost"
 
 if [[ -f "$REPO_DIR/share/rules.json" ]]; then
     install -m 644 "$REPO_DIR/share/rules.json" "$DATA_HOME/steam-auto-profiler/rules.json"

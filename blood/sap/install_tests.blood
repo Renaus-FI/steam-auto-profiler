@@ -47,10 +47,16 @@ test "install: idempotent install with sap-gui, all units, completions, man, and
 
         let bin_dir = "${home}/.local/bin"
         assert std.sys.Fs.exists("${bin_dir}/sap")?
+        assert std.sys.Fs.exists("${bin_dir}/sap-net-boost")?
         assert std.sys.Fs.exists("${bin_dir}/sap-gui")?
         assert std.sys.Fs.exists("${bin_dir}/steam-net-boost")?
         let sap_st = std.sys.Fs.lstat("${bin_dir}/sap")?
         assert (sap_st.mode & 0o111) != 0
+        let net_st = std.sys.Fs.lstat("${bin_dir}/sap-net-boost")?
+        assert (net_st.mode & 0o111) != 0
+        let snet_st = std.sys.Fs.lstat("${bin_dir}/steam-net-boost")?
+        assert snet_st.kind == .Symlink
+        assert (std.sys.Fs.read_link("${bin_dir}/steam-net-boost")?) == "sap-net-boost"
         let gui_st = std.sys.Fs.lstat("${bin_dir}/sap-gui")?
         assert (gui_st.mode & 0o111) != 0
 
@@ -102,6 +108,7 @@ test "install: idempotent install with sap-gui, all units, completions, man, and
         let r_un = t_run_proc("${root}/install.sh", ["--uninstall"], .Some(env))
         assert t_exit_code(r_un) == 0
         assert !(std.sys.Fs.exists("${bin_dir}/sap")?)
+        assert !(std.sys.Fs.exists("${bin_dir}/sap-net-boost")?)
         assert !(std.sys.Fs.exists("${bin_dir}/sap-gui")?)
         for i in 0..all_cmds.len() {
             assert !(std.sys.Fs.exists("${bin_dir}/${all_cmds[i]}")?)

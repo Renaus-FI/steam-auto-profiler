@@ -1124,3 +1124,167 @@ test "property: bufferbloat grade and gaming stability score stay bounded and mo
         s_lo <= 100u8 && s_hi <= 100u8 && s_hi <= s_lo && g_ok
     }
 }
+
+// === Model 5: Exhaustive Privileged Helper (`sap-net-boost`) Boundary & Refcount Safety ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum NhAct {
+    RejectTraversalCgroup
+    RejectInjectionIface
+    RejectCs4Dscp
+    RejectBadProfile
+    MultiSessionRefcountNonStatic
+    StaticCakePreserved
+    StalePidReaped
+    LanExemptAlwaysEmitted
+}
+
+@derive(Copy)
+struct NetHelperPrivilegeModel {
+    plant_traversal_bug: bool = false
+    plant_early_teardown_bug: bool = false
+    plant_static_cake_clobber: bool = false
+    plant_missing_lan_exempt: bool = false
+}
+
+impl verify.Named<NhAct> for NetHelperPrivilegeModel {
+    fn action_name(_m: Self, a: NhAct) -> str {
+        match a {
+            .RejectTraversalCgroup => "reject_traversal_cgroup"
+            .RejectInjectionIface => "reject_injection_iface"
+            .RejectCs4Dscp => "reject_cs4_dscp"
+            .RejectBadProfile => "reject_bad_profile"
+            .MultiSessionRefcountNonStatic => "multi_session_refcount"
+            .StaticCakePreserved => "static_cake_preserved"
+            .StalePidReaped => "stale_pid_reaped"
+            .LanExemptAlwaysEmitted => "lan_exempt_always_emitted"
+        }
+    }
+}
+
+impl verify.Model<u8, NhAct> for NetHelperPrivilegeModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+    fn actions(_m: Self, s: u8, mut out: Vec<NhAct>) {
+        if s == 0u8 {
+            out.push(.RejectTraversalCgroup)
+            out.push(.RejectInjectionIface)
+            out.push(.RejectCs4Dscp)
+            out.push(.RejectBadProfile)
+            out.push(.MultiSessionRefcountNonStatic)
+            out.push(.StaticCakePreserved)
+            out.push(.StalePidReaped)
+            out.push(.LanExemptAlwaysEmitted)
+        }
+    }
+    fn step(_m: Self, _s: u8, a: NhAct) -> Option<u8> {
+        match a {
+            .RejectTraversalCgroup => .Some(1u8)
+            .RejectInjectionIface => .Some(2u8)
+            .RejectCs4Dscp => .Some(3u8)
+            .RejectBadProfile => .Some(4u8)
+            .MultiSessionRefcountNonStatic => .Some(5u8)
+            .StaticCakePreserved => .Some(6u8)
+            .StalePidReaped => .Some(7u8)
+            .LanExemptAlwaysEmitted => .Some(8u8)
+        }
+    }
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        match s {
+            1u8 => {
+                let bad = normalize_cgroup_rel("../escape").is_some()
+                    || normalize_cgroup_rel("user.slice/../root").is_some()
+                    || is_valid_net_cgroup_rel("/etc/passwd")
+                if bad || m.plant_traversal_bug {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("path_traversal_accepted")))
+                }
+            }
+            2u8 => {
+                let bad = is_valid_net_iface_name("eth0; id")
+                    || is_valid_net_iface_name("eth0..1")
+                    || is_valid_net_iface_name("../lo")
+                    || is_valid_net_iface_name("abcdefghijklmnop")
+                if bad {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("bad_iface_accepted")))
+                }
+            }
+            3u8 => {
+                if is_valid_net_dscp("cs4") || is_valid_net_dscp("cs5") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("bad_dscp_accepted")))
+                }
+            }
+            4u8 => {
+                if is_valid_net_profile_str("bogus-profile") || is_valid_net_framing("atm") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("bad_profile_accepted")))
+                }
+            }
+            5u8 => {
+                let s0 = NetRefcountState { static_cake: false }
+                let s1 = net_refcount_on(s0, 100)
+                let s2 = net_refcount_on(s1, 200)
+                let (s3, r3) = net_refcount_off(s2, 100)
+                if m.plant_early_teardown_bug {
+                    s3.nft_active = false
+                }
+                if !s3.nft_active || r3 || s3.active_pids.len() != 1 {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("premature_refcount_teardown")))
+                }
+                let (s4, r4) = net_refcount_off(s3, 200)
+                if s4.nft_active || !r4 || !s4.active_pids.is_empty() {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("missing_final_teardown")))
+                }
+            }
+            6u8 => {
+                let s0 = NetRefcountState { static_cake: true }
+                let s1 = net_refcount_on(s0, 100)
+                let (s2, r2) = net_refcount_off(s1, 100)
+                if m.plant_static_cake_clobber {
+                    s1.qdisc_modified = true
+                }
+                if s1.qdisc_modified || s1.eee_modified || r2 || s2.nft_active {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("static_cake_clobbered")))
+                }
+            }
+            7u8 => {
+                let s0 = NetRefcountState { static_cake: false }
+                let s1 = net_refcount_on(s0, 100)
+                let s2 = net_refcount_on(s1, 200)
+                net_refcount_prune(mut s2, [200])
+                if s2.active_pids.len() != 1 || s2.active_pids[0] != 200 {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("stale_pid_not_reaped")))
+                }
+            }
+            8u8 => {
+                let rs = emit_sap_nft_ruleset("eth0", [], [
+                    NetSessionEntry { pid: 100, profile: "competitive-fps", dscp: "ef", cgroup: "user.slice/sap.scope" },
+                ], [], [])
+                if m.plant_missing_lan_exempt {
+                    rs = "table inet sap_net_qos {}"
+                }
+                if !rs.contains("set lan_exempt") || !rs.contains("chain output") || !rs.contains("chain postrouting") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("lan_exempt_missing")))
+                }
+                let post_pos = rs.find("chain postrouting") catch { _ => rs.len() }
+                let head = rs[0..post_pos]
+                let tail = rs[post_pos..rs.len()]
+                if !head.contains("ip daddr @lan_exempt return") || !tail.contains("ip daddr @lan_exempt return") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("lan_exempt_missing")))
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+test "verify: sap-net-boost privilege boundary, refcount, static-cake, and lan_exempt proofs" {
+    let _ = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel {}).explore(.{ name: "net_helper", deadlock: false })
+    let m_trav = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_traversal_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_tear = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_early_teardown_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_cake = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_static_cake_clobber: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_lan = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_missing_lan_exempt: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_traversal_accept", m_trav, op: .Some("net_helper"), kind: .Some(.Custom("path_traversal_accepted"))),
+        verify.breaks("planted_early_refcount_teardown", m_tear, op: .Some("net_helper"), kind: .Some(.Custom("premature_refcount_teardown"))),
+        verify.breaks("planted_static_cake_clobber", m_cake, op: .Some("net_helper"), kind: .Some(.Custom("static_cake_clobbered"))),
+        verify.breaks("planted_missing_lan_exempt", m_lan, op: .Some("net_helper"), kind: .Some(.Custom("lan_exempt_missing"))),
+    ])
+}

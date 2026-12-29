@@ -1,0 +1,746 @@
+namespace sap_net_helper
+
+// Standalone minimal Pure Blood privileged helper (`sap-net-boost`).
+// Links ONLY libc.so.6 and libm.so.6 (depends solely on pure `sap_core`).
+// Zero shell interpolation: invokes tc/nft/ip/ethtool/sysctl/modprobe/systemctl/ping via argv arrays only.
+
+const DEFAULT_STATE_DIR: str = "/run/steam-net-boost"
+
+fn write_out(s: str) needs { std.sys.Stdio } {
+    let _ = try std.sys.Stdio.write_out(s)
+}
+
+fn write_err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+fn is_root() -> bool {
+    std.os.current_euid() == .Some(0u32)
+}
+
+fn state_dir_path() -> str needs { std.sys.Env } {
+    if is_root() {
+        return DEFAULT_STATE_DIR
+    }
+    std.sys.Env.var_non_empty("STEAM_NET_BOOST_STATE_DIR") ?? DEFAULT_STATE_DIR
+}
+
+fn resolve_tool(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let sys_dirs = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"]
+    if is_root() {
+        for d in sys_dirs {
+            let p = "${d}/${name}"
+            if std.sys.Fs.exists(p) catch { _ => false } {
+                return .Some(p)
+            }
+        }
+        return .None
+    }
+    let path_env = std.sys.Env.var_non_empty("PATH") ?? ""
+    if !path_env.is_empty() {
+        let dirs = path_env.split(":")
+        for i in 0..dirs.len() {
+            let d = dirs[i].trim()
+            if d.is_empty() { continue }
+            let p = "${d}/${name}"
+            if std.sys.Fs.exists(p) catch { _ => false } {
+                return .Some(p)
+            }
+        }
+    }
+    for d in sys_dirs {
+        let p = "${d}/${name}"
+        if std.sys.Fs.exists(p) catch { _ => false } {
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+fn run_argv_capture(tool: str, args: [str], timeout_secs: u64) -> (bool, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(bin) = resolve_tool(tool) else {
+        return (false, "")
+    }
+    let cmd = std.sys.command(bin)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    std.sys.timeout(mut cmd, timeout_secs * 1000000000)
+    let out = std.sys.Process.run_status(cmd) catch { _ => return (false, "") }
+    let ok = match out.status {
+        .Code { code } => code == 0
+        _ => false
+    }
+    (ok, out.stdout)
+}
+
+fn run_argv_ok(tool: str, args: [str], timeout_secs: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (ok, _) = run_argv_capture(tool, args, timeout_secs)
+    ok
+}
+
+fn run_argv_stdin_ok(tool: str, args: [str], stdin_text: str, timeout_secs: u64) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(bin) = resolve_tool(tool) else {
+        return false
+    }
+    let cmd = std.sys.command(bin)
+    for i in 0..args.len() {
+        std.sys.arg(mut cmd, args[i])
+    }
+    std.sys.timeout(mut cmd, timeout_secs * 1000000000)
+    let sopts = std.sys.SpawnOptions {
+        stdin: .Pipe
+        stdout: .Capture
+        stderr: .Capture
+        own_group: false
+        reset_sigpipe: true
+        detached: false
+    }
+    let child = std.sys.spawn_io(cmd, sopts) catch { _ => return false }
+    let bytes: [u8] = stdin_text
+    let _ = try std.sys.IoChild.write_all(mut child, bytes)
+    std.sys.IoChild.close_stdin(mut child)
+    let out = std.sys.IoChild.close(move child) catch { _ => return false }
+    match out.status {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    write_err("Usage:\n  steam-net-boost {on|off|status} [--iface IFACE] [--pid PID] [--profile PROF] [--dscp DSCP] [--cgroup PATH] [--dry-run] [--json]\n  steam-net-boost apply [--iface IFACE] --wan-up KBIT [--wan-down KBIT] [--rtt MS] [--framing TYPE] [--ack-filter auto|on|off] [--lan-rate MBIT] [--dry-run]\n  steam-net-boost rollback [--iface IFACE] [--dry-run]\n")
+}
+
+fn print_help() needs { std.sys.Stdio } {
+    let msg = """
+Usage: steam-net-boost {on|off|status|apply|rollback} [OPTIONS]
+
+Commands:
+  on        Enable cgroupv2 nftables DSCP QoS session (preserves static HTB+CAKE)
+  off       Release session reference and remove inet sap_net_qos when idle
+  status    Read-only status check for target interface, qdisc, EEE, and nft table
+  apply     Apply calibrated HTB+CAKE (plus optional LAN-exempted IFB ingress)
+  rollback  Restore prior qdisc and remove IFB ingress created by apply
+
+Options:
+  --iface IFACE             Target network interface (defaults to primary IPv4 route)
+  --pid PID                 Session PID used for ref-counted pidfiles
+  --profile PROF            Game profile (competitive-fps|mmo-coop-extraction|vr-lan-stream|singleplayer-offline|off)
+  --dscp DSCP               Authoritative DSCP codepoint (ef|af41|cs1|none)
+  --cgroup PATH             Relative cgroupv2 path (without leading slash)
+  --wan-up KBIT             WAN egress CAKE rate in Kbit (for apply)
+  --wan-down KBIT           Optional WAN ingress IFB CAKE rate in Kbit (0 disables IFB)
+  --rtt MS                  CAKE regional RTT parameter in ms (default: 40)
+  --framing TYPE            Link framing (docsis|pppoe-ptm|ethernet|fiber)
+  --ack-filter MODE         ACK filter policy (auto|on|off)
+  --lan-rate MBIT           Unthrottled HTB 1:10 LAN/WiVRn bypass ceiling in Mbit (default: 1000)
+  --dry-run                 Print nft/tc/sysctl plan without mutating host state
+  --json                    Emit structured JSON output (for status)
+  -h, --help                Show this help message and exit
+"""
+    write_out(msg)
+}
+
+fn split_ws(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = line
+    let i: u64 = 0
+    while i < b.len() {
+        while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') { i += 1 }
+        let start = i
+        while i < b.len() && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' { i += 1 }
+        if i > start {
+            let tok = std.text.from_utf8_slice(b[start..i]) catch { _ => "" }
+            if !tok.is_empty() { out.push(tok) }
+        }
+    }
+    out
+}
+
+fn default_iface() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (_, raw) = run_argv_capture("ip", ["-o", "-4", "route", "show", "to", "default"], 2)
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let toks = split_ws(raw_l)
+        for ti in 0..toks.len() {
+            if toks[ti] == "dev" && ti + 1 < toks.len() {
+                return toks[ti + 1].clone()
+            }
+        }
+    }
+    ""
+}
+
+fn default_gateway() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (_, raw) = run_argv_capture("ip", ["-o", "-4", "route", "show", "to", "default"], 2)
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let toks = split_ws(raw_l)
+        for ti in 0..toks.len() {
+            if toks[ti] == "via" && ti + 1 < toks.len() {
+                return toks[ti + 1].clone()
+            }
+        }
+    }
+    ""
+}
+
+fn live_lan_cidrs(iface: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let out: Vec<str> = []
+    let (_, raw) = run_argv_capture("ip", ["-o", "-4", "route", "show", "scope", "link", "dev", iface.clone()], 2)
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let toks = split_ws(raw_l)
+        if toks.is_empty() { continue }
+        let c = toks[0]
+        if sap_core.is_valid_ipv4_cidr(c) {
+            sap_core.vec_push_unique(mut out, c)
+        }
+    }
+    out
+}
+
+fn read_ppid() -> u64 needs { std.sys.Fs } {
+    let stat_txt = std.sys.Fs.read_text("/proc/self/stat") catch { _ => "" }
+    if (try stat_txt.find(")")) is .Ok(rp) {
+        let tail = stat_txt[(rp + 1)..stat_txt.len()].trim()
+        let toks = split_ws(tail)
+        if toks.len() >= 2 {
+            let p = std.num.parse_u64(toks[1]) catch { _ => 0 }
+            if p >= 1 && p <= sap_core.NET_HELPER_MAX_PID {
+                return p
+            }
+        }
+    }
+    let self_p = std.os.current_pid().to_u64()
+    if self_p >= 1 { self_p } else { 1 }
+}
+
+fn pid_alive(pid: u64) -> bool needs { std.sys.Fs } {
+    if pid == 0 { return false }
+    std.sys.Fs.exists("/proc/${pid}") catch { _ => false }
+}
+
+fn read_kv_field(text: str, key: str) -> str {
+    let prefix = "${key}="
+    let lines = text.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with(prefix) {
+            return l[prefix.len()..l.len()].trim()
+        }
+    }
+    ""
+}
+
+fn write_atomic_text(path: str, content: str) -> bool needs { std.sys.Fs } {
+    let b: [u8] = content
+    (try std.sys.Fs.write_atomic(path, b)).is_ok()
+}
+
+fn ensure_state_dir(sd: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if (try std.sys.Fs.lstat(sd)) is .Ok(st) {
+        if st.kind == .Symlink {
+            write_err("Refusing symlink state directory")
+            return false
+        }
+        if st.kind != .Dir {
+            write_err("Invalid state directory")
+            return false
+        }
+    } else {
+        if (try std.sys.Fs.make_dir_all(sd)).is_err() {
+            write_err("Failed creating state directory")
+            return false
+        }
+    }
+    if is_root() {
+        let _ = run_argv_ok("chown", ["root:root", sd.clone()], 2)
+        let _ = run_argv_ok("chmod", ["700", sd.clone()], 2)
+    }
+    true
+}
+
+fn eee_state(iface: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (ok, raw) = run_argv_capture("ethtool", ["--show-eee", iface.clone()], 2)
+    if !ok || raw.trim().is_empty() {
+        return "unknown"
+    }
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let low = sap_core.to_ascii_lower(raw_l.trim())
+        if low.starts_with("eee status:") || low.starts_with("enabled:") {
+            if low.contains("disabled") || low.contains("no") { return "off" }
+            if low.contains("enabled") || low.contains("yes") { return "on" }
+        }
+    }
+    "unknown"
+}
+
+fn root_qdisc(iface: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (_, raw) = run_argv_capture("tc", ["qdisc", "show", "dev", iface.clone()], 2)
+    let lines = raw.split("\n")
+    let first = lines.get_cloned(0) ?? ""
+    let toks = split_ws(first)
+    if toks.len() >= 2 && toks[0] == "qdisc" {
+        toks[1].clone()
+    } else {
+        ""
+    }
+}
+
+fn is_cake(iface: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    for svc in ["sap-net-shaper.service", "wan-cake-shaper.service", "cake-shaper.service"] {
+        if run_argv_ok("systemctl", ["is-active", "--quiet", svc.clone()], 2) {
+            return true
+        }
+    }
+    let (_, raw) = run_argv_capture("tc", ["qdisc", "show", "dev", iface.clone()], 2)
+    let low = sap_core.to_ascii_lower(raw)
+    let has_htb: bool = false
+    let has_cake: bool = false
+    let lines = low.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with("qdisc htb ") || l == "qdisc htb" {
+            has_htb = true
+        }
+        if l.starts_with("qdisc cake ") || l == "qdisc cake" {
+            has_cake = true
+            if l.contains("parent ") || l.contains("bandwidth ") || l.contains("rate ") {
+                if !l.contains("bandwidth unlimited") {
+                    return true
+                }
+            }
+        }
+    }
+    has_htb && has_cake
+}
+
+fn prune_stale_sessions(sd: str, iface: str) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(sd) catch { _ => return }
+    let prefix = "${iface}."
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".pid") { continue }
+        if !iface.is_empty() && !name.starts_with(prefix) { continue }
+        let p_path = "${sd}/${name}"
+        let p_txt = (std.sys.Fs.read_text(p_path) catch { _ => "" }).trim()
+        let pid = std.num.parse_u64(p_txt) catch { _ => 0 }
+        if pid == 0 || !pid_alive(pid) {
+            let _ = try std.sys.Fs.remove(p_path)
+            let stem = name[0..(name.len() - 4)]
+            let _ = try std.sys.Fs.remove("${sd}/${stem}.session")
+        }
+    }
+}
+
+fn count_active_pids(sd: str, iface: str) -> u64 needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(sd) catch { _ => return 0 }
+    let prefix = "${iface}."
+    let count: u64 = 0
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".pid") || !name.starts_with(prefix) { continue }
+        let p_txt = (std.sys.Fs.read_text("${sd}/${name}") catch { _ => "" }).trim()
+        let pid = std.num.parse_u64(p_txt) catch { _ => 0 }
+        if pid > 0 && pid_alive(pid) {
+            count += 1
+        }
+    }
+    count
+}
+
+fn load_sessions(sd: str, iface: str) -> Vec<sap_core.NetSessionEntry> needs { std.sys.Fs } {
+    let out: Vec<sap_core.NetSessionEntry> = []
+    let entries = std.sys.Fs.list(sd) catch { _ => return out }
+    let prefix = "${iface}."
+    for i in 0..entries.len() {
+        let name = entries[i].name
+        if !name.ends_with(".session") || !name.starts_with(prefix) { continue }
+        let txt = std.sys.Fs.read_text("${sd}/${name}") catch { _ => continue }
+        let prof = read_kv_field(txt, "profile")
+        let dscp = read_kv_field(txt, "dscp")
+        let cg = read_kv_field(txt, "cgroup")
+        if !sap_core.is_valid_net_dscp(dscp) || dscp == "none" { continue }
+        if !sap_core.is_valid_net_cgroup_rel(cg) { continue }
+        if !sap_core.is_valid_net_profile_str(prof) { continue }
+        out.push(sap_core.NetSessionEntry { pid: 0, profile: prof, dscp, cgroup: cg })
+    }
+    out
+}
+
+fn discover_app_cgroups(needles: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let procs = std.sys.Fs.list("/proc") catch { _ => return out }
+    for i in 0..procs.len() {
+        let name = procs[i].name
+        let b: [u8] = name
+        if b.is_empty() { continue }
+        let all_d: bool = for bi in 0..b.len() {
+            if b[bi] < '0' || b[bi] > '9' { break false }
+        } else {
+            true
+        }
+        if !all_d { continue }
+        let cg_txt = std.sys.Fs.read_text("/proc/${name}/cgroup") catch { _ => continue }
+        let lines = cg_txt.split("\n")
+        for raw_l in move lines {
+            let l = raw_l.trim()
+            if !l.starts_with("0::/") { continue }
+            let cg_rel = l[4..l.len()].trim()
+            if !sap_core.is_valid_net_cgroup_rel(cg_rel) { continue }
+            let low = sap_core.to_ascii_lower(cg_rel)
+            for ni in 0..needles.len() {
+                if low.contains(needles[ni]) {
+                    sap_core.vec_push_unique(mut out, cg_rel)
+                    break
+                }
+            }
+            break
+        }
+    }
+    out.sort()
+    out
+}
+
+fn build_ruleset_live(iface: str, sessions: [sap_core.NetSessionEntry]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let lans = live_lan_cidrs(iface)
+    let voice_needles = ["equibop", "discord", "vesktop", "teamspeak", "ts3client", "mumble"]
+    let bulk_needles: Vec<str> = ["qbittorrent", "transmission", "deluged", "aria2c", "rclone", "rsync", "pacman", "paru", "yay"]
+    if !sessions.is_empty() {
+        bulk_needles.push("app-steam@autostart")
+    }
+    let voice_cgs = discover_app_cgroups(voice_needles)
+    let bulk_cgs = discover_app_cgroups(bulk_needles.view_of())
+    sap_core.emit_sap_nft_ruleset(iface, lans.view_of(), sessions, voice_cgs.view_of(), bulk_cgs.view_of())
+}
+
+fn apply_nft_live(iface: str, sessions: [sap_core.NetSessionEntry], dry_run: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if resolve_tool("nft") is .None {
+        return
+    }
+    let ruleset = build_ruleset_live(iface, sessions)
+    if dry_run {
+        write_out(ruleset)
+        return
+    }
+    let _ = run_argv_stdin_ok("nft", ["-f", "-"], "delete table inet ${sap_core.NET_HELPER_NFT_TABLE}\n", 4)
+    let _ = run_argv_stdin_ok("nft", ["-f", "-"], ruleset, 4)
+}
+
+fn remove_nft_live(dry_run: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if dry_run {
+        write_out("nft delete table inet ${sap_core.NET_HELPER_NFT_TABLE}\n")
+        return
+    }
+    if resolve_tool("nft") is .None {
+        return
+    }
+    let _ = run_argv_ok("nft", ["delete", "table", "inet", sap_core.NET_HELPER_NFT_TABLE], 4)
+}
+
+fn read_tx_queue_len(iface: str) -> str needs { std.sys.Fs } {
+    let raw = (std.sys.Fs.read_text("/sys/class/net/${iface}/tx_queue_len") catch { _ => "1000" }).trim()
+    let n = std.num.parse_u64(raw) catch { _ => 1000 }
+    "${n}"
+}
+
+fn update_state_count(state_path: str, count: u64) needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(state_path) catch { _ => return }
+    let out: Vec<str> = []
+    let lines = txt.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.is_empty() { continue }
+        if l.starts_with("count=") {
+            out.push("count=${count}")
+        } else {
+            out.push(l)
+        }
+    }
+    let _ = write_atomic_text(state_path, "${std.text.join(out, "\n")}\n")
+}
+
+fn do_on(sd: str, cfg: sap_core.NetHelperArgs) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let pid = if cfg.has_pid { cfg.pid } else { read_ppid() }
+    if cfg.dry_run {
+        let preview: Vec<sap_core.NetSessionEntry> = []
+        if cfg.dscp != "none" && !cfg.cgroup.is_empty() {
+            preview.push(sap_core.NetSessionEntry { pid, profile: cfg.profile.clone(), dscp: cfg.dscp.clone(), cgroup: cfg.cgroup.clone() })
+        }
+        apply_nft_live(cfg.iface, preview.view_of(), true)
+        return 0
+    }
+    let state_path = "${sd}/${cfg.iface}.state"
+    let pidfile = "${sd}/${cfg.iface}.${pid}.pid"
+    let sfile = "${sd}/${cfg.iface}.${pid}.session"
+    prune_stale_sessions(sd, cfg.iface)
+    if std.sys.Fs.exists(pidfile) catch { _ => false } {
+        return 0
+    }
+    let count = count_active_pids(sd, cfg.iface)
+    if count == 0 {
+        let old_eee = eee_state(cfg.iface)
+        let static_cake = is_cake(cfg.iface)
+        let orig_qdisc = root_qdisc(cfg.iface)
+        if orig_qdisc.is_empty() { orig_qdisc = "fq_codel" }
+        let orig_tx = read_tx_queue_len(cfg.iface)
+        let st_body = "count=0\neee=${old_eee}\ncake=${if static_cake { "yes" } else { "no" }}\nqdisc=${orig_qdisc}\ntx=${orig_tx}\n"
+        let _ = write_atomic_text(state_path, st_body)
+        if !static_cake {
+            if !run_argv_ok("tc", ["qdisc", "replace", "dev", cfg.iface.clone(), "root", "cake", "diffserv4", "triple-isolate"], 4) {
+                let _ = run_argv_ok("tc", ["qdisc", "replace", "dev", cfg.iface.clone(), "root", "fq_codel"], 4)
+            }
+            let _ = run_argv_ok("ethtool", ["--set-eee", cfg.iface.clone(), "eee", "off"], 3)
+            let _ = run_argv_ok("ip", ["link", "set", "dev", cfg.iface.clone(), "txqueuelen", "500"], 3)
+        }
+    }
+    let _ = write_atomic_text(pidfile, "${pid}\n")
+    let _ = write_atomic_text(sfile, "profile=${cfg.profile}\ndscp=${cfg.dscp}\ncgroup=${cfg.cgroup}\n")
+    let sessions = load_sessions(sd, cfg.iface)
+    apply_nft_live(cfg.iface, sessions.view_of(), false)
+    let new_count = count_active_pids(sd, cfg.iface)
+    update_state_count(state_path, new_count)
+    0
+}
+
+fn do_off(sd: str, cfg: sap_core.NetHelperArgs) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if cfg.dry_run {
+        remove_nft_live(true)
+        return 0
+    }
+    let pid = if cfg.has_pid { cfg.pid } else { read_ppid() }
+    let state_path = "${sd}/${cfg.iface}.state"
+    prune_stale_sessions(sd, cfg.iface)
+    let _ = try std.sys.Fs.remove("${sd}/${cfg.iface}.${pid}.pid")
+    let _ = try std.sys.Fs.remove("${sd}/${cfg.iface}.${pid}.session")
+    let st_txt = std.sys.Fs.read_text(state_path) catch { _ => return 0 }
+    let count = count_active_pids(sd, cfg.iface)
+    update_state_count(state_path, count)
+    if count > 0 {
+        let sessions = load_sessions(sd, cfg.iface)
+        apply_nft_live(cfg.iface, sessions.view_of(), false)
+        return 0
+    }
+    remove_nft_live(false)
+    let static_cake = read_kv_field(st_txt, "cake") == "yes"
+    if !static_cake {
+        let orig_qdisc = read_kv_field(st_txt, "qdisc")
+        if orig_qdisc == "cake" {
+            let _ = run_argv_ok("tc", ["qdisc", "replace", "dev", cfg.iface.clone(), "root", "cake"], 4)
+        } else if orig_qdisc != "htb" {
+            let _ = run_argv_ok("tc", ["qdisc", "replace", "dev", cfg.iface.clone(), "root", "fq_codel"], 4)
+        }
+        let orig_tx = read_kv_field(st_txt, "tx")
+        if (std.num.parse_u64(orig_tx) catch { _ => 0 }) > 0 {
+            let _ = run_argv_ok("ip", ["link", "set", "dev", cfg.iface.clone(), "txqueuelen", orig_tx], 3)
+        }
+        let old_eee = read_kv_field(st_txt, "eee")
+        if old_eee == "on" {
+            let _ = run_argv_ok("ethtool", ["--set-eee", cfg.iface.clone(), "eee", "on"], 3)
+        } else if old_eee == "off" {
+            let _ = run_argv_ok("ethtool", ["--set-eee", cfg.iface.clone(), "eee", "off"], 3)
+        }
+    }
+    let _ = try std.sys.Fs.remove(state_path)
+    0
+}
+
+fn do_rollback(sd: str, cfg: sap_core.NetHelperArgs) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if cfg.dry_run {
+        write_out("tc qdisc del dev ${cfg.iface} ingress\n")
+        write_out("tc qdisc del dev ifb0 root\n")
+        write_out("ip link set dev ifb0 down\n")
+        write_out("tc qdisc replace dev ${cfg.iface} root cake\n")
+        remove_nft_live(true)
+        return 0
+    }
+    let _ = run_argv_ok("tc", ["qdisc", "del", "dev", cfg.iface.clone(), "ingress"], 4)
+    let _ = run_argv_ok("tc", ["qdisc", "del", "dev", "ifb0", "root"], 4)
+    let _ = run_argv_ok("ip", ["link", "set", "dev", "ifb0", "down"], 3)
+    if run_argv_ok("systemctl", ["is-enabled", "--quiet", "sap-net-shaper.service"], 2) {
+        let _ = run_argv_ok("systemctl", ["restart", "sap-net-shaper.service"], 10)
+    } else if run_argv_ok("systemctl", ["is-enabled", "--quiet", "wan-cake-shaper.service"], 2) {
+        let _ = run_argv_ok("systemctl", ["restart", "wan-cake-shaper.service"], 10)
+    } else {
+        let _ = run_argv_ok("tc", ["qdisc", "replace", "dev", cfg.iface.clone(), "root", "cake"], 4)
+    }
+    remove_nft_live(false)
+    let _ = try std.sys.Fs.remove("${sd}/${cfg.iface}.backup")
+    0
+}
+
+fn parse_ping_loss_pct(raw: str) -> u64 {
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        if !raw_l.contains("packet loss") { continue }
+        let parts = raw_l.split(",")
+        for pi in 0..parts.len() {
+            let p = parts[pi].trim()
+            if !p.contains("packet loss") { continue }
+            let pct_pos = p.find("%") catch { _ => continue }
+            let num_s = p[0..pct_pos].trim()
+            let v = std.num.parse_f64(num_s) catch { _ => continue }
+            if v >= 0.0 && v <= 100.0 {
+                return v.to_u64()
+            }
+        }
+    }
+    0
+}
+
+fn do_apply(sd: str, cfg: sap_core.NetHelperArgs) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let lans = live_lan_cidrs(cfg.iface)
+    let steps = sap_core.plan_apply_shaper_steps(
+        cfg.iface, lans.view_of(), cfg.wan_up, cfg.wan_down,
+        cfg.rtt_ms, cfg.framing, cfg.ack_filter, cfg.lan_rate,
+    )
+    if cfg.dry_run {
+        for i in 0..steps.len() {
+            write_out("${sap_core.format_exec_step(steps[i])}\n")
+        }
+        write_out("--- nft inet ${sap_core.NET_HELPER_NFT_TABLE} ---\n")
+        let empty_s: Vec<sap_core.NetSessionEntry> = []
+        write_out(build_ruleset_live(cfg.iface, empty_s.view_of()))
+        return 0
+    }
+    let prev_q = root_qdisc(cfg.iface)
+    if prev_q.is_empty() { prev_q = "cake" }
+    let ifb_flag = if cfg.wan_down > 0 { 1u64 } else { 0u64 }
+    let _ = write_atomic_text("${sd}/${cfg.iface}.backup", "qdisc=${prev_q}\nifb=${ifb_flag}\n")
+
+    for i in 0..steps.len() {
+        let step = steps[i]
+        let ok = run_argv_ok(step.program, step.args.view_of(), 6)
+        if !ok && !step.best_effort {
+            write_err("steam-net-boost: command failed: ${sap_core.format_exec_step(step)}")
+            let _ = do_rollback(sd, cfg)
+            return 1
+        }
+    }
+    let sessions = load_sessions(sd, cfg.iface)
+    apply_nft_live(cfg.iface, sessions.view_of(), false)
+
+    // Rollback guard: revert if gateway loses >= 50% packets after applying shaping.
+    let gw = default_gateway()
+    if !gw.is_empty() && sap_core.is_valid_ipv4_addr(gw) && (resolve_tool("ping") is .Some(_)) {
+        let (_, ping_raw) = run_argv_capture("ping", ["-4", "-n", "-c", "4", "-i", "0.1", "-W", "1", gw.clone()], 6)
+        let loss = parse_ping_loss_pct(ping_raw)
+        if loss >= 50 {
+            write_err("Post-apply ping check failed (${loss}% loss to ${gw}); rolling back!")
+            let _ = do_rollback(sd, cfg)
+            return 1
+        }
+    }
+    0
+}
+
+fn do_status(sd: str, cfg: sap_core.NetHelperArgs) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if (try std.sys.Fs.lstat(sd)) is .Ok(st) {
+        if st.kind == .Symlink {
+            write_err("Refusing symlink state directory")
+            return 1
+        }
+    }
+    let static_cake: bool = false
+    let sessions_s = "0"
+    let dir_exists = std.sys.Fs.exists(sd) catch { _ => false }
+    if dir_exists {
+        let list_res = try std.sys.Fs.list(sd)
+        match list_res {
+            .Ok(_) => {
+                let st_txt = std.sys.Fs.read_text("${sd}/${cfg.iface}.state") catch { _ => "" }
+                if !st_txt.is_empty() {
+                    static_cake = read_kv_field(st_txt, "cake") == "yes"
+                } else {
+                    static_cake = is_cake(cfg.iface)
+                }
+                let cnt = count_active_pids(sd, cfg.iface)
+                sessions_s = "${cnt}"
+            }
+            .Err(_) => {
+                sessions_s = "unknown"
+                static_cake = is_cake(cfg.iface)
+            }
+        }
+    } else {
+        static_cake = is_cake(cfg.iface)
+    }
+    let nft_ok = is_root() && run_argv_ok("nft", ["list", "table", "inet", sap_core.NET_HELPER_NFT_TABLE], 3)
+    let qd = root_qdisc(cfg.iface)
+    let qd_s = if qd.is_empty() { "unknown" } else { qd }
+    let eee = eee_state(cfg.iface)
+    let sc_s = if static_cake { "yes" } else { "no" }
+    let nf_s = if nft_ok { "yes" } else { "no" }
+
+    if cfg.want_json {
+        let ses_json = if sessions_s == "unknown" { "\"unknown\"" } else { sessions_s.clone() }
+        write_out("{\"interface\": ${std.json.encode(cfg.iface)}, \"active_sessions\": ${ses_json}, \"qdisc\": ${std.json.encode(qd_s)}, \"static_cake\": ${if static_cake { "true" } else { "false" }}, \"eee\": ${std.json.encode(eee)}, \"nft_sap\": ${if nft_ok { "true" } else { "false" }}}\n")
+    } else {
+        write_out("interface=${cfg.iface} active_sessions=${sessions_s} qdisc=${qd_s} static_cake=${sc_s} eee=${eee} nft_sap=${nf_s}\n")
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let raw_args = std.os.args()
+        let cfg = match sap_core.parse_net_helper_args(raw_args.view_of()) {
+            .Ok(c) => c
+            .Err(msg) => {
+                write_err("steam-net-boost: ${msg}")
+                print_usage()
+                return 2u8
+            }
+        }
+        if cfg.help {
+            print_help()
+            return 0u8
+        }
+        if cfg.iface.is_empty() {
+            cfg.iface = default_iface()
+        }
+        if cfg.iface.is_empty() || !sap_core.is_valid_net_iface_name(cfg.iface) {
+            write_err("Invalid network interface: ${if cfg.iface.is_empty() { "<none>" } else { cfg.iface }}")
+            return 2u8
+        }
+        if !(std.sys.Fs.exists("/sys/class/net/${cfg.iface}") catch { _ => false }) {
+            write_err("Invalid network interface: ${cfg.iface}")
+            return 2u8
+        }
+
+        let sd = state_dir_path()
+        if cfg.mode == "status" {
+            return do_status(sd, cfg)
+        }
+        if cfg.dry_run {
+            return match cfg.mode {
+                "on" => do_on(sd, cfg)
+                "off" => do_off(sd, cfg)
+                "apply" => do_apply(sd, cfg)
+                "rollback" => do_rollback(sd, cfg)
+                _ => 2u8
+            }
+        }
+        if !ensure_state_dir(sd) {
+            return 1u8
+        }
+        let lock_path = "${sd}/.lock"
+        let rc = std.sys.Fs.with_lock(lock_path, std.os.FlockMode.Exclusive) {
+            match cfg.mode {
+                "on" => do_on(sd, cfg)
+                "off" => do_off(sd, cfg)
+                "apply" => do_apply(sd, cfg)
+                "rollback" => do_rollback(sd, cfg)
+                _ => 2u8
+            }
+        } catch {
+            e => {
+                write_err("steam-net-boost: lock error: $e")
+                1u8
+            }
+        }
+        rc
+    }
+}

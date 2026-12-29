@@ -4,15 +4,27 @@ _steam_net_boost() {
     local state
     local -a subcmds
     subcmds=(
-        'on:Enable low-latency gaming network profile'
-        'off:Restore network interface settings'
+        'on:Enable cgroupv2 nftables DSCP QoS session'
+        'off:Release session and remove inet sap_net_qos when idle'
         'status:Show current network boost status'
+        'apply:Apply calibrated HTB+CAKE and optional IFB ingress'
+        'rollback:Restore prior qdisc and remove IFB ingress'
     )
 
     _arguments -s \
         '(-h --help)'{-h,--help}'[Show usage message]' \
         '--iface[Network interface to configure]:interface:_net_interfaces' \
         '--pid[Owner process ID for session ref-counting]:pid:' \
+        '--profile[Game network profile]:profile:(competitive-fps mmo-coop-extraction vr-lan-stream singleplayer-offline off)' \
+        '--dscp[Authoritative DSCP codepoint]:dscp:(ef af41 cs1 none)' \
+        '--cgroup[Relative cgroupv2 path]:cgroup:' \
+        '--wan-up[WAN egress CAKE rate in Kbit]:kbit:' \
+        '--wan-down[WAN ingress IFB CAKE rate in Kbit]:kbit:' \
+        '--rtt[CAKE regional RTT in ms]:ms:' \
+        '--framing[Link framing]:framing:(docsis pppoe-ptm ethernet fiber)' \
+        '--ack-filter[ACK filter mode]:mode:(auto on off)' \
+        '--lan-rate[Unthrottled HTB 1:10 LAN ceiling in Mbit]:mbit:' \
+        '--dry-run[Print plan without mutating host state]' \
         '1:mode:->mode'
 
     if [[ $state == mode ]]; then

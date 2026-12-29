@@ -46,6 +46,20 @@ pub fn default_rules() -> RulesRegistry {
             "1874880", "1938090", "2051620", "2073850", "2100280",
             "2357570", "2479810", "2767030", "2887580",
         ]
+        net_competitive_appids: [
+            "570", "730", "393380", "581320", "594650",
+            "1172470", "1874880", "1938090", "2073850",
+            "2357570", "2479810", "2767030", "2887580",
+        ]
+        net_coop_appids: [
+            "548430", "552520", "553850", "1172620",
+            "1551360", "2104890", "2483190", "2468753751",
+        ]
+        net_singleplayer_appids: [
+            "214490", "362890", "414340", "668580", "1030300",
+            "1091500", "1174180", "1659040", "2054970", "2461850",
+            "2668510", "2950790", "3407390", "4557340", "5246700", "5592220",
+        ]
         retired_proton_vars: [
             "PROTON_ENABLE_HDR",
             "PROTON_VKREFLEX",
@@ -220,6 +234,7 @@ priv fn parse_app_rule_cursor(appid: str, rc: std.json.Cursor) -> AppRule {
     r.anticheat_label = rc.str_or("anticheat", "") catch { _ => "" }
     r.native_linux_preferred = rc.bool_or("native_linux_preferred", false) catch { _ => false }
     r.doctor_min_build_date = rc.u64_or("doctor_min_build_date", 0) catch { _ => 0 }
+    r.net_profile = rc.str_or("net_profile", "") catch { _ => "" }
     r
 }
 
@@ -252,6 +267,12 @@ pub fn merge_rules_json(mut reg: RulesRegistry, json_text: str) -> RulesRegistry
     for x in move t2d { vec_push_unique(mut reg.tool_or_2d_extra_appids, x) }
     let ac = read_str_array(root, "anticheat_appids")
     for x in move ac { vec_push_unique(mut reg.anticheat_appids, x) }
+    let ncomp = read_str_array(root, "net_competitive_appids")
+    for x in move ncomp { vec_push_unique(mut reg.net_competitive_appids, x) }
+    let ncoop = read_str_array(root, "net_coop_appids")
+    for x in move ncoop { vec_push_unique(mut reg.net_coop_appids, x) }
+    let nsp = read_str_array(root, "net_singleplayer_appids")
+    for x in move nsp { vec_push_unique(mut reg.net_singleplayer_appids, x) }
     let ret = read_str_array(root, "retired_proton_vars")
     for x in move ret { vec_push_unique(mut reg.retired_proton_vars, x) }
     let dbg_v = read_str_array(root, "debug_only_proton_vars")

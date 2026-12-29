@@ -1,68 +1,90 @@
 .TH STEAM\-NET\-BOOST 1 "December 2026" "steam-auto-profiler" "User Commands"
 .SH NAME
-steam-net-boost \- scoped low-latency gaming network QoS helper
+steam-net-boost \- hardened cgroupv2 nftables DSCP and CAKE QoS helper
 .SH SYNOPSIS
 .B steam-net-boost
 .RB { on | off | status }
-.RB [ \-\-iface
-.IR IFACE ]
-.RB [ \-\-pid
-.IR PID ]
+.RI [ OPTIONS ]
+.br
+.B steam-net-boost apply
+.B \-\-wan\-up
+.I KBIT
+.RI [ OPTIONS ]
+.br
+.B steam-net-boost rollback
+.RI [ OPTIONS ]
 .br
 .B steam-net-boost
 .BR \-h | \-\-help
 .SH DESCRIPTION
 .B steam-net-boost
-applies and restores temporary low-latency network interface settings
-(such as Energy-Efficient Ethernet state) for active gaming sessions
-using per-PID reference counting.
-When a static HTB+CAKE qdisc is already active on the interface,
-it preserves that shaping configuration.
+manages isolated kernel-native \fBnftables\fR (\fIinet sap_net_qos\fR)
+\fBsocket cgroupv2\fR DSCP marking and optional calibrated HTB+CAKE shaping
+(with unthrottled LAN/WiVRn bypass and optional LAN-exempted IFB ingress).
+It never modifies \fBufw\fR rules, injects \fBLD_PRELOAD\fR, or weakens
+kernel anti-cheat/lockdown settings.
+.SH COMMANDS
+.TP
+.B on
+Enable a reference-counted session for a game cgroupv2 path, preserving
+existing static HTB+CAKE shaping.
+.TP
+.B off
+Release the session reference and delete \fIinet sap_net_qos\fR when idle.
+.TP
+.B status
+Read-only status check for interface, active sessions, qdisc, EEE, and
+\fIinet sap_net_qos\fR table presence.
+.TP
+.B apply
+Apply calibrated HTB+CAKE egress (and optional LAN-exempted IFB ingress)
+with an automatic gateway ping rollback guard.
+.TP
+.B rollback
+Remove IFB ingress and restore the prior shaping service or root CAKE qdisc.
 .SH OPTIONS
 .TP
 .BR \-h ", " \-\-help
 Show the help message and exit.
 .TP
-.B on
-Enable the low-latency gaming network profile for the target interface
-and register the session PID.
-.TP
-.B off
-Release the session PID and restore saved interface settings when no
-active sessions remain.
-.TP
-.B status
-Print the current network boost status for the target interface.
-.TP
 .BI \-\-iface " IFACE"
-Select the network interface to manage (defaults to the default route
-interface).
+Select the target network interface (defaults to primary IPv4 route).
 .TP
 .BI \-\-pid " PID"
-Specify the owner process ID for session reference counting.
-.SH FILES
+Owner process ID for session reference counting.
 .TP
-.I /etc/sudoers.d/steam\-net\-boost
-Optional sudoers rule installed with
-.IR "install.sh \-\-with\-net\-boost" .
-.SH EXAMPLES
-.PP
-Check the current boost status for the default interface:
-.PP
-.RS
-.nf
-steam\-net\-boost status
-.fi
-.RE
-.PP
-Enable boost for a specific interface and PID:
-.PP
-.RS
-.nf
-steam\-net\-boost on \-\-iface eth0 \-\-pid 12345
-.fi
-.RE
+.BI \-\-profile " PROF"
+Game profile: \fBcompetitive\-fps\fR, \fBmmo\-coop\-extraction\fR,
+\fBvr\-lan\-stream\fR, \fBsingleplayer\-offline\fR, or \fBoff\fR.
+.TP
+.BI \-\-dscp " DSCP"
+Authoritative DSCP codepoint: \fBef\fR, \fBaf41\fR, \fBcs1\fR, or \fBnone\fR.
+.TP
+.BI \-\-cgroup " PATH"
+Relative cgroupv2 path under \fI/sys/fs/cgroup\fR (no leading slash).
+.TP
+.BI \-\-wan\-up " KBIT"
+WAN egress CAKE bandwidth in Kbit for \fBapply\fR.
+.TP
+.BI \-\-wan\-down " KBIT"
+Optional WAN ingress IFB CAKE bandwidth in Kbit (\fB0\fR disables IFB).
+.TP
+.BI \-\-rtt " MS"
+CAKE regional RTT target in milliseconds (default: 40).
+.TP
+.BI \-\-framing " TYPE"
+Link framing: \fBdocsis\fR, \fBpppoe\-ptm\fR, \fBethernet\fR, or \fBfiber\fR.
+.TP
+.BI \-\-ack\-filter " MODE"
+ACK filter policy: \fBauto\fR, \fBon\fR, or \fBoff\fR.
+.TP
+.BI \-\-lan\-rate " MBIT"
+Unthrottled HTB class 1:10 LAN/WiVRn bypass ceiling in Mbit (default: 1000).
+.TP
+.B \-\-dry\-run
+Print the exact \fBtc\fR/\fBnft\fR/\fBsysctl\fR plan without modifying host state.
 .SH SEE ALSO
-.BR steam-auto-run (1),
-.BR tc (8),
+.BR sap (1),
+.BR tc-cake (8),
+.BR nft (8),
 .BR ethtool (8)

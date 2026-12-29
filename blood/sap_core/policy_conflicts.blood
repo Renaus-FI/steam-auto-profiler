@@ -114,6 +114,12 @@ pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
         rdna4: m.gpu_is_rdna4
         sched_ext: m.sched_ext_ops.clone()
         game_performance: if m.game_performance_available { 1u8 } else { 0u8 }
+        use_net_opt: true
+        net_profile: "vr-lan-stream"
+        net_dscp: "af41"
+        net_cake_tin: "lan-bypass+video-tin3"
+        net_reason: "VR session protects unthrottled 1Gbps+ LAN/WiVRn bypass + AF41 WAN"
+        net_protect_lan_vr: true
     }
     let env: Vec<EnvPair> = []
     let unset: Vec<str> = [

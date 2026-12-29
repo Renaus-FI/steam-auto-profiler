@@ -96,6 +96,10 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
     let rcmd = take_pending_command(mut state)
     assert rcmd is .UpdateRules
 
+    let _ = update(mut state, .RequestNetProbe)
+    let ncmd = take_pending_command(mut state)
+    assert ncmd is .NetProbe
+
     let _ = update(mut state, .SelectTab(.Telemetry))
     app.draw { mut v => draw(state, mut v) }
     assert app.contains("Launches: 0 total")

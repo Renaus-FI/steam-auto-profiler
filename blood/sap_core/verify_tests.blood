@@ -941,3 +941,191 @@ priv fn budgeted_resolve_once() -> bool {
 test "budget: hot-path policy resolve fits step budget" {
     assert budgeted_resolve_once()
 }
+
+// === Model 4: Exhaustive SAP Net Engine DSCP / CAKE Tin & LAN-Bypass Safety ===
+
+@derive(Copy, Eq, Ord, Hash)
+struct NetModelState {
+    tag: u8
+    low_ul: bool
+    is_coop: bool
+    is_vr: bool
+    is_sp: bool
+    sym_link: bool
+    shaped_healthy: bool
+    noisy_bg: bool
+}
+
+@derive(Copy, Eq, Ord, Hash)
+enum NetAct {
+    FpsHighUl
+    FpsLowUl
+    CoopHighUl
+    VrLan
+    Singleplayer
+    SymmetricFiber
+    ShapedHealthyNoRatchet
+    NoisyBackgroundKeepCaps
+}
+
+@derive(Copy)
+struct NetPolicyModel {
+    plant_cs4_trap: bool = false
+    plant_voice_starve: bool = false
+    plant_vr_bypass_drop: bool = false
+    plant_sym_ack_filter: bool = false
+    plant_ratchet_bug: bool = false
+    plant_noisy_shrink_bug: bool = false
+}
+
+impl verify.Named<NetAct> for NetPolicyModel {
+    fn action_name(_m: Self, a: NetAct) -> str {
+        match a {
+            .FpsHighUl => "fps_high_ul"
+            .FpsLowUl => "fps_low_ul"
+            .CoopHighUl => "coop_high_ul"
+            .VrLan => "vr_lan"
+            .Singleplayer => "singleplayer"
+            .SymmetricFiber => "symmetric_fiber"
+            .ShapedHealthyNoRatchet => "shaped_healthy_no_ratchet"
+            .NoisyBackgroundKeepCaps => "noisy_background_keep_caps"
+        }
+    }
+}
+
+impl verify.Model<NetModelState, NetAct> for NetPolicyModel {
+    fn init(_m: Self, mut out: Vec<NetModelState>) {
+        out.push(NetModelState { tag: 0, low_ul: false, is_coop: false, is_vr: false, is_sp: false, sym_link: false, shaped_healthy: false, noisy_bg: false })
+    }
+    fn actions(_m: Self, s: NetModelState, mut out: Vec<NetAct>) {
+        if s.tag == 0 {
+            out.push(.FpsHighUl)
+            out.push(.FpsLowUl)
+            out.push(.CoopHighUl)
+            out.push(.VrLan)
+            out.push(.Singleplayer)
+            out.push(.SymmetricFiber)
+            out.push(.ShapedHealthyNoRatchet)
+            out.push(.NoisyBackgroundKeepCaps)
+        }
+    }
+    fn step(_m: Self, _s: NetModelState, a: NetAct) -> Option<NetModelState> {
+        match a {
+            .FpsHighUl => .Some(NetModelState { tag: 1, low_ul: false, is_coop: false, is_vr: false, is_sp: false, sym_link: false, shaped_healthy: false, noisy_bg: false })
+            .FpsLowUl => .Some(NetModelState { tag: 1, low_ul: true, is_coop: false, is_vr: false, is_sp: false, sym_link: false, shaped_healthy: false, noisy_bg: false })
+            .CoopHighUl => .Some(NetModelState { tag: 1, low_ul: false, is_coop: true, is_vr: false, is_sp: false, sym_link: false, shaped_healthy: false, noisy_bg: false })
+            .VrLan => .Some(NetModelState { tag: 1, low_ul: false, is_coop: false, is_vr: true, is_sp: false, sym_link: false, shaped_healthy: false, noisy_bg: false })
+            .Singleplayer => .Some(NetModelState { tag: 1, low_ul: false, is_coop: false, is_vr: false, is_sp: true, sym_link: false, shaped_healthy: false, noisy_bg: false })
+            .SymmetricFiber => .Some(NetModelState { tag: 1, low_ul: false, is_coop: false, is_vr: false, is_sp: false, sym_link: true, shaped_healthy: false, noisy_bg: false })
+            .ShapedHealthyNoRatchet => .Some(NetModelState { tag: 1, low_ul: false, is_coop: false, is_vr: false, is_sp: false, sym_link: false, shaped_healthy: true, noisy_bg: false })
+            .NoisyBackgroundKeepCaps => .Some(NetModelState { tag: 1, low_ul: false, is_coop: false, is_vr: false, is_sp: false, sym_link: false, shaped_healthy: false, noisy_bg: true })
+        }
+    }
+    fn check(m: Self, s: NetModelState, mut broken: Vec<verify.FailureId>) {
+        if s.tag != 1 { return }
+        if s.shaped_healthy {
+            let cal = plan_cake_calibration(NetProbeReport {
+                iface: "eth0", link_speed_mbps: 1000, link_type: "docsis"
+                active_shaper_rate_mbps: 35.083, active_ingress_shaper_rate_mbps: 102.936
+                bg_rx_mbps: 0.2, bg_tx_mbps: 0.1
+                dl_mbps: 101.56, ul_mbps: 34.94, idle_baseline_ms: 8.9
+                dl_bloat_delta_ms: 9.0, ul_bloat_delta_ms: 8.0
+            })
+            if m.plant_ratchet_bug { cal.egress_kbit = 30800 }
+            if cal.egress_kbit < 35083 || !cal.ingress_enabled || cal.ingress_kbit < 102936 {
+                broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("calibration_ratchet_down")))
+            }
+            return
+        }
+        if s.noisy_bg {
+            let cal = plan_cake_calibration(NetProbeReport {
+                iface: "eth0", link_speed_mbps: 1000, link_type: "docsis"
+                active_shaper_rate_mbps: 35.083, active_ingress_shaper_rate_mbps: 102.936
+                bg_rx_mbps: 0.2, bg_tx_mbps: 32.3
+                dl_mbps: 101.56, ul_mbps: 34.94, idle_baseline_ms: 6.5
+                dl_bloat_delta_ms: 25.0, ul_bloat_delta_ms: 26.0
+            })
+            if m.plant_noisy_shrink_bug { cal.egress_kbit = 30800 }
+            if !cal.noisy_probe || cal.egress_kbit < 35083 || !cal.ingress_enabled || cal.ingress_kbit < 102936 {
+                broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("noisy_probe_shrunk_caps")))
+            }
+            return
+        }
+        let reg = default_rules()
+        if s.sym_link {
+            let cal = plan_cake_calibration(NetProbeReport {
+                iface: "eth0", link_speed_mbps: 1000, link_type: "fiber"
+                dl_mbps: 900.0, ul_mbps: 900.0, idle_baseline_ms: 4.0
+                dl_bloat_delta_ms: 3.0, ul_bloat_delta_ms: 4.0
+            })
+            if m.plant_sym_ack_filter { cal.ack_filter = true }
+            if cal.ack_filter {
+                broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("symmetric_ack_filter_enabled")))
+            }
+            if cal.lan_bypass_mbps < 1000 {
+                broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("lan_bypass_throttled")))
+            }
+            return
+        }
+        let ul = if s.low_ul { 6.0 } else { 33.0 }
+        let gf = if s.is_coop {
+            GameFacts { appid: "553850", name: "HELLDIVERS 2", has_anticheat_files: true, game_class: .CompetitiveAnticheat }
+        } else if s.is_vr {
+            GameFacts { appid: "546560", name: "Half-Life: Alyx", is_vr: true, game_class: .Vr }
+        } else if s.is_sp {
+            GameFacts { appid: "1091500", name: "Cyberpunk 2077", game_class: .NativeFsr4 }
+        } else {
+            GameFacts { appid: "594650", name: "Hunt: Showdown 1896", has_anticheat_files: true, game_class: .CompetitiveAnticheat }
+        }
+        let d = resolve_net_decision(reg, gf, ProfileOverrides {}, ul, s.is_vr)
+        if m.plant_cs4_trap && s.is_coop { d.dscp = "cs4" }
+        if m.plant_voice_starve && s.low_ul { d.dscp = "ef" }
+        if m.plant_vr_bypass_drop && s.is_vr { d.protect_lan_vr = false }
+
+        if s.is_coop && d.dscp != "af41" {
+            broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("coop_must_use_af41_video_tin")))
+        }
+        if s.low_ul && d.dscp == "ef" {
+            broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("voice_tin_starvation_low_ul")))
+        }
+        if s.is_vr && !d.protect_lan_vr {
+            broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("vr_lan_bypass_unprotected")))
+        }
+        if s.is_sp && d.boost_active {
+            broken.push(verify.FailureId.invariant("net", verify.FailureKind.Custom("singleplayer_boost_overhead")))
+        }
+    }
+}
+
+test "verify: net policy invariants and mutation gates catch DSCP/CAKE/LAN-bypass bugs" {
+    let _ = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel {}).explore(.{ name: "net_safety", deadlock: false })
+    let m_cs4 = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel { plant_cs4_trap: true }).try_explore(.{ name: "net_safety", deadlock: false }).verdict
+    let m_starve = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel { plant_voice_starve: true }).try_explore(.{ name: "net_safety", deadlock: false }).verdict
+    let m_vr = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel { plant_vr_bypass_drop: true }).try_explore(.{ name: "net_safety", deadlock: false }).verdict
+    let m_ack = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel { plant_sym_ack_filter: true }).try_explore(.{ name: "net_safety", deadlock: false }).verdict
+    let m_ratchet = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel { plant_ratchet_bug: true }).try_explore(.{ name: "net_safety", deadlock: false }).verdict
+    let m_noisy = verify.spec<NetPolicyModel, NetModelState, NetAct>(NetPolicyModel { plant_noisy_shrink_bug: true }).try_explore(.{ name: "net_safety", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_cs4_voice_trap", m_cs4, op: .Some("net"), kind: .Some(.Custom("coop_must_use_af41_video_tin"))),
+        verify.breaks("planted_voice_tin_starvation", m_starve, op: .Some("net"), kind: .Some(.Custom("voice_tin_starvation_low_ul"))),
+        verify.breaks("planted_vr_bypass_drop", m_vr, op: .Some("net"), kind: .Some(.Custom("vr_lan_bypass_unprotected"))),
+        verify.breaks("planted_sym_ack_filter", m_ack, op: .Some("net"), kind: .Some(.Custom("symmetric_ack_filter_enabled"))),
+        verify.breaks("planted_calibration_ratchet", m_ratchet, op: .Some("net"), kind: .Some(.Custom("calibration_ratchet_down"))),
+        verify.breaks("planted_noisy_probe_shrink", m_noisy, op: .Some("net"), kind: .Some(.Custom("noisy_probe_shrunk_caps"))),
+    ])
+}
+
+test "property: bufferbloat grade and gaming stability score stay bounded and monotonic" {
+    verify.property(seed: 4099, trials: 120) { mut t =>
+        let base_dl = t.uint_span(0, 60).to_f64()
+        let base_ul = t.uint_span(0, 60).to_f64()
+        let extra = t.uint_span(0, 80).to_f64()
+        let jitter = t.uint_span(0, 25).to_f64()
+        let loss = t.uint_span(0, 5).to_f64()
+        let s_lo = compute_gaming_stability_score(jitter, base_dl, base_ul, loss, 2.0)
+        let s_hi = compute_gaming_stability_score(jitter, base_dl + extra, base_ul + extra, loss, 2.0)
+        let g = compute_bufferbloat_grade(base_dl, base_ul, loss)
+        let g_ok = g == "A+" || g == "A" || g == "B" || g == "C" || g == "D" || g == "F"
+        s_lo <= 100u8 && s_hi <= 100u8 && s_hi <= s_lo && g_ok
+    }
+}

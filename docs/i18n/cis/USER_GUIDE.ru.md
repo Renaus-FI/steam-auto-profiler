@@ -114,6 +114,20 @@ sap --validate-rules share/rules.json schemas/rules.schema.json
 
 ---
 
+## SAP Net Engine (автопрофилирование сети, Bufferbloat и cgroupv2 DSCP QoS)
+
+```bash
+sap net probe [--quick|--full] [--skip-if-gaming] [--json]  # Замер DL/UL Мбит/с, RTT без/под нагрузкой, оценки A+..F и DNS
+sap net status [--json]                                       # Статус NIC, тинов HTB+CAKE, обхода LAN/WiVRn, sysctl и helper
+sap net apply [--auto|--dry-run] [--no-ifb] [--json]          # Применение откалиброванного HTB+CAKE (+ опц. IFB ingress)
+sap net calibrate [--quick|--full] [--apply|--dry-run]        # Профилирование + расчёт/применение параметров CAKE
+sap net explain <APPID> [--json]                              # Объяснение NET_PROFILE, DSCP и тина CAKE diffserv4
+```
+
+- Использует нативную таблицу `nftables` (`inet sap_net_qos`, `socket cgroupv2`) через `systemd-run --user --scope` без `LD_PRELOAD`, без вмешательства в `ufw` и с полной совместимостью с античитами.
+- **Корректная карта тинов CAKE `diffserv4`:** в ядре Linux `CS4`/`CS5` попадают в **Voice (25%)**, а не в Video. Поэтому SAP назначает `AF41` (**Video, 50%**) для `mmo-coop-extraction` и каналов с низким/неоткалиброванным исходящим потоком, оставляет `EF` (**Voice, 25%**) для `competitive-fps` при исходящей скорости `>= 12 Мбит/с`, и переводит фоновые загрузки в `CS1` (**Bulk, 6.25%**).
+- Переопределение для игры: `NET_PROFILE=auto|competitive-fps|mmo-coop-extraction|vr-lan-stream|singleplayer-offline|off` (либо переключатель в `sap tui` / `sap-gui`).
+
 ## Миграция с v3.1.0 (последний релиз с Python)
 
 Состояние v3.1.0 навсегда сохранено в ветке `archive/v3.1-last-python` (тег `v3.1-last-python`). Существующие параметры `steam-auto-run %command%` и `vr-run %command%` продолжают работать через симлинки. Чтобы перейти на `sap run %command%` и `sap vr %command%`, закройте Steam и выполните:

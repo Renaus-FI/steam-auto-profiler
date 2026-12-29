@@ -1,0 +1,448 @@
+namespace sap
+
+// `sap net <probe|status|apply|calibrate|explain>` and zero-PoolTasks `_net-scope-exec` wrapper.
+
+priv fn print_net_help() needs { std.sys.Stdio } {
+    let msg = """
+Usage:
+  sap net probe [--quick|--full] [--skip-if-gaming] [--json]
+  sap net status [--json]
+  sap net apply [--auto|--dry-run] [--no-ifb] [--json]
+  sap net calibrate [--quick|--full] [--apply|--dry-run] [--no-ifb] [--json]
+  sap net explain <APPID> [--json]
+
+Subcommands:
+  probe      Measure live DL/UL Mbps, idle vs loaded RTT, bufferbloat grade & DNS latency
+  status     Show NIC, qdisc, CAKE diffserv4 tins, LAN/WiVRn bypass, sysctl & sudoers readiness
+  apply      Apply calibrated HTB+CAKE (plus optional IFB ingress) via steam-net-boost
+  calibrate  Run probe and compute/apply calibrated CAKE parameters
+  explain    Explain per-game network QoS profile, DSCP codepoint, and CAKE tin assignment
+
+Options:
+  --quick            Shorter probe window (4s DL / 4s UL)
+  --full             Full sustained probe window (7s DL / 7s UL)
+  --skip-if-gaming   Skip active probing if Wine/Proton game is currently running
+  --auto             Apply latest calibrated plan from machine.db
+  --apply            Apply newly calibrated plan via sudo -n /usr/local/bin/steam-net-boost
+  --dry-run          Print calibrated tc/nft/sysctl commands without modifying system state
+  --no-ifb           Keep egress-only CAKE without IFB ingress shaping
+  --json             Emit structured JSON output
+  -h, --help         Show this help message
+"""
+    write_stdout("${msg}\n")
+}
+
+priv fn find_net_boost_helper(paths: sap_probe.HostPaths) -> (str, bool) needs { std.sys.Fs } {
+    if std.sys.Fs.exists("/usr/local/bin/steam-net-boost") catch { _ => false } {
+        return ("/usr/local/bin/steam-net-boost", true)
+    }
+    let user_helper = "${paths.home}/.local/bin/steam-net-boost"
+    if std.sys.Fs.exists(user_helper) catch { _ => false } {
+        return (user_helper, false)
+    }
+    ("./bin/steam-net-boost", false)
+}
+
+priv fn run_dry_net_boost_with_fallback(
+    paths: sap_probe.HostPaths,
+    primary_helper: str,
+    h_args: [str],
+) -> str needs { std.sys.Fs, std.sys.Process } {
+    let candidates: Vec<str> = [primary_helper.clone()]
+    let user_helper = "${paths.home}/.local/bin/steam-net-boost"
+    if user_helper != primary_helper && (std.sys.Fs.exists(user_helper) catch { _ => false }) {
+        candidates.push(user_helper)
+    }
+    let repo_helper = "./bin/steam-net-boost"
+    if repo_helper != primary_helper && (std.sys.Fs.exists(repo_helper) catch { _ => false }) {
+        candidates.push(repo_helper)
+    }
+    for ci in 0..candidates.len() {
+        let out = sap_probe.run_cmd_capture(candidates[ci], h_args, 10)
+        if !out.trim().is_empty() {
+            return out
+        }
+    }
+    ""
+}
+
+priv fn run_boost_args(plan: sap_core.CakeCalibrationPlan, no_ifb: bool, dry_run: bool) -> Vec<str> {
+    let args: Vec<str> = [
+        "apply",
+        "--iface", plan.iface.clone(),
+        "--wan-up", "${plan.egress_kbit}",
+        "--wan-down", "${if no_ifb || !plan.ingress_enabled { 0u64 } else { plan.ingress_kbit }}",
+        "--rtt", "${plan.rtt_ms}",
+        "--framing", plan.framing.clone(),
+        "--ack-filter", if plan.ack_filter { "on" } else { "off" },
+        "--lan-rate", "${plan.lan_bypass_mbps}",
+    ]
+    if dry_run {
+        args.push("--dry-run")
+    }
+    args
+}
+
+priv fn format_net_probe_text(p: sap_core.NetProbeReport, cal: sap_core.CakeCalibrationPlan) -> str {
+    let out = "=== SAP Net Engine — Live Internet & Bufferbloat Probe ===\n"
+    out.push("  Interface:        ${p.iface} (driver=${p.driver}, link=${p.link_speed_mbps}Mbps, type=${p.link_type})\n")
+    out.push("  Gateway:          ${p.gateway} (idle avg=${sap_core.fmt_2dp(p.idle_gw.avg_ms)}ms, loss=${sap_core.fmt_1dp(p.idle_gw.loss_pct)}%)\n")
+    out.push("  Active qdisc:     ${p.active_qdisc}${if p.active_shaper_rate_mbps > 0.0 { " (${sap_core.fmt_1dp(p.active_shaper_rate_mbps)} Mbps egress cap)" } else { "" }}${if p.active_ingress_shaper_rate_mbps > 0.0 { " | ifb0=${sap_core.fmt_1dp(p.active_ingress_shaper_rate_mbps)} Mbps" } else { "" }}\n")
+    out.push("  Background rate:  RX=${sap_core.fmt_2dp(p.bg_rx_mbps)} Mbps | TX=${sap_core.fmt_2dp(p.bg_tx_mbps)} Mbps\n")
+    out.push("  Idle 1.1.1.1:     min=${sap_core.fmt_2dp(p.idle_primary.min_ms)}ms p50=${sap_core.fmt_2dp(p.idle_primary.p50_ms)}ms p95=${sap_core.fmt_2dp(p.idle_primary.p95_ms)}ms p99=${sap_core.fmt_2dp(p.idle_primary.p99_ms)}ms mdev=${sap_core.fmt_2dp(p.idle_primary.mdev_ms)}ms loss=${sap_core.fmt_1dp(p.idle_primary.loss_pct)}%\n")
+    out.push("  Baseline ref:     ${sap_core.fmt_2dp(p.idle_baseline_ms)}ms [${p.idle_baseline_source}]\n")
+    out.push("  DNS latency:      cached=${sap_core.fmt_1dp(p.dns_cached_ms)}ms | uncached=${sap_core.fmt_1dp(p.dns_uncached_ms)}ms (${p.dns_server})\n")
+    out.push("  Download load:    ${sap_core.fmt_2dp(p.dl_mbps)} Mbps | p50=${sap_core.fmt_2dp(p.dl_loaded.p50_ms)}ms p95=${sap_core.fmt_2dp(p.dl_loaded.p95_ms)}ms p99=${sap_core.fmt_2dp(p.dl_loaded.p99_ms)}ms | bloat=+${sap_core.fmt_1dp(p.dl_bloat_delta_ms)}ms\n")
+    out.push("  Upload load:      ${sap_core.fmt_2dp(p.ul_mbps)} Mbps | p50=${sap_core.fmt_2dp(p.ul_loaded.p50_ms)}ms p95=${sap_core.fmt_2dp(p.ul_loaded.p95_ms)}ms p99=${sap_core.fmt_2dp(p.ul_loaded.p99_ms)}ms | bloat=+${sap_core.fmt_1dp(p.ul_bloat_delta_ms)}ms\n")
+    out.push("  Bufferbloat:      Grade ${p.bufferbloat_grade} | Gaming Stability Score: ${p.stability_score}/100\n")
+    out.push("\n--- Recommended CAKE Calibration${if cal.noisy_probe { " [NOISY PROBE — kept existing caps]" } else { "" }} ---\n")
+    out.push("  Egress 1:20:      ${cal.egress_kbit} Kbit (${sap_core.fmt_1dp(cal.egress_kbit.to_f64() / 1000.0)} Mbps) | ${cal.framing} (overhead ${cal.overhead}, mpu ${cal.mpu}) | rtt ${cal.rtt_ms}ms | ack-filter=${cal.ack_filter}\n")
+    out.push("  Ingress IFB:      enabled=${cal.ingress_enabled} (${cal.ingress_kbit} Kbit)\n")
+    out.push("  LAN Bypass 1:10:  ${cal.lan_bypass_mbps} Mbit (unthrottled; WiVRn active=${p.wivrn_active})\n")
+    out.push("  Tin Budgets:      Voice(25%)=${cal.voice_tin_kbit}K | Video(50%)=${cal.video_tin_kbit}K | Bulk(6.25%)=${cal.bulk_tin_kbit}K\n")
+    for i in 0..cal.rationale.len() {
+        out.push("  - ${cal.rationale[i]}\n")
+    }
+    if !p.recommendations.is_empty() {
+        out.push("\n--- Findings & Actions ---\n")
+        for i in 0..p.recommendations.len() {
+            out.push("  * ${p.recommendations[i]}\n")
+        }
+    }
+    out
+}
+
+priv fn format_net_status_text(s: sap_probe.NetStatusSnapshot, last_opt: Option<sap_db.NetProbeRow>) -> str {
+    let out = "=== SAP Net Engine — Live Status ===\n"
+    out.push("  Interface:        ${s.iface} (${s.link_speed_mbps}Mbps ${s.duplex}) | driver=${s.driver} fw=${s.firmware}\n")
+    out.push("  NIC Health:       EEE=${s.eee_state} | rings RX=${s.ring_rx_cur}/${s.ring_rx_max} TX=${s.ring_tx_cur}/${s.ring_tx_max} | coalescing=${s.coalescing_supported}\n")
+    out.push("  Errors / IRQs:    tx_err=${s.tx_errors} rx_err=${s.rx_errors} rx_miss=${s.rx_missed} | IRQs=${std.text.join(s.irq_numbers, ",")}\n")
+    out.push("  Qdisc / Shaper:   root=${s.root_qdisc} | wan_cap=${sap_core.fmt_1dp(s.active_shaper_rate_mbps)} Mbps | IFB0=${s.ifb_present}${if s.active_ingress_shaper_rate_mbps > 0.0 { " (${sap_core.fmt_1dp(s.active_ingress_shaper_rate_mbps)} Mbps)" } else { "" }} | link_type=${s.link_type}\n")
+    out.push("  LAN/WiVRn Bypass: egress_ok=${s.lan_bypass_ok} (${s.lan_bypass_rate}, ${s.lan_bypass_filter}) | ingress_bypass=${s.ingress_lan_bypass_ok} | WiVRn=${s.wivrn_active}\n")
+    out.push("  Services:         wan-cake-shaper=${s.wan_cake_service} | bpftune=${s.bpftune_service} (${std.text.join(s.bpftune_tuners, ",")})\n")
+    out.push("  Sysctl:           cc=${s.tcp_cc} qdisc=${s.default_qdisc} notsent_lowat=${s.tcp_notsent_lowat} ecn=${s.tcp_ecn} ts=${s.tcp_timestamps} sack=${s.tcp_sack} winscale=${s.tcp_window_scaling}\n")
+    out.push("  DNS:              ${s.dns_server} (DoT=${s.dns_dot_enabled})\n")
+    out.push("  Helper Ready:     sudo_ok=${s.sudo_net_boost_ok} | ${s.sudo_net_boost_status}\n")
+    out.push("  Live Rate:        RX=${sap_core.fmt_2dp(s.bg_rx_mbps)} Mbps | TX=${sap_core.fmt_2dp(s.bg_tx_mbps)} Mbps\n")
+    if !s.cake_tins.is_empty() {
+        out.push("\n--- CAKE Tin Statistics ---\n")
+        for i in 0..s.cake_tins.len() {
+            let t = s.cake_tins[i]
+            out.push("  ${t.name}: thresh=${t.thresh} pk_delay=${t.pk_delay} av_delay=${t.av_delay} pkts=${t.pkts} drops=${t.drops} marks=${t.marks} ack_drop=${t.ack_drops}\n")
+        }
+    }
+    if last_opt is .Some(lp) {
+        out.push("\n--- Latest Stored Probe (machine.db) ---\n")
+        out.push("  DL=${sap_core.fmt_1dp(lp.dl_mbps)} Mbps | UL=${sap_core.fmt_1dp(lp.ul_mbps)} Mbps | Idle=${sap_core.fmt_1dp(lp.idle_baseline_ms)}ms | DL+=${sap_core.fmt_1dp(lp.dl_bloat_delta_ms)}ms | UL+=${sap_core.fmt_1dp(lp.ul_bloat_delta_ms)}ms | Grade=${lp.bufferbloat_grade} (${lp.stability_score}/100)\n")
+    }
+    out
+}
+
+priv fn persist_probe_and_plan(paths: sap_probe.HostPaths, p: sap_core.NetProbeReport, cal: sap_core.CakeCalibrationPlan, applied: bool) needs { std.sys.Fs, std.sys.Clock } {
+    ensure_parent_dir(paths.db_path)
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let _ = sap_db.record_net_probe(p)?
+            let now_s = sap_db.now_unix_s()
+            sap_db.upsert_net_shaper_state(cal, applied, now_s)?
+            // Keep MachineFacts synchronized when present.
+            if (sap_db.load_machine_facts()?) is .Some(mf) {
+                mf.net_iface = p.iface.clone()
+                mf.net_driver = p.driver.clone()
+                mf.net_qdisc = p.active_qdisc.clone()
+                mf.net_calibrated_dl_mbps = p.dl_mbps
+                mf.net_calibrated_ul_mbps = p.ul_mbps
+                mf.net_idle_rtt_ms = p.idle_baseline_ms
+                mf.net_bloat_grade = p.bufferbloat_grade.clone()
+                mf.net_stability_score = p.stability_score
+                sap_db.save_machine_facts(mf, now_s)?
+            }
+            sap_db.invalidate_warm_cache(paths.db_path)
+            true
+        }
+    }
+}
+
+priv fn load_latest_probe_ro(paths: sap_probe.HostPaths) -> Option<sap_db.NetProbeRow> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Option<sap_db.NetProbeRow> = .None
+    let _ = try {
+        provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            out = sap_db.latest_net_probe()?
+            true
+        }
+    }
+    out
+}
+
+pub fn cmd_net(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let action = if args.len() > 0 { args[0].clone() } else { "status" }
+    if action == "--help" || action == "-h" || action == "help" {
+        print_net_help()
+        return 0
+    }
+    let full: bool = false
+    let skip_if_gaming: bool = false
+    let want_json: bool = false
+    let dry_run: bool = false
+    let do_apply: bool = false
+    let no_ifb: bool = false
+    let appid_arg = ""
+    let i: u64 = 1
+    while i < args.len() {
+        match args[i] {
+            "--help" | "-h" => { print_net_help(); return 0 }
+            "--full" => full = true
+            "--quick" => full = false
+            "--skip-if-gaming" => skip_if_gaming = true
+            "--json" => want_json = true
+            "--dry-run" => dry_run = true
+            "--auto" | "--apply" => do_apply = true
+            "--no-ifb" => no_ifb = true
+            other => {
+                if action == "explain" && appid_arg.is_empty() {
+                    appid_arg = sap_core.normalize_appid(other)
+                }
+            }
+        }
+        i += 1
+    }
+
+    match action {
+        "status" => {
+            let snap = sap_probe.probe_net_status(paths)
+            let last_opt = load_latest_probe_ro(paths)
+            if want_json {
+                let last_json = match last_opt { .Some(lp) => std.json.encode(lp), .None => "null" }
+                write_stdout("{\"status\": ${std.json.encode(snap)}, \"latest_probe\": ${last_json}}\n")
+            } else {
+                write_stdout(format_net_status_text(snap, last_opt))
+            }
+            0
+        }
+        "probe" | "calibrate" => {
+            if skip_if_gaming && sap_probe.is_wine_game_running() {
+                if want_json {
+                    write_stdout("{\"skipped\": true, \"reason\": \"game_running\"}\n")
+                } else {
+                    write_stdout("Skipped network probe: game/wineserver is currently running.\n")
+                }
+                return 0
+            }
+            let rep = sap_probe.run_live_net_probe(paths, full)
+            let cal = sap_core.plan_cake_calibration(rep)
+            let applied = false
+            let apply_out = ""
+            if action == "calibrate" && (do_apply || dry_run) {
+                let (helper, is_sys) = find_net_boost_helper(paths)
+                let h_args = run_boost_args(cal, no_ifb, dry_run || !is_sys)
+                if !dry_run && is_sys {
+                    let s_args: Vec<str> = ["-n", helper]
+                    for ai in 0..h_args.len() { s_args.push(h_args[ai].clone()) }
+                    let cmd = std.sys.command("sudo")
+                    for ai in 0..s_args.len() { std.sys.arg(mut cmd, s_args[ai]) }
+                    std.sys.timeout(mut cmd, 20 * 1000000000)
+                    match (try std.sys.Process.run_status(cmd)) {
+                        .Ok(out) => {
+                            apply_out = "${out.stdout}${out.stderr}"
+                            applied = match out.status { .Code { code } => code == 0, _ => false }
+                        }
+                        .Err(e) => {
+                            apply_out = "$e"
+                            applied = false
+                        }
+                    }
+                } else {
+                    apply_out = run_dry_net_boost_with_fallback(paths, helper, h_args.view_of())
+                }
+            }
+            persist_probe_and_plan(paths, rep, cal, applied)
+            if want_json {
+                write_stdout("{\"probe\": ${std.json.encode(rep)}, \"calibration\": ${std.json.encode(cal)}, \"applied\": ${if applied { "true" } else { "false" }}, \"apply_output\": ${std.json.encode(apply_out)}}\n")
+            } else {
+                write_stdout(format_net_probe_text(rep, cal))
+                if !apply_out.is_empty() {
+                    write_stdout("\n--- Helper Plan / Output ---\n${apply_out}")
+                    if !apply_out.ends_with("\n") { write_stdout("\n") }
+                }
+            }
+            0
+        }
+        "apply" => {
+            let eff_dry = dry_run || !do_apply
+            let snap = sap_probe.probe_net_status(paths)
+            let last_opt = load_latest_probe_ro(paths)
+            let probe_for_plan = match last_opt {
+                .Some(lp) => (try std.json.decode<sap_core.NetProbeReport>(lp.report_json)).ok() ?? sap_core.NetProbeReport {
+                    iface: snap.iface.clone(), link_speed_mbps: snap.link_speed_mbps, link_type: snap.link_type.clone(),
+                    active_shaper_rate_mbps: snap.active_shaper_rate_mbps, dl_mbps: lp.dl_mbps, ul_mbps: lp.ul_mbps,
+                    idle_baseline_ms: lp.idle_baseline_ms, dl_bloat_delta_ms: lp.dl_bloat_delta_ms, ul_bloat_delta_ms: lp.ul_bloat_delta_ms,
+                    lan_subnets: snap.lan_subnets.clone(),
+                }
+                .None => sap_core.NetProbeReport {
+                    iface: snap.iface.clone()
+                    link_speed_mbps: if snap.link_speed_mbps > 0 { snap.link_speed_mbps } else { 1000u64 }
+                    link_type: snap.link_type.clone()
+                    active_shaper_rate_mbps: snap.active_shaper_rate_mbps
+                    dl_mbps: if snap.active_shaper_rate_mbps > 0.0 { snap.active_shaper_rate_mbps * 2.8 } else { 100.0 }
+                    ul_mbps: if snap.active_shaper_rate_mbps > 0.0 { snap.active_shaper_rate_mbps * 0.9 } else { 35.0 }
+                    idle_baseline_ms: 10.0
+                    dl_bloat_delta_ms: 20.0
+                    ul_bloat_delta_ms: 25.0
+                    lan_subnets: snap.lan_subnets.clone()
+                }
+            }
+            if probe_for_plan.iface.is_empty() { probe_for_plan.iface = snap.iface.clone() }
+            if snap.active_shaper_rate_mbps > 0.0 { probe_for_plan.active_shaper_rate_mbps = snap.active_shaper_rate_mbps }
+            if snap.active_ingress_shaper_rate_mbps > 0.0 { probe_for_plan.active_ingress_shaper_rate_mbps = snap.active_ingress_shaper_rate_mbps }
+            let cal = sap_core.plan_cake_calibration(probe_for_plan)
+            let (helper, is_sys) = find_net_boost_helper(paths)
+            let h_args = run_boost_args(cal, no_ifb, eff_dry)
+            let cmd_out = ""
+            let applied = false
+            if eff_dry {
+                cmd_out = run_dry_net_boost_with_fallback(paths, helper, h_args.view_of())
+            } else if is_sys && snap.sudo_net_boost_ok {
+                let s_args: Vec<str> = ["-n", helper]
+                for ai in 0..h_args.len() { s_args.push(h_args[ai].clone()) }
+                let cmd = std.sys.command("sudo")
+                for ai in 0..s_args.len() { std.sys.arg(mut cmd, s_args[ai]) }
+                std.sys.timeout(mut cmd, 20 * 1000000000)
+                let out = std.sys.Process.run_status(cmd) catch { _ => return 1u8 }
+                cmd_out = "${out.stdout}${out.stderr}"
+                applied = match out.status { .Code { code } => code == 0, _ => false }
+            } else {
+                write_stderr("sap net apply: passwordless sudo for /usr/local/bin/steam-net-boost is not configured; re-run with --dry-run to view the exact plan.")
+                return 1u8
+            }
+            if want_json {
+                write_stdout("{\"calibration\": ${std.json.encode(cal)}, \"dry_run\": ${if eff_dry { "true" } else { "false" }}, \"applied\": ${if applied { "true" } else { "false" }}, \"commands\": ${std.json.encode(cmd_out)}}\n")
+            } else {
+                write_stdout("=== SAP Net Engine — Apply ${if eff_dry { "(dry-run)" } else { "(live)" }} ===\n")
+                write_stdout("  Egress 1:20:  ${cal.egress_kbit} Kbit | ${cal.framing} | rtt ${cal.rtt_ms}ms | ack-filter=${cal.ack_filter}\n")
+                write_stdout("  Ingress IFB:  ${if no_ifb { false } else { cal.ingress_enabled }} (${if no_ifb { 0u64 } else { cal.ingress_kbit }} Kbit)\n")
+                write_stdout("  LAN Bypass:   ${cal.lan_bypass_mbps} Mbit (HTB 1:10 unthrottled)\n\n")
+                write_stdout(cmd_out)
+                if !cmd_out.ends_with("\n") { write_stdout("\n") }
+            }
+            if eff_dry || applied { 0 } else { 1 }
+        }
+        "explain" => {
+            if appid_arg.is_empty() {
+                write_stderr("sap net explain: provide a numeric Steam AppID")
+                return 2
+            }
+            let (mf, gf, _, _) = sap_probe.load_run_context_fast(paths, reg, appid_arg)
+            let ov = sap_probe.load_profile_overrides(paths, appid_arg)
+            let dec = sap_core.resolve_net_decision(reg, gf, ov, mf.net_calibrated_ul_mbps, gf.is_vr || gf.game_class == .Vr)
+            let snap = sap_probe.probe_net_status(paths)
+            let _ = try {
+                provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+                    sap_db.init_schema()?
+                    sap_db.upsert_net_profile(appid_arg, dec, sap_db.now_unix_s())?
+                    true
+                }
+            }
+            if want_json {
+                let dec_json = "{\"profile\": ${std.json.encode(dec.profile.as_str())}, \"profile_source\": ${std.json.encode(dec.profile_source)}, \"dscp\": ${std.json.encode(dec.dscp)}, \"cake_tin\": ${std.json.encode(dec.cake_tin)}, \"boost_active\": ${if dec.boost_active { "true" } else { "false" }}, \"protect_lan_vr\": ${if dec.protect_lan_vr { "true" } else { "false" }}, \"cgroup_slice\": ${std.json.encode(dec.cgroup_slice)}, \"reason\": ${std.json.encode(dec.reason)}}"
+                write_stdout("{\"appid\": ${std.json.encode(appid_arg)}, \"name\": ${std.json.encode(gf.name)}, \"decision\": ${dec_json}, \"calibrated_ul_mbps\": ${mf.net_calibrated_ul_mbps}, \"sudo_ready\": ${if snap.sudo_net_boost_ok { "true" } else { "false" }}, \"lan_bypass_ok\": ${if snap.lan_bypass_ok { "true" } else { "false" }}}\n")
+            } else {
+                write_stdout("=== SAP Net Engine — Explain AppID ${appid_arg} ===\n")
+                write_stdout("  Game:         ${gf.name} (class=${gf.game_class.as_str()})\n")
+                write_stdout("  Net Profile:  ${dec.profile.as_str()} <- ${dec.profile_source}\n")
+                write_stdout("  DSCP / Tin:   ${dec.dscp} / ${dec.cake_tin}\n")
+                write_stdout("  Boost Active: ${dec.boost_active} | Protect LAN/VR: ${dec.protect_lan_vr}\n")
+                write_stdout("  Reason:       ${dec.reason}\n")
+                write_stdout("  Live Ready:   sudo_helper=${snap.sudo_net_boost_ok} | lan_bypass=${snap.lan_bypass_ok} | ul_cal=${sap_core.fmt_1dp(mf.net_calibrated_ul_mbps)} Mbps\n")
+            }
+            0
+        }
+        other => {
+            write_stderr("sap net: unknown subcommand '${other}' (expected probe, status, apply, calibrate, or explain)")
+            2
+        }
+    }
+}
+
+pub fn self_pid_str() -> str needs { std.sys.Fs } {
+    let link = std.sys.Fs.read_link("/proc/self") catch { _ => "0" }
+    sap_core.normalize_appid(link)
+}
+
+priv fn self_cgroup_rel() -> str needs { std.sys.Fs } {
+    let txt = std.sys.Fs.read_text("/proc/self/cgroup") catch { _ => return "" }
+    let lines = txt.split("\n")
+    for raw in move lines {
+        let t = raw.trim()
+        if t.starts_with("0::/") {
+            return t[4..t.len()].trim()
+        }
+    }
+    ""
+}
+
+/// Zero-PoolTasks scoped launcher executed inside `systemd-run --user --scope`.
+/// Acquires cgroupv2 nftables DSCP session via `sudo -n /usr/local/bin/steam-net-boost on`,
+/// guarantees `off` via `defer`, and preserves the exact child exit status (100% fail-open).
+pub fn cmd_net_scope_exec(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let prof = "competitive-fps"
+    let dscp = "af41"
+    let cmd_args: Vec<str> = []
+    let past_sep = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if past_sep {
+            cmd_args.push(a.clone())
+            i += 1
+            continue
+        }
+        match a {
+            "--" => past_sep = true
+            "--profile" if i + 1 < args.len() => { i += 1; prof = args[i].clone() }
+            "--dscp" if i + 1 < args.len() => { i += 1; dscp = args[i].clone() }
+            _ => {
+                cmd_args.push(a.clone())
+                past_sep = true
+            }
+        }
+        i += 1
+    }
+    if cmd_args.is_empty() {
+        write_stderr("sap _net-scope-exec: missing command")
+        return 2
+    }
+    let pid = self_pid_str()
+    let cg = self_cgroup_rel()
+    let (helper, is_sys) = find_net_boost_helper(paths)
+    let activated = false
+    if is_sys && !pid.is_empty() && pid != "0" && !cg.is_empty() && dscp != "none" {
+        let cmd = std.sys.command("sudo")
+        for tok in ["-n", helper.clone(), "on", "--pid", pid.clone(), "--profile", prof, "--dscp", dscp, "--cgroup", cg] {
+            std.sys.arg(mut cmd, tok)
+        }
+        std.sys.timeout(mut cmd, 2 * 1000000000)
+        if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+            activated = match out.status {
+                .Code { code } => code == 0
+                _ => false
+            }
+        }
+    }
+    defer {
+        if activated {
+            let off_cmd = std.sys.command("sudo")
+            for tok in ["-n", helper.clone(), "off", "--pid", pid.clone()] {
+                std.sys.arg(mut off_cmd, tok)
+            }
+            std.sys.timeout(mut off_cmd, 2 * 1000000000)
+            let _ = try std.sys.Process.run_status(off_cmd)
+        }
+    }
+    exec_game_fail_open(paths, cmd_args.view_of(), cmd_args.view_of(), [], [])
+}

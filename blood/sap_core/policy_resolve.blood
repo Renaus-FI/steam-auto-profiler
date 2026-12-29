@@ -384,7 +384,14 @@ pub fn resolve_launch_plan(
     plan.optiscaler = use_optiscaler
     plan.lact_profile = sanitize_lact_profile_name(ov.lact_profile)
     plan.use_auto_save_backup = ov.auto_save_backup == .On && !is_ac && g.save_has_manifest && !use_minimal
-    plan.use_net_opt = resolve_tri(ov.net_opt, is_ac && !is_native)
+    let net_dec = resolve_net_decision(reg, g, ov, m.net_calibrated_ul_mbps, is_vr_title)
+    plan.net_profile = net_dec.profile.as_str()
+    plan.net_dscp = net_dec.dscp.clone()
+    plan.net_cake_tin = net_dec.cake_tin.clone()
+    plan.net_reason = net_dec.reason.clone()
+    plan.net_protect_lan_vr = net_dec.protect_lan_vr
+    plan.use_net_opt = net_dec.boost_active
+    add_trace(mut plan, "net", "NET_PROFILE", plan.net_profile.clone(), net_dec.profile_source, "${net_dec.dscp} / ${net_dec.cake_tin}")
     plan.use_cef_fix = resolve_tri(ov.cef_fix, rule_force_cef)
     plan.use_vulkan_flag = ov.vulkan_flag == .On
     plan.use_prime = ov.prime == .On

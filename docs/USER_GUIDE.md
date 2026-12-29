@@ -117,6 +117,19 @@ sap bench run 1091500 --label-a a --env-a "..." --label-b b --env-b "..." -- ./b
 sap bench history [APPID] [--json] [--limit N]        # Query historical benchmark runs + Welch badges
 ```
 
+### `sap net` (SAP Net Engine — Bufferbloat & cgroupv2 DSCP QoS)
+```bash
+sap net probe [--quick|--full] [--skip-if-gaming] [--json]  # Measure DL/UL Mbps, idle vs loaded RTT, grade & DNS
+sap net status [--json]                                       # Inspect NIC, HTB+CAKE tins, LAN bypass, sysctl & helper
+sap net apply [--auto|--dry-run] [--no-ifb] [--json]          # Apply calibrated HTB+CAKE (optional IFB ingress)
+sap net calibrate [--quick|--full] [--apply|--dry-run]        # Probe + compute/apply optimal framing, RTT & caps
+sap net explain <APPID> [--json]                              # Show resolved NET_PROFILE, DSCP & CAKE diffserv4 tin
+```
+
+- Uses kernel-native `nftables` (`table inet sap_net_qos`, `socket cgroupv2`) inside an isolated user scope (`systemd-run --user --scope`), never touching `ufw`, `LD_PRELOAD`, or anti-cheat invariants.
+- **CAKE `diffserv4` mapping safety:** Linux `sch_cake` places `CS4`/`CS5` inside the 25% **Voice** tin (not Video). SAP strictly assigns `AF41` (Video tin, 50% ceiling) to `mmo-coop-extraction` and low/uncalibrated-upload titles, reserving `EF` (Voice tin, 25%) for `competitive-fps` on calibrated links with `>= 12 Mbps` upload headroom, while demoting bulk background apps to `CS1` (Bulk tin, 6.25%).
+- Override per game via `NET_PROFILE=auto|competitive-fps|mmo-coop-extraction|vr-lan-stream|singleplayer-offline|off` in `~/.config/steam-auto-profiler/profiles/<APPID>.env`, or cycle inside `sap tui` / `sap-gui`.
+
 ### `sap rules`, `sap sync`, `sap clean-prefixes`, `steam-auto-clean-shaders`, `steam-auto-proton-update`
 ```bash
 sap rules update [--check] [--json]                   # ETag-cached upstream rules overlay (schema-validated)

@@ -279,3 +279,46 @@ test "load_warm_bundle_ro warm sidecar caches, invalidates on DB write, and surv
         assert sap_core.parse_recovery_mode("CONSERVATIVE_WAYLAND") == .ConservativeWayland
     }
 }
+
+test "net_probes, net_profiles, and net_shaper_state round-trip without disturbing existing tables" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        upsert_game(sap_core.GameFacts { appid: "594650", name: "Sample Shooter", runtime_target: .Proton, game_class: .CompetitiveAnticheat }, 100)?
+        let probe = sap_core.NetProbeReport {
+            recorded_at: 200
+            iface: "enp0s0"
+            driver: "r8169"
+            link_type: "docsis"
+            dl_mbps: 116.5
+            ul_mbps: 36.2
+            idle_baseline_ms: 8.1
+            idle_primary: sap_core.NetPingStats { target: "1.1.1.1", sent: 20, received: 20, min_ms: 7.3, p50_ms: 8.1, mdev_ms: 1.2 }
+            dl_bloat_delta_ms: 18.0
+            ul_bloat_delta_ms: 9.0
+            dns_uncached_ms: 28.0
+            bufferbloat_grade: "B"
+            stability_score: 88u8
+        }
+        let rid = record_net_probe(probe)?
+        assert rid > 0
+        let latest = latest_net_probe()?
+        assert latest is .Some(lp) && lp.iface == "enp0s0" && lp.bufferbloat_grade == "B" && lp.stability_score == 88
+
+        let dec = sap_core.NetDecision {
+            profile: .CompetitiveFps
+            profile_source: "rules:per_appid_rules.594650"
+            dscp: "ef"
+            cake_tin: "voice-tin4-25pct"
+            boost_active: true
+        }
+        upsert_net_profile("594650", dec, 200)?
+        let loaded_prof = load_net_profile("594650")?
+        assert loaded_prof is .Some(pr) && pr.net_profile == "competitive-fps" && pr.dscp == "ef"
+
+        let cal = sap_core.plan_cake_calibration(probe)
+        upsert_net_shaper_state(cal, false, 200)?
+        let ss = load_net_shaper_state("enp0s0")?
+        assert ss is .Some(sr) && sr.framing == "docsis" && sr.lan_bypass_mbps == 1000 && sr.applied == 0
+        assert (load_game_facts("594650")?) is .Some(_)
+    }
+}

@@ -420,3 +420,124 @@ test "v4.1.3 zero-throttle defaults: Squad/OW2, SAP_MINIMAL=1, VRR_CAP=0/off, un
     assert env_get(p_cp.env_set.view_of(), "DXVK_FRAME_PACE") is .None
     assert p_cp.vkd3d_ll_source == "policy:opt-in-off"
 }
+
+test "net engine: ping stats, bufferbloat grade, CAKE calibration, and per-game DSCP tin safety" {
+    let stats = compute_ping_stats("1.1.1.1", [8.0, 9.0, 10.0, 11.0, 50.0], 5)
+    assert stats.sent == 5 && stats.received == 5 && stats.loss_pct == 0.0
+    assert stats.min_ms == 8.0 && stats.max_ms == 50.0 && stats.p50_ms == 10.0 && stats.mdev_ms > 10.0
+
+    assert compute_bufferbloat_grade(2.0, 4.0, 0.0) == "A+"
+    assert compute_bufferbloat_grade(8.0, 10.0, 0.0) == "A"
+    assert compute_bufferbloat_grade(18.0, 10.0, 0.0) == "B"
+    assert compute_bufferbloat_grade(40.0, 10.0, 0.0) == "C"
+    assert compute_bufferbloat_grade(80.0, 10.0, 0.0) == "D"
+    assert compute_bufferbloat_grade(10.0, 160.0, 0.0) == "F"
+    assert compute_bufferbloat_grade(2.0, 2.0, 3.0) == "F"
+
+    // Asymmetric DOCSIS link with active shaper bloat triggers step-down + IFB + ack-filter.
+    let p_docsis = NetProbeReport {
+        iface: "enp0s0", link_speed_mbps: 1000, link_type: "docsis"
+        active_shaper_rate_mbps: 41.0, dl_mbps: 116.88, ul_mbps: 36.66
+        idle_primary: NetPingStats { min_ms: 7.3, p50_ms: 55.8 }
+        idle_baseline_ms: 7.3, dl_bloat_delta_ms: 25.0, ul_bloat_delta_ms: 140.0
+    }
+    let cal_doc = plan_cake_calibration(p_docsis)
+    assert cal_doc.framing == "docsis" && cal_doc.overhead == 18 && cal_doc.mpu == 64
+    assert cal_doc.rtt_ms == 40
+    assert cal_doc.ack_filter
+    assert cal_doc.ingress_enabled && cal_doc.ingress_kbit > 90000
+    assert cal_doc.egress_kbit > 25000 && cal_doc.egress_kbit < 34000
+    assert cal_doc.lan_bypass_mbps == 1000
+
+    // Symmetric fiber disables ack-filter and skips IFB when DL bloat < 15ms.
+    let p_fiber = NetProbeReport {
+        iface: "enp0s0", link_speed_mbps: 2500, link_type: "fiber"
+        dl_mbps: 900.0, ul_mbps: 880.0
+        idle_primary: NetPingStats { min_ms: 3.0, p50_ms: 3.5 }
+        idle_baseline_ms: 3.5, dl_bloat_delta_ms: 4.0, ul_bloat_delta_ms: 6.0
+    }
+    let cal_fib = plan_cake_calibration(p_fiber)
+    assert cal_fib.framing == "ethernet" && !cal_fib.ack_filter && !cal_fib.ingress_enabled
+    assert cal_fib.lan_bypass_mbps == 2500
+
+    // Verified DSCP/tin safety rules.
+    let reg = default_rules()
+    let d_hunt_hi = resolve_net_decision(reg, GameFacts { appid: "594650", name: "Hunt: Showdown 1896", has_anticheat_files: true, game_class: .CompetitiveAnticheat }, ProfileOverrides {}, 33.0, false)
+    assert d_hunt_hi.profile == .CompetitiveFps && d_hunt_hi.dscp == "ef" && d_hunt_hi.boost_active
+    let d_hunt_lo = resolve_net_decision(reg, GameFacts { appid: "594650", name: "Hunt: Showdown 1896", has_anticheat_files: true, game_class: .CompetitiveAnticheat }, ProfileOverrides {}, 5.0, false)
+    assert d_hunt_lo.profile == .CompetitiveFps && d_hunt_lo.dscp == "af41"
+    let d_hd2 = resolve_net_decision(reg, GameFacts { appid: "553850", name: "HELLDIVERS 2", has_anticheat_files: true, game_class: .CompetitiveAnticheat }, ProfileOverrides {}, 33.0, false)
+    assert d_hd2.profile == .MmoCoopExtraction && d_hd2.dscp == "af41" && d_hd2.cake_tin == "video-tin3-50pct"
+    let d_vr = resolve_net_decision(reg, GameFacts { appid: "546560", name: "Half-Life: Alyx", is_vr: true, game_class: .Vr }, ProfileOverrides {}, 33.0, false)
+    assert d_vr.profile == .VrLanStream && d_vr.protect_lan_vr && d_vr.dscp == "af41"
+    let d_sp = resolve_net_decision(reg, GameFacts { appid: "1091500", name: "Cyberpunk 2077", game_class: .NativeFsr4 }, ProfileOverrides {}, 33.0, false)
+    assert d_sp.profile == .SingleplayerOffline && !d_sp.boost_active && d_sp.dscp == "none"
+
+    // Explicit NET_PROFILE override wins over rules.json and round-trips cleanly.
+    let ov = ProfileOverrides {}
+    apply_env_pairs_with_layer(mut ov, parse_env_text_allowlisted("NET_PROFILE=competitive-fps\n", false).view_of(), "profile")
+    let d_ov = resolve_net_decision(reg, GameFacts { appid: "1091500", name: "Cyberpunk 2077" }, ov, 33.0, false)
+    assert d_ov.profile == .CompetitiveFps && d_ov.dscp == "ef"
+    assert profile_toggles_from_env(format_profile_toggles_env(ProfileToggleState { net_profile: .MmoCoopExtraction })).net_profile == .MmoCoopExtraction
+}
+
+test "net engine: repeated shaped probes do not ratchet down and noisy probes keep existing caps" {
+    // 1. Clean idle already-shaped link keeps exact caps across 5 repeated calibration cycles.
+    let eg_mbps: f64 = 35.083
+    let in_mbps: f64 = 102.936
+    for _ in 0..5 {
+        let p = NetProbeReport {
+            iface: "enp0s0", link_speed_mbps: 1000, link_type: "docsis"
+            active_shaper_rate_mbps: eg_mbps, active_ingress_shaper_rate_mbps: in_mbps
+            bg_rx_mbps: 0.2, bg_tx_mbps: 0.1
+            dl_mbps: in_mbps * 0.985, ul_mbps: eg_mbps * 0.996
+            idle_primary: NetPingStats { min_ms: 6.5, p50_ms: 8.9 }
+            idle_baseline_ms: 8.9, dl_bloat_delta_ms: 9.0, ul_bloat_delta_ms: 8.0
+        }
+        let cal = plan_cake_calibration(p)
+        assert cal.kept_existing_caps && !cal.noisy_probe
+        assert cal.egress_kbit == 35083 && cal.ingress_enabled && cal.ingress_kbit == 102936
+        assert cal.ack_filter
+        eg_mbps = cal.egress_kbit.to_f64() / 1000.0
+        in_mbps = cal.ingress_kbit.to_f64() / 1000.0
+    }
+
+    // 2. Clean shaped link with residual bloat (> 15ms) uses bounded -5% step, not * 0.88.
+    let p_step = NetProbeReport {
+        iface: "enp0s0", link_speed_mbps: 1000, link_type: "docsis"
+        active_shaper_rate_mbps: 35.0, active_ingress_shaper_rate_mbps: 100.0
+        bg_rx_mbps: 0.2, bg_tx_mbps: 0.1
+        dl_mbps: 98.5, ul_mbps: 34.8
+        idle_primary: NetPingStats { min_ms: 6.5, p50_ms: 8.9 }
+        idle_baseline_ms: 8.9, dl_bloat_delta_ms: 18.0, ul_bloat_delta_ms: 18.0
+    }
+    let cal_step = plan_cake_calibration(p_step)
+    assert !cal_step.noisy_probe && !cal_step.kept_existing_caps
+    assert cal_step.egress_kbit == 33250 && cal_step.ingress_kbit == 95000
+
+    // 3. Noisy background TX/RX > 5 Mbps keeps existing shaper caps unchanged.
+    let p_noisy_tx = NetProbeReport {
+        iface: "enp0s0", link_speed_mbps: 1000, link_type: "docsis"
+        active_shaper_rate_mbps: 35.083, active_ingress_shaper_rate_mbps: 102.936
+        bg_rx_mbps: 0.2, bg_tx_mbps: 32.3
+        dl_mbps: 101.56, ul_mbps: 34.94
+        idle_primary: NetPingStats { min_ms: 6.5, p50_ms: 12.0 }
+        idle_baseline_ms: 6.5, dl_bloat_delta_ms: 22.0, ul_bloat_delta_ms: 26.0
+    }
+    let cal_ntx = plan_cake_calibration(p_noisy_tx)
+    assert cal_ntx.noisy_probe && cal_ntx.kept_existing_caps
+    assert cal_ntx.egress_kbit == 35083 && cal_ntx.ingress_enabled && cal_ntx.ingress_kbit == 102936
+    assert cal_ntx.ack_filter
+
+    let p_noisy_rx = NetProbeReport {
+        iface: "enp0s0", link_speed_mbps: 1000, link_type: "docsis"
+        active_shaper_rate_mbps: 35.083, active_ingress_shaper_rate_mbps: 102.936
+        bg_rx_mbps: 20.0, bg_tx_mbps: 0.3
+        dl_mbps: 90.0, ul_mbps: 34.0
+        idle_primary: NetPingStats { min_ms: 6.5, p50_ms: 12.0 }
+        idle_baseline_ms: 6.5, dl_bloat_delta_ms: 25.0, ul_bloat_delta_ms: 20.0
+    }
+    let cal_nrx = plan_cake_calibration(p_noisy_rx)
+    assert cal_nrx.noisy_probe && cal_nrx.kept_existing_caps
+    assert cal_nrx.egress_kbit == 35083 && cal_nrx.ingress_enabled && cal_nrx.ingress_kbit == 102936
+}

@@ -44,6 +44,48 @@ test "cli: help, version 4.1.3, validate-rules, and ui/gui checks" {
 
         let r_ht = t_run_proc(gui_bin, ["--headless-test"], .None)
         assert t_exit_code(r_ht) == 0
+
+        let r_nh = t_run_proc(sap_bin, ["net", "--help"], .None)
+        assert t_exit_code(r_nh) == 0
+        assert r_nh.stdout.contains("sap net probe")
+    }
+}
+
+test "cli: sap net status, explain, and apply --dry-run emit valid JSON" {
+    provide { std.sys.Host } {
+        let root = t_repo_root()
+        let sap_bin = "${root}/build/sap"
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-cli-net")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let dir = td.path().clone()
+        let env = t_isolated_env(dir, [])
+
+        let r_st = t_run_proc(sap_bin, ["net", "status", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_st) == 0
+        let sc = std.json.Cursor.new(r_st.stdout)
+        assert (sc.get_field("status")?) is .Some(_)
+
+        let r_e1 = t_run_proc(sap_bin, ["net", "explain", "594650", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_e1) == 0
+        let c1 = std.json.Cursor.new(r_e1.stdout)
+        assert (c1.field("decision")?.str_or("profile", "")?) == "competitive-fps"
+
+        let r_e2 = t_run_proc(sap_bin, ["net", "explain", "553850", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_e2) == 0
+        let c2 = std.json.Cursor.new(r_e2.stdout)
+        assert (c2.field("decision")?.str_or("profile", "")?) == "mmo-coop-extraction"
+        assert (c2.field("decision")?.str_or("dscp", "")?) == "af41"
+
+        let r_e3 = t_run_proc(sap_bin, ["net", "explain", "1091500", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_e3) == 0
+        let c3 = std.json.Cursor.new(r_e3.stdout)
+        assert (c3.field("decision")?.str_or("profile", "")?) == "singleplayer-offline"
+
+        let r_ap = t_run_proc(sap_bin, ["net", "apply", "--dry-run", "--json"], .Some(env))
+        assert t_exit_code(r_ap) == 0
+        let ac = std.json.Cursor.new(r_ap.stdout)
+        assert (ac.bool_or("dry_run", false)?)
+        assert (ac.get_field("calibration")?) is .Some(_)
     }
 }
 

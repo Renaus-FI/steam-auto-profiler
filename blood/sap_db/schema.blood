@@ -211,6 +211,50 @@ CREATE TABLE IF NOT EXISTS bench_run_stats (
     median_ms REAL NOT NULL,
     p95_ms REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS net_probes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    iface TEXT NOT NULL,
+    driver TEXT NOT NULL,
+    link_type TEXT NOT NULL,
+    dl_mbps REAL NOT NULL,
+    ul_mbps REAL NOT NULL,
+    idle_baseline_ms REAL NOT NULL,
+    idle_jitter_ms REAL NOT NULL,
+    dl_bloat_delta_ms REAL NOT NULL,
+    ul_bloat_delta_ms REAL NOT NULL,
+    loss_pct REAL NOT NULL,
+    dns_uncached_ms REAL NOT NULL,
+    bufferbloat_grade TEXT NOT NULL,
+    stability_score INTEGER NOT NULL,
+    report_json TEXT NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS net_profiles (
+    appid TEXT PRIMARY KEY,
+    net_profile TEXT NOT NULL,
+    dscp TEXT NOT NULL,
+    cake_tin TEXT NOT NULL,
+    source TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS net_shaper_state (
+    iface TEXT PRIMARY KEY,
+    framing TEXT NOT NULL,
+    overhead INTEGER NOT NULL,
+    mpu INTEGER NOT NULL,
+    rtt_ms INTEGER NOT NULL,
+    egress_kbit INTEGER NOT NULL,
+    ingress_enabled INTEGER NOT NULL,
+    ingress_kbit INTEGER NOT NULL,
+    ack_filter INTEGER NOT NULL,
+    lan_bypass_mbps INTEGER NOT NULL,
+    applied INTEGER NOT NULL,
+    plan_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 @derive(sql.Row, std.Json, Show)
@@ -436,6 +480,53 @@ pub struct BenchRunStatsRow {
     pub var_ms: f64
     pub median_ms: f64
     pub p95_ms: f64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct NetProbeRow {
+    pub id: i64
+    pub iface: str
+    pub driver: str
+    pub link_type: str
+    pub dl_mbps: f64
+    pub ul_mbps: f64
+    pub idle_baseline_ms: f64
+    pub idle_jitter_ms: f64
+    pub dl_bloat_delta_ms: f64
+    pub ul_bloat_delta_ms: f64
+    pub loss_pct: f64
+    pub dns_uncached_ms: f64
+    pub bufferbloat_grade: str
+    pub stability_score: i64
+    pub report_json: str
+    pub recorded_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct NetProfileRow {
+    pub appid: str
+    pub net_profile: str
+    pub dscp: str
+    pub cake_tin: str
+    pub source: str
+    pub updated_at: i64
+}
+
+@derive(sql.Row, std.Json, Show)
+pub struct NetShaperStateRow {
+    pub iface: str
+    pub framing: str
+    pub overhead: i64
+    pub mpu: i64
+    pub rtt_ms: i64
+    pub egress_kbit: i64
+    pub ingress_enabled: i64
+    pub ingress_kbit: i64
+    pub ack_filter: i64
+    pub lan_bypass_mbps: i64
+    pub applied: i64
+    pub plan_json: str
+    pub updated_at: i64
 }
 
 @derive(Show, std.Json)

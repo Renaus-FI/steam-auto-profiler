@@ -80,6 +80,49 @@
     "2767030",
     "2887580"
   ],
+  "net_competitive_appids": [
+    "570",
+    "730",
+    "393380",
+    "581320",
+    "594650",
+    "1172470",
+    "1874880",
+    "1938090",
+    "2073850",
+    "2357570",
+    "2479810",
+    "2767030",
+    "2887580"
+  ],
+  "net_coop_appids": [
+    "548430",
+    "552520",
+    "553850",
+    "1172620",
+    "1551360",
+    "2104890",
+    "2483190",
+    "2468753751"
+  ],
+  "net_singleplayer_appids": [
+    "214490",
+    "362890",
+    "414340",
+    "668580",
+    "1030300",
+    "1091500",
+    "1174180",
+    "1659040",
+    "2054970",
+    "2461850",
+    "2668510",
+    "2950790",
+    "3407390",
+    "4557340",
+    "5246700",
+    "5592220"
+  ],
   "retired_proton_vars": [
     "PROTON_ENABLE_HDR",
     "PROTON_VKREFLEX",
@@ -138,13 +181,15 @@
       "no_bleeding_edge": true,
       "force_safedx12": true,
       "lock_afmf": true,
-      "default_sharpen_preset": "sharp-taa"
+      "default_sharpen_preset": "sharp-taa",
+      "net_profile": "competitive-fps"
     },
     "730": {
       "name": "Counter-Strike 2",
       "builtin_binaural": true,
       "spatial_audio_engine": "Steam Audio",
-      "spatial_audio_source": "https://valvesoftware.github.io/steam-audio/"
+      "spatial_audio_source": "https://valvesoftware.github.io/steam-audio/",
+      "net_profile": "competitive-fps"
     },
     "546560": {
       "name": "Half-Life: Alyx",
@@ -173,7 +218,8 @@
       "name": "THE FINALS",
       "issue": "CachyOS/proton-cachyos#369",
       "proton_flavor_prefix": "proton-cachyos",
-      "affected_version_regex": "11\\.0-2026120[34]"
+      "affected_version_regex": "11\\.0-2026120[34]",
+      "net_profile": "competitive-fps"
     },
     "1172620": {
       "name": "Sea of Thieves",
@@ -181,7 +227,8 @@
       "doctor_min_build_date": 20261120,
       "no_bleeding_edge": true,
       "force_safedx12": true,
-      "force_cef_fix": true
+      "force_cef_fix": true,
+      "net_profile": "mmo-coop-extraction"
     },
     "2483190": {
       "name": "Forza Horizon 6",
@@ -254,7 +301,8 @@
     },
     "553850": {
       "name": "HELLDIVERS 2",
-      "anticheat": "Easy Anti-Cheat (EOS, post-7.2.0)"
+      "anticheat": "Easy Anti-Cheat (EOS, post-7.2.0)",
+      "net_profile": "mmo-coop-extraction"
     },
     "5592220": {
       "name": "Defilade Demo",
@@ -273,7 +321,8 @@
     "2887580": {
       "name": "Active Matter",
       "anticheat": "BattlEye (native Linux)",
-      "native_linux_preferred": true
+      "native_linux_preferred": true,
+      "net_profile": "competitive-fps"
     }
   }
 }

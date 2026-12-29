@@ -14,6 +14,7 @@ _sap() {
         'bench:SIMD MangoHud CSV A/B comparator, arm/run & Welch t-test'
         'clean-shaders:Safe Mesa/RADV shader cache cleaner'
         'clean-prefixes:Read-only compatdata/shadercache orphan audit'
+        'net:Auto bufferbloat profiler and cgroupv2 DSCP QoS engine'
         'rules:Schema-validated upstream rules overlay (update)'
         'profiles:Audit and safely migrate legacy profile keys'
         'sync:Span-accurate VDF LaunchOptions sync and migration'
@@ -109,6 +110,19 @@ _sap() {
             _arguments -s \
                 '(-h --help)'{-h,--help}'[Show help message]' \
                 '--report[Read-only disk and orphan report]' \
+                '--json[Output JSON]'
+            ;;
+        net)
+            _arguments -s \
+                '1:action:(probe status apply calibrate explain)' \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--quick[Shorter probe window]' \
+                '--full[Full sustained probe window]' \
+                '--skip-if-gaming[Skip active probing while gaming]' \
+                '--auto[Apply latest calibrated plan from machine.db]' \
+                '--apply[Apply calibrated plan via sudo -n steam-net-boost]' \
+                '--dry-run[Print plan without mutating host state]' \
+                '--no-ifb[Keep egress-only CAKE without IFB ingress]' \
                 '--json[Output JSON]'
             ;;
         doctor)

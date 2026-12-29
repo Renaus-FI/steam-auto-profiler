@@ -1,9 +1,21 @@
 # Fish completion for steam-net-boost
 
 complete -c steam-net-boost -f
-complete -c steam-net-boost -n '__fish_use_subcommand' -a 'on' -d 'Enable low-latency gaming network profile'
-complete -c steam-net-boost -n '__fish_use_subcommand' -a 'off' -d 'Restore network interface settings'
+complete -c steam-net-boost -n '__fish_use_subcommand' -a 'on' -d 'Enable cgroupv2 nftables DSCP QoS session'
+complete -c steam-net-boost -n '__fish_use_subcommand' -a 'off' -d 'Release session and remove inet sap_net_qos when idle'
 complete -c steam-net-boost -n '__fish_use_subcommand' -a 'status' -d 'Show current network boost status'
+complete -c steam-net-boost -n '__fish_use_subcommand' -a 'apply' -d 'Apply calibrated HTB+CAKE and optional IFB ingress'
+complete -c steam-net-boost -n '__fish_use_subcommand' -a 'rollback' -d 'Restore prior qdisc and remove IFB ingress'
 complete -c steam-net-boost -s h -l help -d 'Show usage message'
 complete -c steam-net-boost -l iface -x -a '(ls /sys/class/net 2>/dev/null)' -d 'Network interface to configure'
 complete -c steam-net-boost -l pid -x -d 'Owner process ID for session ref-counting'
+complete -c steam-net-boost -l profile -x -a 'competitive-fps mmo-coop-extraction vr-lan-stream singleplayer-offline off' -d 'Game network profile'
+complete -c steam-net-boost -l dscp -x -a 'ef af41 cs1 none' -d 'Authoritative DSCP codepoint'
+complete -c steam-net-boost -l cgroup -x -d 'Relative cgroupv2 path'
+complete -c steam-net-boost -l wan-up -x -d 'WAN egress CAKE rate in Kbit'
+complete -c steam-net-boost -l wan-down -x -d 'WAN ingress IFB CAKE rate in Kbit'
+complete -c steam-net-boost -l rtt -x -d 'CAKE regional RTT in ms'
+complete -c steam-net-boost -l framing -x -a 'docsis pppoe-ptm ethernet fiber' -d 'Link framing'
+complete -c steam-net-boost -l ack-filter -x -a 'auto on off' -d 'ACK filter mode'
+complete -c steam-net-boost -l lan-rate -x -d 'Unthrottled HTB 1:10 LAN ceiling in Mbit'
+complete -c steam-net-boost -l dry-run -d 'Print plan without mutating host state'

@@ -8,8 +8,8 @@ _steam_net_boost_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    subcmds="on off status"
-    opts="-h --help --iface --pid"
+    subcmds="on off status apply rollback"
+    opts="-h --help --iface --pid --profile --dscp --cgroup --wan-up --wan-down --rtt --framing --ack-filter --lan-rate --dry-run"
 
     if (( COMP_CWORD == 1 )); then
         if [[ "$cur" == -* ]]; then
@@ -32,7 +32,23 @@ _steam_net_boost_completions() {
             mapfile -t COMPREPLY < <(compgen -W "${ifaces[*]}" -- "$cur")
             return 0
             ;;
-        --pid)
+        --profile)
+            mapfile -t COMPREPLY < <(compgen -W "competitive-fps mmo-coop-extraction vr-lan-stream singleplayer-offline off" -- "$cur")
+            return 0
+            ;;
+        --dscp)
+            mapfile -t COMPREPLY < <(compgen -W "ef af41 cs1 none" -- "$cur")
+            return 0
+            ;;
+        --framing)
+            mapfile -t COMPREPLY < <(compgen -W "docsis pppoe-ptm ethernet fiber" -- "$cur")
+            return 0
+            ;;
+        --ack-filter)
+            mapfile -t COMPREPLY < <(compgen -W "auto on off" -- "$cur")
+            return 0
+            ;;
+        --pid|--cgroup|--wan-up|--wan-down|--rtt|--lan-rate)
             return 0
             ;;
     esac

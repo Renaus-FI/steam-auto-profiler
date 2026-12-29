@@ -187,3 +187,63 @@ test "perf audit helpers detect AllowTearing, env.d pacer leaks, and MangoHud ca
     assert mh.len() == 2
     assert audit_mangohud_conf_leaks("fps_limit=0\nvsync=0\n").is_empty()
 }
+
+test "net probe parsers handle tc CAKE diffserv4, LAN bypass, ethtool, ping, dig, and resolvectl" {
+    let tc_q = """
+qdisc htb 1: root refcnt 2 r2q 64 default 0x20
+qdisc cake 10: dev eth0 parent 1:10 bandwidth unlimited diffserv3 triple-isolate
+                   Bulk  Best Effort        Voice
+  pkts                0         1727            4
+qdisc cake 20: dev eth0 parent 1:20 bandwidth 41Mbit diffserv4 dual-srchost nat nowash ack-filter split-gso rtt 100ms noatm overhead 18 mpu 64
+                   Bulk  Best Effort        Video        Voice
+  thresh       2562Kbit       41Mbit    20500Kbit    10250Kbit
+  target         7.09ms          5ms          5ms          5ms
+  interval        102ms        100ms        100ms        100ms
+  pk_delay        995us        484us          0us        253us
+  av_delay        619us        108us          0us         72us
+  sp_delay         15us         28us          0us          4us
+  pkts              100          200            5           30
+  bytes           10000        20000          500         3000
+  drops               2            1            0            0
+  marks               9            3            0            0
+  ack_drop           11           22            0            3
+"""
+    let tins = parse_tc_cake_tins(tc_q)
+    assert tins.len() == 4
+    assert tins[0].name == "Bulk" && tins[0].pkts == 100 && tins[0].ack_drops == 11
+    assert tins[2].name == "Video" && tins[2].pkts == 5
+    assert tins[3].name == "Voice" && tins[3].pkts == 30 && tins[3].thresh == "10250Kbit"
+    assert parse_cake_bandwidth_mbps(tc_q) == 41.0
+
+    let tc_c = "class htb 1:10 parent 1:1 leaf 10: prio 1 rate 950Mbit ceil 1Gbit burst 128Kb\nclass htb 1:20 parent 1:1 leaf 20: rate 41Mbit ceil 41Mbit\n"
+    let tc_f = "filter parent 1: protocol ip pref 1 u32 flowid 1:10\n"
+    let (ok, rate, _) = parse_tc_lan_bypass(tc_q, tc_c, tc_f)
+    assert ok && rate == "1Gbit"
+
+    // Ingress LAN/WiVRn bypass parser checks.
+    assert parse_tc_ingress_lan_bypass("")
+    let ing_bad = "filter parent ffff: protocol ip pref 20 u32 chain 0 fh 800::800\n  match 00000000/00000000 at 0\n  action order 1: ctinfo\n  action order 2: mirred (Egress Redirect to device ifb0) stolen\n"
+    assert !parse_tc_ingress_lan_bypass(ing_bad)
+    let ing_ok = "filter parent ffff: protocol ip pref 10 u32 chain 0 fh 800::800\n  match c0a80000/ffff0000 at 12\n  action order 1: gact action pass\nfilter parent ffff: protocol ip pref 20 u32 chain 0\n  match 00000000/00000000 at 0\n  action order 2: mirred (Egress Redirect to device ifb0) stolen\n"
+    assert parse_tc_ingress_lan_bypass(ing_ok)
+
+    let (drv, fw) = parse_ethtool_driver("driver: r8169\nfirmware-version: rtl8125b-2\n")
+    assert drv == "r8169" && fw == "rtl8125b-2"
+    assert parse_ethtool_eee("EEE status: disabled\n") == "off"
+    let (rc, rm, tc_r, tm) = parse_ethtool_rings("Pre-set maximums:\nRX:\t256\nTX:\t256\nCurrent hardware settings:\nRX:\t256\nTX:\t256\n")
+    assert rc == 256 && rm == 256 && tc_r == 256 && tm == 256
+
+    let rtts = parse_ping_rtts("64 bytes from 1.1.1.1: icmp_seq=1 ttl=58 time=7.30 ms\n64 bytes from 1.1.1.1: icmp_seq=2 ttl=58 time=12.4 ms\n")
+    assert rtts.len() == 2 && rtts[0] == 7.3 && rtts[1] == 12.4
+    assert parse_dig_query_time_ms(";; Query time: 33 msec\n") == 33.0
+    let (dns_s, dot) = parse_resolvectl_dns("Link 2 (eth0)\n  Protocols: +DefaultRoute +DNSOverTLS\nCurrent DNS Server: 1.1.1.1#cloudflare-dns.com\n", "eth0")
+    assert dns_s == "1.1.1.1#cloudflare-dns.com" && dot
+    let tuners = parse_bpftune_tuners("ExecStart=/usr/bin/bpftune -a ip_frag_tuner.so -a udp_buffer_tuner.so\n")
+    assert tuners.len() == 2
+    assert infer_link_type(tc_q, "eth0", 116.0, 36.0) == "docsis"
+    assert infer_link_type("", "eth0", 900.0, 900.0) == "fiber"
+    let (gw, dev) = parse_default_route("default via 192.0.2.1 dev eth0 proto dhcp src 192.0.2.10 metric 100\n")
+    assert gw == "192.0.2.1" && dev == "eth0"
+    let subs = parse_lan_subnets("192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10\n")
+    assert subs.len() == 1 && subs[0] == "192.0.2.0/24"
+}

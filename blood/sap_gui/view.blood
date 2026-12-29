@@ -190,6 +190,39 @@ priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: u
 
             draw_bench_chart_card(s, mut v, t, k_st, v_st, mono_st, true)
 
+            ui.kit.card_titled(mut v, "net_card", tr(s.lang, "lbl_net_card"), "${s.net_status.iface} (${s.net_status.driver}) · qdisc=${s.net_status.root_qdisc}", .Default, .Dark) { mut v =>
+                if s.net_probe is .Some(np) {
+                    let gr_tone: ui.kit.BadgeTone = match np.bufferbloat_grade {
+                        "A+" | "A" => .Ok
+                        "B" | "C" => .Warn
+                        _ => .Danger
+                    }
+                    v.row("net_badges", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        ui.kit.badge(mut v, "nb_g", "Grade: ${np.bufferbloat_grade}", gr_tone, .Dark)
+                        ui.kit.badge(mut v, "nb_s", "Score: ${np.stability_score}/100", gr_tone, .Dark)
+                        ui.kit.badge(mut v, "nb_lan", "LAN Bypass: ${if s.net_status.lan_bypass_ok { "OK" } else { "CHECK" }}", if s.net_status.lan_bypass_ok { .Ok } else { .Warn }, .Dark)
+                        v.space()
+                        ui.kit.button(mut v, "b_nprobe", tr(s.lang, "btn_net_probe"), ui.kit.ButtonStyle { size: .Sm, kind: .Secondary, disabled: s.worker_busy || s.demo_mode }, .Dark, .RunNetProbe)
+                    }
+                    kv_row(mut v, "net_bw", "DL / UL / Type", "${sap_core.fmt_1dp(np.dl_mbps)} / ${sap_core.fmt_1dp(np.ul_mbps)} Mbps (${np.link_type})", k_st, mono_st)
+                    kv_row(mut v, "net_lat", "Idle / DL+ / UL+ / Jitter", "${sap_core.fmt_1dp(np.idle_baseline_ms)}ms / +${sap_core.fmt_1dp(np.dl_bloat_delta_ms)}ms / +${sap_core.fmt_1dp(np.ul_bloat_delta_ms)}ms / ${sap_core.fmt_1dp(np.idle_jitter_ms)}ms", k_st, mono_st)
+                } else {
+                    v.row("net_empty_r", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        v.text("ne_t", tr(s.lang, "lbl_net_unprobed"), k_st)
+                        v.space()
+                        ui.kit.button(mut v, "b_nprobe2", tr(s.lang, "btn_net_probe"), ui.kit.ButtonStyle { size: .Sm, kind: .Secondary, disabled: s.worker_busy || s.demo_mode }, .Dark, .RunNetProbe)
+                    }
+                }
+                if !s.net_status.cake_tins.is_empty() {
+                    let tin_parts: Vec<str> = []
+                    for ti in 0..s.net_status.cake_tins.len() {
+                        let ct = s.net_status.cake_tins[ti]
+                        tin_parts.push("${ct.name}=${ct.av_delay} (${ct.pkts}p)")
+                    }
+                    kv_row(mut v, "net_tins", "CAKE Tins", std.text.join(tin_parts, " | "), k_st, mono_st)
+                }
+            }
+
             ui.kit.card_titled(mut v, "act_card", tr(s.lang, "lbl_actions"), s.db_path, .Subtle, .Dark) { mut v =>
                 v.row("act_row", ui.Box { gap: 8.0 }) { mut v =>
                     let dis = s.worker_busy || s.demo_mode
@@ -361,6 +394,7 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
                         v.row("t_row4", ui.Box { gap: 6.0 }) { mut v =>
                             ui.kit.button(mut v, "tmin", "Minimal: ${sap_core.minimal_toggle_label(tog.minimal_mode)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.minimal_mode == .On { .Primary } else { .Secondary } }, .Dark, .ToggleMinimal)
                             ui.kit.button(mut v, "tdll", "DXVK LL: ${sap_core.dxvk_ll_toggle_label(tog.dxvk_low_latency)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.dxvk_low_latency == .On { .Primary } else { .Secondary } }, .Dark, .ToggleDxvkLowLatency)
+                            ui.kit.button(mut v, "tnet", "Net: ${sap_core.net_profile_label(tog.net_profile)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.net_profile != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleNetProfile)
                             ui.kit.button(mut v, "trr", tr(s.lang, "btn_reset_recovery"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost, disabled: s.demo_mode }, .Dark, .ResetRecovery)
                             ui.kit.button(mut v, "trp", tr(s.lang, "btn_reset_profile"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ResetProfile)
                         }
@@ -596,6 +630,7 @@ priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
         "dxvk_ll" => s.games[idx].toggles.dxvk_low_latency = sap_core.cycle_tri(s.games[idx].toggles.dxvk_low_latency)
         "minimal" => s.games[idx].toggles.minimal_mode = sap_core.cycle_minimal(s.games[idx].toggles.minimal_mode)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
+        "net" => s.games[idx].toggles.net_profile = sap_core.cycle_net_profile(s.games[idx].toggles.net_profile)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
@@ -672,6 +707,7 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .ToggleDxvkLowLatency => apply_toggle_and_queue(mut s, "dxvk_ll")
         .ToggleMinimal => apply_toggle_and_queue(mut s, "minimal")
         .ToggleSpatialAudio => apply_toggle_and_queue(mut s, "spatial")
+        .CycleNetProfile => apply_toggle_and_queue(mut s, "net")
         .ToggleSafeBaseline => apply_toggle_and_queue(mut s, "safe")
         .ResetRecovery => {
             if selected_game_index(s) is .Some(idx) {
@@ -723,6 +759,10 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .RunUpdateRules => {
             s.worker_busy = true
             s.pending_cmd = .Some(.UpdateRules)
+        }
+        .RunNetProbe => {
+            s.worker_busy = true
+            s.pending_cmd = .Some(.NetProbe)
         }
         .LocalRuleAppIdEdit(change) => {
             let _ = s.local_rule_appid.apply_change(change)

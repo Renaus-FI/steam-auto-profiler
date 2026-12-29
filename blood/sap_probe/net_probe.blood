@@ -1,0 +1,747 @@
+namespace sap_probe
+
+// Live network stack inspection, tc CAKE diffserv4 parser, DNS latency probe,
+// and structured-concurrency internet bufferbloat profiler (zero hardcoded IPs/NICs).
+
+@derive(Show, std.Json)
+pub struct CakeTinStats {
+    pub name: str = ""
+    pub thresh: str = ""
+    pub target: str = ""
+    pub interval: str = ""
+    pub pk_delay: str = ""
+    pub av_delay: str = ""
+    pub sp_delay: str = ""
+    pub pkts: u64 = 0
+    pub bytes: u64 = 0
+    pub drops: u64 = 0
+    pub marks: u64 = 0
+    pub ack_drops: u64 = 0
+}
+
+@derive(Show, std.Json)
+pub struct NetStatusSnapshot {
+    pub iface: str = ""
+    pub gateway: str = ""
+    pub driver: str = ""
+    pub firmware: str = ""
+    pub link_speed_mbps: u64 = 0
+    pub duplex: str = ""
+    pub eee_state: str = "unknown"
+    pub ring_rx_cur: u64 = 0
+    pub ring_rx_max: u64 = 0
+    pub ring_tx_cur: u64 = 0
+    pub ring_tx_max: u64 = 0
+    pub coalescing_supported: bool = false
+    pub irq_numbers: Vec<str> = []
+    pub tx_errors: u64 = 0
+    pub rx_errors: u64 = 0
+    pub rx_missed: u64 = 0
+    pub root_qdisc: str = ""
+    pub active_shaper_rate_mbps: f64 = 0.0
+    pub active_ingress_shaper_rate_mbps: f64 = 0.0
+    pub lan_bypass_ok: bool = false
+    pub ingress_lan_bypass_ok: bool = true
+    pub lan_bypass_rate: str = ""
+    pub lan_bypass_filter: str = ""
+    pub lan_subnets: Vec<str> = []
+    pub ifb_present: bool = false
+    pub wan_cake_service: str = "inactive"
+    pub bpftune_service: str = "inactive"
+    pub bpftune_tuners: Vec<str> = []
+    pub wivrn_active: bool = false
+    pub tcp_cc: str = ""
+    pub default_qdisc: str = ""
+    pub tcp_notsent_lowat: u64 = 0
+    pub tcp_ecn: u64 = 0
+    pub tcp_timestamps: u64 = 0
+    pub tcp_sack: u64 = 0
+    pub tcp_window_scaling: u64 = 0
+    pub tcp_slow_start_after_idle: u64 = 0
+    pub dns_server: str = ""
+    pub dns_dot_enabled: bool = false
+    pub sudo_net_boost_status: str = ""
+    pub sudo_net_boost_ok: bool = false
+    pub cake_tins: Vec<CakeTinStats> = []
+    pub nft_active_rules: Vec<str> = []
+    pub bg_rx_mbps: f64 = 0.0
+    pub bg_tx_mbps: f64 = 0.0
+    pub link_type: str = "unknown"
+}
+
+priv fn split_ws_tokens(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = line
+    let n = b.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') { i += 1 }
+        let start = i
+        while i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' { i += 1 }
+        if i > start {
+            let tok = std.text.from_utf8_slice(b[start..i]) catch { _ => "" }
+            if !tok.is_empty() { out.push(tok) }
+        }
+    }
+    out
+}
+
+/// Parse `ethtool -i <iface>` into (driver, firmware).
+pub fn parse_ethtool_driver(raw: str) -> (str, str) {
+    let drv = ""
+    let fw = ""
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with("driver:") { drv = l[7..l.len()].trim() }
+        else if l.starts_with("firmware-version:") { fw = l[17..l.len()].trim() }
+    }
+    (drv, fw)
+}
+
+/// Parse `ethtool --show-eee <iface>` into "off" | "on" | "unknown".
+pub fn parse_ethtool_eee(raw: str) -> str {
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let low = sap_core.to_ascii_lower(raw_l.trim())
+        if low.starts_with("eee status:") || low.starts_with("enabled:") {
+            if low.contains("disabled") || low.contains("no") { return "off" }
+            if low.contains("enabled") || low.contains("yes") { return "on" }
+        }
+    }
+    "unknown"
+}
+
+/// Parse `ethtool -g <iface>` into (rx_cur, rx_max, tx_cur, tx_max).
+pub fn parse_ethtool_rings(raw: str) -> (u64, u64, u64, u64) {
+    let in_max: bool = false
+    let in_cur: bool = false
+    let rx_max: u64 = 0
+    let tx_max: u64 = 0
+    let rx_cur: u64 = 0
+    let tx_cur: u64 = 0
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with("Pre-set maximums:") { in_max = true; in_cur = false; continue }
+        if l.starts_with("Current hardware settings:") { in_cur = true; in_max = false; continue }
+        if l.starts_with("RX:") {
+            let v = extract_first_u64(l)
+            if in_max { rx_max = v } else if in_cur { rx_cur = v }
+        } else if l.starts_with("TX:") {
+            let v = extract_first_u64(l)
+            if in_max { tx_max = v } else if in_cur { tx_cur = v }
+        }
+    }
+    (rx_cur, rx_max, tx_cur, tx_max)
+}
+
+/// Parse `tc -s qdisc show dev <iface>` for the primary CAKE diffserv4 table (preferring parent 1:20).
+pub fn parse_tc_cake_tins(tc_out: str) -> Vec<CakeTinStats> {
+    let blocks = tc_out.split("qdisc ")
+    let chosen = ""
+    for bi in 0..blocks.len() {
+        let blk = blocks[bi]
+        if !blk.starts_with("cake ") { continue }
+        if blk.contains("diffserv4") || blk.contains("parent 1:20") {
+            chosen = blk.clone()
+            break
+        }
+        if chosen.is_empty() {
+            chosen = blk.clone()
+        }
+    }
+    if chosen.is_empty() {
+        return []
+    }
+    let lines = chosen.split("\n")
+    let tins: Vec<CakeTinStats> = []
+    let hdr_found: bool = false
+    for raw_l in move lines {
+        let t = raw_l.trim()
+        if !hdr_found {
+            if t.contains("Bulk") && t.contains("Best Effort") {
+                hdr_found = true
+                if t.contains("Video") && t.contains("Voice") {
+                    tins.push(CakeTinStats { name: "Bulk" })
+                    tins.push(CakeTinStats { name: "Best Effort" })
+                    tins.push(CakeTinStats { name: "Video" })
+                    tins.push(CakeTinStats { name: "Voice" })
+                } else if t.contains("Voice") {
+                    tins.push(CakeTinStats { name: "Bulk" })
+                    tins.push(CakeTinStats { name: "Best Effort" })
+                    tins.push(CakeTinStats { name: "Voice" })
+                } else {
+                    tins.push(CakeTinStats { name: "Best Effort" })
+                }
+            }
+            continue
+        }
+        let toks = split_ws_tokens(t)
+        if toks.len() < tins.len() + 1 { continue }
+        let label = toks[0]
+        let n = tins.len()
+        match label {
+            "thresh" => for k in 0..n { tins[k].thresh = toks[k + 1].clone() }
+            "target" => for k in 0..n { tins[k].target = toks[k + 1].clone() }
+            "interval" => for k in 0..n { tins[k].interval = toks[k + 1].clone() }
+            "pk_delay" => for k in 0..n { tins[k].pk_delay = toks[k + 1].clone() }
+            "av_delay" => for k in 0..n { tins[k].av_delay = toks[k + 1].clone() }
+            "sp_delay" => for k in 0..n { tins[k].sp_delay = toks[k + 1].clone() }
+            "pkts" => for k in 0..n { tins[k].pkts = std.num.parse_u64(toks[k + 1]) catch { _ => 0 } }
+            "bytes" => for k in 0..n { tins[k].bytes = std.num.parse_u64(toks[k + 1]) catch { _ => 0 } }
+            "drops" => for k in 0..n { tins[k].drops = std.num.parse_u64(toks[k + 1]) catch { _ => 0 } }
+            "marks" => for k in 0..n { tins[k].marks = std.num.parse_u64(toks[k + 1]) catch { _ => 0 } }
+            "ack_drop" => for k in 0..n { tins[k].ack_drops = std.num.parse_u64(toks[k + 1]) catch { _ => 0 } }
+            _ => ()
+        }
+    }
+    tins
+}
+
+/// Parse configured bandwidth (in Mbps) from CAKE `bandwidth 41Mbit` / `34000Kbit` / `1Gbit`.
+pub fn parse_cake_bandwidth_mbps(tc_out: str) -> f64 {
+    let lines = tc_out.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if !l.starts_with("qdisc cake ") { continue }
+        let toks = split_ws_tokens(l)
+        for ti in 0..toks.len() {
+            if toks[ti] == "bandwidth" && ti + 1 < toks.len() {
+                let raw = toks[ti + 1]
+                let low = sap_core.to_ascii_lower(raw)
+                if low == "unlimited" { continue }
+                if low.ends_with("kbit") {
+                    let v = std.num.parse_f64(low.replace("kbit", "")) catch { _ => 0.0 }
+                    return v / 1000.0
+                } else if low.ends_with("mbit") {
+                    return std.num.parse_f64(low.replace("mbit", "")) catch { _ => 0.0 }
+                } else if low.ends_with("gbit") {
+                    let v = std.num.parse_f64(low.replace("gbit", "")) catch { _ => 0.0 }
+                    return v * 1000.0
+                }
+            }
+        }
+    }
+    0.0
+}
+
+/// Detect HTB+CAKE 1:10 unthrottled LAN/WiVRn bypass class and u32 filters.
+pub fn parse_tc_lan_bypass(tc_qdisc: str, tc_class: str, tc_filter: str) -> (bool, str, str) {
+    let has_110 = tc_class.contains("class htb 1:10") || tc_qdisc.contains("parent 1:10")
+    let rate = ""
+    let lines = tc_class.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with("class htb 1:10") {
+            let toks = split_ws_tokens(l)
+            for ti in 0..toks.len() {
+                if toks[ti] == "ceil" && ti + 1 < toks.len() {
+                    rate = toks[ti + 1].clone()
+                    break
+                }
+            }
+            if rate.is_empty() {
+                for ti in 0..toks.len() {
+                    if toks[ti] == "rate" && ti + 1 < toks.len() {
+                        rate = toks[ti + 1].clone()
+                        break
+                    }
+                }
+            }
+        }
+    }
+    let has_filter = tc_filter.contains("flowid 1:10")
+    let filter_note = if has_filter {
+        "u32 flowid 1:10 active"
+    } else if has_110 {
+        "class 1:10 present (filter missing)"
+    } else {
+        "absent"
+    }
+    (has_110 && has_filter, rate, filter_note)
+}
+
+/// Detect whether an ingress tc filter redirecting to `ifb` has a LAN/WiVRn bypass rule before `mirred`.
+/// Returns `true` when no `mirred` ingress redirect is active, or when a `pref 10` / pass/ok
+/// RFC1918/multicast match appears strictly before `mirred`.
+pub fn parse_tc_ingress_lan_bypass(tc_filter_ingress: str) -> bool {
+    let mir_pos = tc_filter_ingress.find("mirred") catch { _ => return true }
+    let head = tc_filter_ingress[0..mir_pos]
+    let has_bypass_act = head.contains("pref 10")
+        || head.contains("gact pass")
+        || head.contains("action pass")
+        || head.contains("action ok")
+    let has_lan_match = head.contains("match c0a80000")
+        || head.contains("match 0a000000")
+        || head.contains("match ac100000")
+        || head.contains("match e0000000")
+    has_bypass_act && has_lan_match
+}
+
+/// Extract RTT samples (ms) from standard `ping -n` stdout.
+pub fn parse_ping_rtts(raw: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let pos = raw_l.find("time=") catch { _ => continue }
+        let tail = raw_l[(pos + 5)..raw_l.len()].trim()
+        let end = tail.find(" ") catch { _ => tail.len() }
+        let num_s = tail[0..end].trim()
+        let val = std.num.parse_f64(num_s) catch { _ => continue }
+        if val >= 0.0 && val < 60000.0 {
+            out.push(val)
+        }
+    }
+    out
+}
+
+/// Extract `Query time: N msec` from `dig` stdout.
+pub fn parse_dig_query_time_ms(raw: str) -> f64 {
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let pos = raw_l.find("Query time:") catch { _ => continue }
+        let tail = raw_l[(pos + 11)..raw_l.len()].trim()
+        let end = tail.find(" ") catch { _ => tail.len() }
+        let v = std.num.parse_f64(tail[0..end].trim()) catch { _ => continue }
+        return v
+    }
+    0.0
+}
+
+/// Extract active DNS server and DoT state from `resolvectl status`.
+pub fn parse_resolvectl_dns(raw: str, iface: str) -> (str, bool) {
+    let server = ""
+    let dot = false
+    let in_iface = false
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with("Link ") {
+            in_iface = !iface.is_empty() && l.contains("(${iface})")
+            continue
+        }
+        if l.contains("+DNSOverTLS") || l.contains("DNSOverTLS=yes") || l.contains("DNSOverTLS=opportunistic") {
+            if in_iface || server.is_empty() { dot = true }
+        }
+        if l.starts_with("Current DNS Server:") {
+            let s = l[19..l.len()].trim()
+            if in_iface || server.is_empty() {
+                server = s
+            }
+        }
+    }
+    (server, dot)
+}
+
+/// Extract loaded bpftune tuner module names from `systemctl cat bpftune.service` or status.
+pub fn parse_bpftune_tuners(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if !l.contains("bpftune") || !l.contains("-a ") { continue }
+        let toks = split_ws_tokens(l)
+        for ti in 0..toks.len() {
+            if toks[ti] == "-a" && ti + 1 < toks.len() {
+                sap_core.vec_push_unique(mut out, toks[ti + 1].clone())
+            }
+        }
+    }
+    out
+}
+
+/// Infer link framing class from active shaper args, interface name, and DL/UL asymmetry.
+pub fn infer_link_type(tc_qdisc: str, iface: str, dl_mbps: f64, ul_mbps: f64) -> str {
+    let ql = sap_core.to_ascii_lower(tc_qdisc)
+    if ql.contains("overhead 18") && ql.contains("mpu 64") { return "docsis" }
+    if ql.contains("docsis") { return "docsis" }
+    if ql.contains("pppoe") || sap_core.to_ascii_lower(iface).starts_with("ppp") { return "pppoe-ptm" }
+    if ul_mbps > 0.5 && dl_mbps / ul_mbps >= 2.2 { return "docsis" }
+    if ul_mbps > 0.5 && dl_mbps / ul_mbps <= 1.35 { return "fiber" }
+    "ethernet"
+}
+
+priv fn read_iface_stat_u64(iface: str, stat: str) -> u64 needs { std.sys.Fs } {
+    let s = read_trimmed("/sys/class/net/${iface}/statistics/${stat}")
+    std.num.parse_u64(s) catch { _ => 0 }
+}
+
+/// Sample real-time NIC RX/TX wire throughput (Mbps) over `sample_ms`.
+pub fn sample_nic_rate_mbps(iface: str, sample_ms: u64) -> (f64, f64) needs { std.sys.Fs, std.sys.Clock } {
+    if iface.is_empty() || sample_ms == 0 { return (0.0, 0.0) }
+    let r1 = read_iface_stat_u64(iface, "rx_bytes")
+    let t1 = read_iface_stat_u64(iface, "tx_bytes")
+    let n1 = std.perf.now_ns()
+    std.sys.Clock.sleep(std.time.millis(sample_ms.to_i64()))
+    let r2 = read_iface_stat_u64(iface, "rx_bytes")
+    let t2 = read_iface_stat_u64(iface, "tx_bytes")
+    let n2 = std.perf.now_ns()
+    let dt_s = if n2 > n1 { (n2 - n1).to_f64() / 1000000000.0 } else { sample_ms.to_f64() / 1000.0 }
+    if dt_s <= 0.0 { return (0.0, 0.0) }
+    let rx_mbps = if r2 >= r1 { ((r2 - r1).to_f64() * 8.0) / dt_s / 1000000.0 } else { 0.0 }
+    let tx_mbps = if t2 >= t1 { ((t2 - t1).to_f64() * 8.0) / dt_s / 1000000.0 } else { 0.0 }
+    (rx_mbps, tx_mbps)
+}
+
+/// Parse default IPv4 route into (gateway, iface).
+pub fn parse_default_route(raw: str) -> (str, str) {
+    let gw = ""
+    let dev = ""
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let toks = split_ws_tokens(raw_l.trim())
+        if toks.is_empty() { continue }
+        for ti in 0..toks.len() {
+            if toks[ti] == "via" && ti + 1 < toks.len() && gw.is_empty() {
+                gw = toks[ti + 1].clone()
+            } else if toks[ti] == "dev" && ti + 1 < toks.len() && dev.is_empty() {
+                dev = toks[ti + 1].clone()
+            }
+        }
+        if !dev.is_empty() { break }
+    }
+    (gw, dev)
+}
+
+/// Extract on-link LAN IPv4 CIDRs for `iface` from `ip -o -4 route show scope link dev <iface>`.
+pub fn parse_lan_subnets(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let toks = split_ws_tokens(raw_l.trim())
+        if toks.is_empty() { continue }
+        let cidr = toks[0]
+        if cidr.contains("/") && cidr.contains(".") {
+            sap_core.vec_push_unique(mut out, cidr)
+        }
+    }
+    out
+}
+
+/// Fast zero-subprocess NIC/route metadata lookup for `machine.db` sync.
+pub fn probe_net_basics() -> (str, str, str) needs { std.sys.Process } {
+    let rt = run_cmd_capture("ip", ["-o", "-4", "route", "show", "to", "default"], 2)
+    let (_, iface) = parse_default_route(rt)
+    if iface.is_empty() { return ("", "", "") }
+    let et_i = run_cmd_capture("ethtool", ["-i", iface.clone()], 2)
+    let (drv, _) = parse_ethtool_driver(et_i)
+    let tc_q = run_cmd_capture("tc", ["qdisc", "show", "dev", iface.clone()], 2)
+    let root_q = ""
+    let tc_lines = tc_q.split("\n")
+    let first_line = tc_lines.get_cloned(0) ?? ""
+    let first_toks = split_ws_tokens(first_line)
+    if first_toks.len() >= 2 && first_toks[0] == "qdisc" {
+        root_q = first_toks[1].clone()
+    }
+    (iface, drv, root_q)
+}
+
+priv fn read_sysctl_u64(key: str) -> u64 needs { std.sys.Fs } {
+    let p = "/proc/sys/${key.replace(".", "/")}"
+    std.num.parse_u64(read_trimmed(p)) catch { _ => 0 }
+}
+
+priv fn read_sysctl_str(key: str) -> str needs { std.sys.Fs } {
+    read_trimmed("/proc/sys/${key.replace(".", "/")}")
+}
+
+/// Read-only live inspection of NIC, qdisc, CAKE tins, LAN bypass, services, sysctls, DNS, and sudoers helper.
+pub fn probe_net_status(paths: HostPaths) -> NetStatusSnapshot needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let _ = paths
+    let snap = NetStatusSnapshot {}
+    let rt = run_cmd_capture("ip", ["-o", "-4", "route", "show", "to", "default"], 2)
+    let (gw, iface) = parse_default_route(rt)
+    snap.gateway = gw
+    snap.iface = iface.clone()
+    if iface.is_empty() {
+        return snap
+    }
+
+    let speed_s = read_trimmed("/sys/class/net/${iface}/speed")
+    snap.link_speed_mbps = std.num.parse_u64(speed_s) catch { _ => 0 }
+    snap.duplex = read_trimmed("/sys/class/net/${iface}/duplex")
+    snap.tx_errors = read_iface_stat_u64(iface, "tx_errors")
+    snap.rx_errors = read_iface_stat_u64(iface, "rx_errors")
+    snap.rx_missed = read_iface_stat_u64(iface, "rx_missed_errors")
+
+    let link_routes = run_cmd_capture("ip", ["-o", "-4", "route", "show", "scope", "link", "dev", iface.clone()], 2)
+    snap.lan_subnets = parse_lan_subnets(link_routes)
+
+    let et_i = run_cmd_capture("ethtool", ["-i", iface.clone()], 2)
+    let (drv, fw) = parse_ethtool_driver(et_i)
+    snap.driver = drv
+    snap.firmware = fw
+    snap.eee_state = parse_ethtool_eee(run_cmd_capture("ethtool", ["--show-eee", iface.clone()], 2))
+    let (rc, rm, tc, tm) = parse_ethtool_rings(run_cmd_capture("ethtool", ["-g", iface.clone()], 2))
+    snap.ring_rx_cur = rc
+    snap.ring_rx_max = rm
+    snap.ring_tx_cur = tc
+    snap.ring_tx_max = tm
+    let et_c = run_cmd_capture("ethtool", ["-c", iface.clone()], 2)
+    snap.coalescing_supported = !et_c.is_empty() && !sap_core.contains_ci(et_c, "not supported")
+
+    let irqs = std.sys.Fs.read_text("/proc/interrupts") catch { _ => "" }
+    let ilines = irqs.split("\n")
+    for raw_l in move ilines {
+        if raw_l.contains(iface) {
+            let toks = split_ws_tokens(raw_l.trim())
+            if !toks.is_empty() {
+                snap.irq_numbers.push(toks[0].replace(":", ""))
+            }
+        }
+    }
+
+    let tc_q = run_cmd_capture("tc", ["-s", "qdisc", "show", "dev", iface.clone()], 3)
+    let tc_c = run_cmd_capture("tc", ["-s", "class", "show", "dev", iface.clone()], 3)
+    let tc_f = run_cmd_capture("tc", ["-s", "filter", "show", "dev", iface.clone(), "parent", "1:"], 3)
+    if tc_f.trim().is_empty() {
+        tc_f = run_cmd_capture("tc", ["-s", "filter", "show", "dev", iface.clone()], 3)
+    }
+    let tc_f_ing = run_cmd_capture("tc", ["-s", "filter", "show", "dev", iface.clone(), "ingress"], 3)
+    let tc_lines = tc_q.split("\n")
+    let first_line = tc_lines.get_cloned(0) ?? ""
+    let first_toks = split_ws_tokens(first_line)
+    if first_toks.len() >= 2 && first_toks[0] == "qdisc" {
+        snap.root_qdisc = first_toks[1].clone()
+    }
+    snap.cake_tins = parse_tc_cake_tins(tc_q)
+    snap.active_shaper_rate_mbps = parse_cake_bandwidth_mbps(tc_q)
+    let (bypass_ok, bypass_rate, bypass_flt) = parse_tc_lan_bypass(tc_q, tc_c, tc_f)
+    snap.lan_bypass_ok = bypass_ok
+    snap.ingress_lan_bypass_ok = parse_tc_ingress_lan_bypass(tc_f_ing)
+    snap.lan_bypass_rate = bypass_rate
+    snap.lan_bypass_filter = bypass_flt
+    snap.ifb_present = std.sys.Fs.exists("/sys/class/net/ifb0") catch { _ => false }
+    if snap.ifb_present {
+        let tc_ifb_q = run_cmd_capture("tc", ["-s", "qdisc", "show", "dev", "ifb0"], 3)
+        snap.active_ingress_shaper_rate_mbps = parse_cake_bandwidth_mbps(tc_ifb_q)
+    }
+    snap.link_type = infer_link_type(tc_q, iface, 0.0, 0.0)
+
+    snap.wan_cake_service = run_cmd_capture("systemctl", ["is-active", "wan-cake-shaper.service"], 2).trim()
+    if snap.wan_cake_service.is_empty() { snap.wan_cake_service = "inactive" }
+    snap.bpftune_service = run_cmd_capture("systemctl", ["is-active", "bpftune.service"], 2).trim()
+    if snap.bpftune_service.is_empty() { snap.bpftune_service = "inactive" }
+    snap.bpftune_tuners = parse_bpftune_tuners(run_cmd_capture("systemctl", ["cat", "bpftune.service"], 2))
+    let wiv = run_cmd_capture("systemctl", ["--user", "is-active", "wivrn.service"], 2).trim()
+    snap.wivrn_active = wiv == "active"
+
+    snap.tcp_cc = read_sysctl_str("net.ipv4.tcp_congestion_control")
+    snap.default_qdisc = read_sysctl_str("net.core.default_qdisc")
+    snap.tcp_notsent_lowat = read_sysctl_u64("net.ipv4.tcp_notsent_lowat")
+    snap.tcp_ecn = read_sysctl_u64("net.ipv4.tcp_ecn")
+    snap.tcp_timestamps = read_sysctl_u64("net.ipv4.tcp_timestamps")
+    snap.tcp_sack = read_sysctl_u64("net.ipv4.tcp_sack")
+    snap.tcp_window_scaling = read_sysctl_u64("net.ipv4.tcp_window_scaling")
+    snap.tcp_slow_start_after_idle = read_sysctl_u64("net.ipv4.tcp_slow_start_after_idle")
+
+    let res_out = run_cmd_capture("resolvectl", ["status"], 2)
+    let (dns_srv, dns_dot) = parse_resolvectl_dns(res_out, iface)
+    snap.dns_server = dns_srv
+    snap.dns_dot_enabled = dns_dot
+
+    // Strictly non-interactive sudo -n check (never hangs waiting for password).
+    let s_out = run_cmd_capture("sudo", ["-n", "/usr/local/bin/steam-net-boost", "status"], 2).trim()
+    if !s_out.is_empty() && s_out.contains("interface=") {
+        snap.sudo_net_boost_ok = true
+        snap.sudo_net_boost_status = s_out
+    } else {
+        let local_s = run_cmd_capture("${paths.home}/.local/bin/steam-net-boost", ["status"], 2).trim()
+        snap.sudo_net_boost_ok = false
+        snap.sudo_net_boost_status = if !local_s.is_empty() { "${local_s} (user-space only)" } else { "sudo -n unavailable" }
+    }
+
+    let (bg_rx, bg_tx) = sample_nic_rate_mbps(iface, 500)
+    snap.bg_rx_mbps = bg_rx
+    snap.bg_tx_mbps = bg_tx
+    snap
+}
+
+priv fn run_ping_target(target: str, count: u64, interval_s: str, timeout_s: u64) -> sap_core.NetPingStats needs { std.sys.Process } {
+    if target.is_empty() { return sap_core.NetPingStats {} }
+    let cnt_s = "${count}"
+    let raw = run_cmd_capture("ping", ["-4", "-n", "-c", cnt_s, "-i", interval_s.clone(), "-W", "1", target.clone()], timeout_s)
+    let rtts = parse_ping_rtts(raw)
+    sap_core.compute_ping_stats(target, rtts.view_of(), count)
+}
+
+priv fn run_shell_capture(script: str, timeout_secs: u64) -> str needs { std.sys.Process } {
+    run_cmd_capture("bash", ["-c", script.clone()], timeout_secs)
+}
+
+priv fn run_load_phase(iface: str, upload: bool, secs: u64, ping_target: str) -> (f64, sap_core.NetPingStats) needs { std.sys.Fs, std.sys.Process } {
+    let ping_cnt = secs * 20
+    let p_tmp = "/tmp/sap-net-ping-${if upload { "ul" } else { "dl" }}.txt"
+    let r1 = read_iface_stat_u64(iface, "rx_bytes")
+    let t1 = read_iface_stat_u64(iface, "tx_bytes")
+    let n1 = std.perf.now_ns()
+
+    let load_script = if upload {
+        """
+set -u
+PF="/tmp/sap-net-ul-$$$$.bin"
+trap 'rm -f "$$PF"' EXIT
+dd if=/dev/zero of="$$PF" bs=1M count=15 status=none 2>/dev/null || exit 1
+ping -4 -n -c ${ping_cnt} -i 0.05 -W 1 "${ping_target}" >"${p_tmp}" 2>&1 &
+PPID_P=$$!
+PIDS=""
+for _ in 1 2; do
+    curl -4 -sS --proto =https -o /dev/null --max-time ${secs} -X POST --data-binary "@$$PF" "https://speed.cloudflare.com/__up" 2>/dev/null &
+    PIDS="$$PIDS $$!"
+done
+for p in $$PIDS; do wait "$$p" 2>/dev/null || true; done
+kill "$$PPID_P" 2>/dev/null || true
+wait "$$PPID_P" 2>/dev/null || true
+"""
+    } else {
+        """
+set -u
+ping -4 -n -c ${ping_cnt} -i 0.05 -W 1 "${ping_target}" >"${p_tmp}" 2>&1 &
+PPID_P=$$!
+PIDS=""
+for _ in 1 2 3 4; do
+    curl -4 -sS --proto =https -o /dev/null --max-time ${secs} "https://speed.cloudflare.com/__down?bytes=50000000" 2>/dev/null &
+    PIDS="$$PIDS $$!"
+done
+for p in $$PIDS; do wait "$$p" 2>/dev/null || true; done
+kill "$$PPID_P" 2>/dev/null || true
+wait "$$PPID_P" 2>/dev/null || true
+"""
+    }
+    let _ = run_shell_capture(load_script, secs + 6)
+    let n2 = std.perf.now_ns()
+    let r2 = read_iface_stat_u64(iface, "rx_bytes")
+    let t2 = read_iface_stat_u64(iface, "tx_bytes")
+    let dt_s = if n2 > n1 { (n2 - n1).to_f64() / 1000000000.0 } else { secs.to_f64() }
+    let mbps = if dt_s > 0.0 {
+        if upload {
+            if t2 >= t1 { ((t2 - t1).to_f64() * 8.0) / dt_s / 1000000.0 } else { 0.0 }
+        } else {
+            if r2 >= r1 { ((r2 - r1).to_f64() * 8.0) / dt_s / 1000000.0 } else { 0.0 }
+        }
+    } else {
+        0.0
+    }
+    let ping_txt = std.sys.Fs.read_text(p_tmp) catch { _ => "" }
+    let _ = try std.sys.Fs.remove(p_tmp)
+    let rtts = parse_ping_rtts(ping_txt)
+    let stats = sap_core.compute_ping_stats(ping_target, rtts.view_of(), rtts.len())
+    (mbps, stats)
+}
+
+/// Active end-to-end internet, bufferbloat, DNS, and NIC profiler.
+/// Uses structured concurrency (`scope`/`fork`) during Phase 1 idle probes.
+pub fn run_live_net_probe(paths: HostPaths, full: bool) -> sap_core.NetProbeReport needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let ts = std.sys.Clock.wall()
+    let now_s: i64 = if ts.ns <= 0 { 0 } else { ts.ns / 1000000000 }
+    let snap = probe_net_status(paths)
+    let report = sap_core.NetProbeReport {
+        recorded_at: now_s
+        iface: snap.iface.clone()
+        driver: snap.driver.clone()
+        gateway: snap.gateway.clone()
+        link_speed_mbps: if snap.link_speed_mbps > 0 { snap.link_speed_mbps } else { 1000u64 }
+        link_type: snap.link_type.clone()
+        lan_subnets: snap.lan_subnets.clone()
+        active_qdisc: snap.root_qdisc.clone()
+        active_shaper_rate_mbps: snap.active_shaper_rate_mbps
+        active_ingress_shaper_rate_mbps: snap.active_ingress_shaper_rate_mbps
+        bg_rx_mbps: snap.bg_rx_mbps
+        bg_tx_mbps: snap.bg_tx_mbps
+        dns_server: snap.dns_server.clone()
+        wivrn_active: snap.wivrn_active
+    }
+    if snap.iface.is_empty() {
+        report.recommendations.push("No active default IPv4 network interface detected.")
+        return report
+    }
+
+    let idle_pkts: u64 = if full { 40 } else { 20 }
+    let load_secs: u64 = if full { 7 } else { 4 }
+
+    let gw_stats = sap_core.NetPingStats {}
+    let cf_stats = sap_core.NetPingStats {}
+    let dns_cached_out = ""
+    let dns_uncached_out = ""
+
+    scope {
+        let t_gw = fork { run_ping_target(snap.gateway, idle_pkts, "0.05", 8) }
+        let t_cf = fork { run_ping_target("1.1.1.1", idle_pkts, "0.05", 8) }
+        let t_dc = fork { run_cmd_capture("dig", ["cloudflare.com"], 4) }
+        let t_du = fork { run_cmd_capture("dig", ["@1.1.1.1", "cloudflare.com"], 4) }
+        gw_stats = std.tasks.Task.join_ok(move t_gw)
+        cf_stats = std.tasks.Task.join_ok(move t_cf)
+        dns_cached_out = std.tasks.Task.join_ok(move t_dc)
+        dns_uncached_out = std.tasks.Task.join_ok(move t_du)
+    }
+
+    report.idle_gw = gw_stats
+    report.idle_primary = cf_stats.clone()
+    report.dns_cached_ms = parse_dig_query_time_ms(dns_cached_out)
+    report.dns_uncached_ms = parse_dig_query_time_ms(dns_uncached_out)
+
+    // When background TX/RX is already active, use min RTT floor so pre-existing
+    // saturation never hides bufferbloat behind an inflated idle p50.
+    let bg_saturated = snap.bg_tx_mbps >= 2.0 || snap.bg_rx_mbps >= 10.0
+    if bg_saturated && cf_stats.min_ms > 0.0 {
+        report.idle_baseline_ms = cf_stats.min_ms
+        report.idle_baseline_source = "min-floor (active bg traffic)"
+    } else if cf_stats.p50_ms > 0.0 {
+        report.idle_baseline_ms = cf_stats.p50_ms
+        report.idle_baseline_source = "p50"
+    } else {
+        report.idle_baseline_ms = cf_stats.min_ms
+        report.idle_baseline_source = "min"
+    }
+
+    let (dl_mbps, dl_ping) = run_load_phase(snap.iface, false, load_secs, "1.1.1.1")
+    let (ul_mbps, ul_ping) = run_load_phase(snap.iface, true, load_secs, "1.1.1.1")
+    report.dl_mbps = dl_mbps
+    report.ul_mbps = ul_mbps
+    report.dl_loaded = dl_ping.clone()
+    report.ul_loaded = ul_ping.clone()
+    report.link_type = infer_link_type(snap.root_qdisc, snap.iface, dl_mbps, ul_mbps)
+
+    let dl_ref = if dl_ping.p95_ms > 0.0 { dl_ping.p95_ms } else { dl_ping.avg_ms }
+    let ul_ref = if ul_ping.p95_ms > 0.0 { ul_ping.p95_ms } else { ul_ping.avg_ms }
+    report.dl_bloat_delta_ms = std.num.max(dl_ref - report.idle_baseline_ms, 0.0)
+    report.ul_bloat_delta_ms = std.num.max(ul_ref - report.idle_baseline_ms, 0.0)
+
+    let worst_loss = std.num.max(cf_stats.loss_pct, std.num.max(dl_ping.loss_pct, ul_ping.loss_pct))
+    let idle_spread = std.num.max(cf_stats.p50_ms - cf_stats.min_ms, 0.0)
+    report.bufferbloat_grade = sap_core.compute_bufferbloat_grade(report.dl_bloat_delta_ms, report.ul_bloat_delta_ms, worst_loss)
+    report.stability_score = sap_core.compute_gaming_stability_score(
+        cf_stats.mdev_ms, report.dl_bloat_delta_ms, report.ul_bloat_delta_ms, worst_loss, idle_spread,
+    )
+
+    let cal = sap_core.plan_cake_calibration(report)
+    if cal.noisy_probe || bg_saturated {
+        report.recommendations.push("Background traffic detected during probe (RX=${sap_core.fmt_1dp(snap.bg_rx_mbps)} Mbps, TX=${sap_core.fmt_1dp(snap.bg_tx_mbps)} Mbps); pause bulk apps before re-calibrating (existing shaper caps preserved).")
+    }
+    if !cal.noisy_probe && snap.active_shaper_rate_mbps > 0.0 && report.ul_bloat_delta_ms > 15.0 && cal.egress_kbit < (snap.active_shaper_rate_mbps * 1000.0).to_u64() {
+        report.recommendations.push("Active CAKE egress cap (${sap_core.fmt_1dp(snap.active_shaper_rate_mbps)} Mbps) still shows +${sap_core.fmt_1dp(report.ul_bloat_delta_ms)}ms UL bloat; calibrate down to ${cal.egress_kbit / 1000} Mbps (${cal.egress_kbit} Kbit).")
+    }
+    if cal.ingress_enabled && !snap.ifb_present {
+        report.recommendations.push("Download bufferbloat +${sap_core.fmt_1dp(report.dl_bloat_delta_ms)}ms; enable LAN-exempted IFB ingress CAKE at ${cal.ingress_kbit / 1000} Mbps.")
+    }
+    if snap.ifb_present && !snap.ingress_lan_bypass_ok {
+        report.recommendations.push("IFB ingress active on ifb0 without pref 10 LAN/WiVRn bypass; re-apply with updated steam-net-boost to prevent throttling local LAN/VR traffic.")
+    }
+    if snap.eee_state == "on" {
+        report.recommendations.push("Disable Energy-Efficient Ethernet (EEE) on ${snap.iface} to eliminate LPI wake jitter.")
+    }
+    if !snap.lan_bypass_ok && snap.wivrn_active {
+        report.recommendations.push("WiVRn is active but HTB 1:10 LAN bypass was not detected; preserve unthrottled 1Gbps+ LAN bypass.")
+    }
+    let has_video_pkts = false
+    let has_voice_pkts = false
+    for ti in 0..snap.cake_tins.len() {
+        if snap.cake_tins[ti].name == "Video" && snap.cake_tins[ti].pkts > 0 { has_video_pkts = true }
+        if snap.cake_tins[ti].name == "Voice" && snap.cake_tins[ti].pkts > 0 { has_voice_pkts = true }
+    }
+    if has_voice_pkts && !has_video_pkts && snap.root_qdisc == "htb" {
+        report.recommendations.push("CAKE diffserv4 Video tin has 0 packets while Voice is populated: avoid CS4/CS5 for bulk-burst game traffic (use AF41 for Video tin 50%).")
+    }
+    report
+}

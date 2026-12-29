@@ -425,6 +425,34 @@ priv fn execute_run_with_context(
         final_cmd.push(parsed.cmd_args[ci].clone())
     }
 
+    // Optional automatic cgroupv2 DSCP QoS scope wrapper (strictly fail-open).
+    let no_net = (std.sys.Env.var("SAP_NO_NET_BOOST") ?? "0") == "1"
+    if plan.use_net_opt && !no_net && plan.net_dscp != "none"
+        && !paths.runtime_dir.is_empty()
+        && (std.sys.Fs.exists("${paths.runtime_dir}/bus") catch { _ => false })
+        && (std.sys.Fs.exists("/usr/local/bin/steam-net-boost") catch { _ => false })
+        && (sap_probe.find_in_path("systemd-run", paths.path_env) is .Some(_))
+    {
+        let self_sap = (try std.sys.Process.self_path()).ok() ?? "sap"
+        let slice_tag = match plan.net_profile {
+            "competitive-fps" => "fps"
+            "mmo-coop-extraction" => "coop"
+            "vr-lan-stream" => "vr"
+            _ => "gen"
+        }
+        let unit_id = "sap-game-${if plan.appid.is_empty() { "0" } else { plan.appid }}-${now_epoch_u64()}-${self_pid_str()}-${std.perf.now_ns() % 1000000}"
+        let scoped: Vec<str> = [
+            "systemd-run", "--user", "--scope",
+            "--slice=app-sapnet_${slice_tag}.slice",
+            "--unit=${unit_id}", "--quiet", "--",
+            self_sap, "_net-scope-exec",
+            "--profile", plan.net_profile.clone(),
+            "--dscp", plan.net_dscp.clone(), "--",
+        ]
+        for ci in 0..final_cmd.len() { scoped.push(final_cmd[ci].clone()) }
+        final_cmd = scoped
+    }
+
     // Per-game LACT GPU profile acquire with unconditional fail-open defer restore.
     let lact_guard = sap_core.LactGuardState {}
     if !plan.lact_profile.is_empty() && (sap_probe.find_in_path("lact", paths.path_env) is .Some(_)) {
@@ -609,6 +637,27 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     for ci in 0..vr_parsed.cmd_args.len() {
         final_cmd.push(vr_parsed.cmd_args[ci].clone())
     }
+    // Also guard VR launches with cgroupv2 DSCP scope wrapper (1 Gbps LAN/WiVRn bypass preserved).
+    let vr_no_net = (std.sys.Env.var("SAP_NO_NET_BOOST") ?? "0") == "1"
+    if plan.use_net_opt && !vr_no_net
+        && !paths.runtime_dir.is_empty()
+        && (std.sys.Fs.exists("${paths.runtime_dir}/bus") catch { _ => false })
+        && (std.sys.Fs.exists("/usr/local/bin/steam-net-boost") catch { _ => false })
+        && (sap_probe.find_in_path("systemd-run", paths.path_env) is .Some(_))
+    {
+        let self_sap = (try std.sys.Process.self_path()).ok() ?? "sap"
+        let vr_unit_id = "sap-vr-${now_epoch_u64()}-${self_pid_str()}-${std.perf.now_ns() % 1000000}"
+        let scoped: Vec<str> = [
+            "systemd-run", "--user", "--scope",
+            "--slice=app-sapnet_vr.slice",
+            "--unit=${vr_unit_id}", "--quiet", "--",
+            self_sap, "_net-scope-exec",
+            "--profile", "vr-lan-stream",
+            "--dscp", "af41", "--",
+        ]
+        for ci in 0..final_cmd.len() { scoped.push(final_cmd[ci].clone()) }
+        final_cmd = scoped
+    }
     let rc = exec_game_fail_open(
         paths,
         final_cmd.view_of(),
@@ -665,6 +714,10 @@ pub struct DoctorJsonReport {
     pub fixed_symlinks: u64 = 0
     pub db_integrity: str = ""
     pub systemd_units: Vec<str> = []
+    pub net_status: str = ""
+    pub net_bloat_grade: str = ""
+    pub net_sudo_ready: bool = false
+    pub net_lan_bypass_ok: bool = false
 }
 
 priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_fix: bool, want_json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
@@ -874,7 +927,7 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
     }
 
     // 5. User systemd units status.
-    let units = ["sap-db-sync.path", "sap-db-sync.timer", "sap-db-online-sync.timer", "steam-auto-profiler-sync.path", "steam-auto-proton-update.timer"]
+    let units = ["sap-db-sync.path", "sap-db-sync.timer", "sap-db-online-sync.timer", "sap-net-probe.timer", "steam-auto-profiler-sync.path", "steam-auto-proton-update.timer"]
     for u in units {
         let st = sap_probe.run_cmd_capture("systemctl", ["--user", "is-enabled", u.clone()], 2).trim()
         let label = if st.is_empty() { "not-installed" } else { st }
@@ -884,7 +937,20 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         }
     }
 
-    // 5. Optional strictly user-space self-maintenance (--fix / --clean-stale).
+    // 6. Network QoS & Bufferbloat Audit (strictly read-only).
+    let nsnap = sap_probe.probe_net_status(paths)
+    report.net_sudo_ready = nsnap.sudo_net_boost_ok
+    report.net_lan_bypass_ok = nsnap.lan_bypass_ok
+    report.net_bloat_grade = mf.net_bloat_grade.clone()
+    report.net_status = "iface=${nsnap.iface} qdisc=${nsnap.root_qdisc} cap=${sap_core.fmt_1dp(nsnap.active_shaper_rate_mbps)}Mbps eee=${nsnap.eee_state} lan_bypass=${nsnap.lan_bypass_ok} ifb0=${nsnap.ifb_present} sudo_helper=${nsnap.sudo_net_boost_ok}"
+    if !want_json {
+        write_stdout("--- Network QoS & Bufferbloat Audit ---\n")
+        write_stdout("[${if nsnap.lan_bypass_ok { "OK" } else { "WARN" }}] net_qdisc: ${report.net_status}\n")
+        write_stdout("[INFO] net_probe_last: dl=${sap_core.fmt_1dp(mf.net_calibrated_dl_mbps)}Mbps ul=${sap_core.fmt_1dp(mf.net_calibrated_ul_mbps)}Mbps idle=${sap_core.fmt_1dp(mf.net_idle_rtt_ms)}ms grade=${if mf.net_bloat_grade.is_empty() { "N/A" } else { mf.net_bloat_grade }} score=${mf.net_stability_score}/100\n")
+        write_stdout("[${if nsnap.sudo_net_boost_ok { "OK" } else { "INFO" }}] net_helper: ${nsnap.sudo_net_boost_status}\n")
+    }
+
+    // 7. Optional strictly user-space self-maintenance (--fix / --clean-stale).
     if do_fix {
         let now_s = now_epoch_u64()
         let pruned_rec: u64 = 0
@@ -1063,7 +1129,7 @@ priv fn has_nul_byte(s: str) -> bool {
 
 priv fn build_child_env_map(sets: [sap_core.EnvPair], unsets: [str]) -> Option<std.sys.EnvMap> needs { std.sys.Env } {
     let base = std.sys.Env.snapshot()
-    let patch = std.sys.EnvPatch.new()
+    let patch = std.sys.EnvPatch.new().unset("SAP_ARGV0")
     for i in 0..unsets.len() {
         patch = patch.unset(unsets[i])
     }

@@ -24,7 +24,7 @@ pub fn is_allowed_profile_key(key: str) -> bool {
         | "PROTON_USE_PIPEWIRE" | "USE_PIPEWIRE" | "USE_NO_NTSYNC" | "NO_NTSYNC"
         | "PROTON_NO_NTSYNC" | "USE_NO_DECORATION" | "NO_DECORATION"
         | "USE_KEEP_OVERLAY" | "KEEP_OVERLAY" | "USE_NO_OVERLAY" | "NO_OVERLAY"
-        | "USE_NET_OPT" | "NETOPT" | "USE_SDL" | "SDL" | "USE_CEF_FIX" | "CEF"
+        | "USE_NET_OPT" | "NETOPT" | "NET_PROFILE" | "USE_SDL" | "SDL" | "USE_CEF_FIX" | "CEF"
         | "VULKAN" | "PRIME" | "BENCH" | "BENCH_DURATION" | "AUTO_HDR_SWITCH"
         | "VRR_CAP" | "VRR_MINUS_MARGIN" | "WAYLANDDRV_SHORTCUT_INHIBIT"
         | "WAYLANDDRV_PRIMARY_MONITOR"
@@ -50,7 +50,7 @@ pub fn is_allowed_environment_d_key(key: str) -> bool {
         | "AUTO_HDR_SWITCH" | "HDR_MODE" | "DXVK_HDR" | "DXVK_NO_HDR"
         | "PROTON_VKD3D_LOWLATENCY" | "PROTON_DXVK_LOWLATENCY"
         | "USE_OPENAL_HRTF" | "SAP_DISCORD_IPC"
-        | "AUTO_SAVE_BACKUP" | "LACT_PROFILE" | "SAP_MINIMAL" => true
+        | "AUTO_SAVE_BACKUP" | "LACT_PROFILE" | "SAP_MINIMAL" | "NET_PROFILE" => true
         _ => false
     }
 }
@@ -358,6 +358,13 @@ pub fn apply_env_pairs_with_layer(mut ov: ProfileOverrides, pairs: [EnvPair], la
             "USE_NET_OPT" | "NETOPT" => {
                 let tb = parse_tri_bool(v)
                 if tb != .Auto { ov.net_opt = tb }
+            }
+            "NET_PROFILE" => {
+                let np = parse_net_profile(v)
+                if np != .Auto {
+                    ov.net_profile = np
+                    ov.net_profile_source = "${eff_layer}:NET_PROFILE=${v}"
+                }
             }
             "USE_SDL" | "SDL" => {
                 let tb = parse_tri_bool(v)

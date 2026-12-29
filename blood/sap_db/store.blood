@@ -138,6 +138,23 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
         return .None
     }
     let machine = std.json.decode<sap_core.MachineFacts>(mf_json) catch { _ => return .None }
+    // Fail-open enrich machine network calibration fields from latest net_probes row.
+    if machine.net_calibrated_ul_mbps == 0.0 {
+        if (try db.query_params(
+            "SELECT dl_mbps, ul_mbps, idle_baseline_ms, bufferbloat_grade, stability_score, iface, driver FROM net_probes ORDER BY id DESC LIMIT 1",
+            [],
+        )) is .Ok(np_rows) {
+            if !np_rows.is_empty() {
+                if np_rows.cell(0, 0) is .Some(v) { machine.net_calibrated_dl_mbps = v.as_f64() ?? 0.0 }
+                if np_rows.cell(0, 1) is .Some(v) { machine.net_calibrated_ul_mbps = v.as_f64() ?? 0.0 }
+                if np_rows.cell(0, 2) is .Some(v) { machine.net_idle_rtt_ms = v.as_f64() ?? 0.0 }
+                if np_rows.cell(0, 3) is .Some(v) { machine.net_bloat_grade = v.as_str() ?? "" }
+                if np_rows.cell(0, 4) is .Some(v) { machine.net_stability_score = std.num.clamp(v.as_i64() ?? 0i64, 0i64, 100i64).to_u8() }
+                if machine.net_iface.is_empty() { machine.net_iface = cell_str(np_rows, 5) }
+                if machine.net_driver.is_empty() { machine.net_driver = cell_str(np_rows, 6) }
+            }
+        }
+    }
 
     let game: Option<sap_core.GameFacts> = .None
     let recovery = sap_core.RecoveryState { appid: appid.clone() }
@@ -899,6 +916,16 @@ pub fn format_db_inspect_json(section: str) -> str needs { sql.Db } fails { sql.
         b.push_str(",\n  \"catalog_freshness\": ")
         b.push_str(std.json.encode(cf))
     }
+    if want_all || section == "net_probes" {
+        let nps = list_net_probes(10)?
+        b.push_str(",\n  \"net_probes\": ")
+        b.push_str(std.json.encode(nps))
+    }
+    if want_all || section == "net_profiles" {
+        let nprofs = list_net_profiles()?
+        b.push_str(",\n  \"net_profiles\": ")
+        b.push_str(std.json.encode(nprofs))
+    }
     b.push_str("\n}\n")
     b.to_str() catch { _ => "{}" }
 }
@@ -1238,4 +1265,128 @@ pub fn delete_bench_session(appid: str) -> i64 needs { sql.Db, sql.sqlite.Sqlite
 pub fn delete_all_bench_sessions() -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
     let _ = sql"DELETE FROM bench_sessions".exec()?
     sql.sqlite.Sqlite.changes()?
+}
+
+// === SAP Net Engine Persistence (net_probes, net_profiles, net_shaper_state) ===
+
+pub fn record_net_probe(p: sap_core.NetProbeReport) -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let rj = std.json.encode(p)
+    let score: i64 = p.stability_score.to_i64()
+    let loss: f64 = std.num.max(p.idle_primary.loss_pct, std.num.max(p.dl_loaded.loss_pct, p.ul_loaded.loss_pct))
+    let _ = sql"""
+        INSERT INTO net_probes(
+            iface, driver, link_type, dl_mbps, ul_mbps,
+            idle_baseline_ms, idle_jitter_ms, dl_bloat_delta_ms, ul_bloat_delta_ms,
+            loss_pct, dns_uncached_ms, bufferbloat_grade, stability_score,
+            report_json, recorded_at
+        ) VALUES(
+            ${p.iface}, ${p.driver}, ${p.link_type}, ${p.dl_mbps}, ${p.ul_mbps},
+            ${p.idle_baseline_ms}, ${p.idle_primary.mdev_ms}, ${p.dl_bloat_delta_ms}, ${p.ul_bloat_delta_ms},
+            $loss, ${p.dns_uncached_ms}, ${p.bufferbloat_grade}, $score,
+            $rj, ${p.recorded_at}
+        )
+    """.exec()?
+    sql.sqlite.Sqlite.last_insert_rowid()?
+}
+
+pub fn latest_net_probe() -> Option<NetProbeRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT id, iface, driver, link_type, dl_mbps, ul_mbps,
+               idle_baseline_ms, idle_jitter_ms, dl_bloat_delta_ms, ul_bloat_delta_ms,
+               loss_pct, dns_uncached_ms, bufferbloat_grade, stability_score,
+               report_json, recorded_at
+        FROM net_probes ORDER BY id DESC LIMIT 1
+    """.query_opt<NetProbeRow>()?
+}
+
+pub fn list_net_probes(limit: i64) -> Vec<NetProbeRow> needs { sql.Db } fails { sql.Error } {
+    let cap = if limit <= 0 { 20i64 } else { limit }
+    sql"""
+        SELECT id, iface, driver, link_type, dl_mbps, ul_mbps,
+               idle_baseline_ms, idle_jitter_ms, dl_bloat_delta_ms, ul_bloat_delta_ms,
+               loss_pct, dns_uncached_ms, bufferbloat_grade, stability_score,
+               report_json, recorded_at
+        FROM net_probes ORDER BY id DESC LIMIT $cap
+    """.query_as<NetProbeRow>()?
+}
+
+pub fn upsert_net_profile(
+    appid: str,
+    d: sap_core.NetDecision,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let np = d.profile.as_str()
+    let _ = sql"""
+        INSERT INTO net_profiles(appid, net_profile, dscp, cake_tin, source, updated_at)
+        VALUES($appid, $np, ${d.dscp}, ${d.cake_tin}, ${d.profile_source}, $now_s)
+        ON CONFLICT(appid) DO UPDATE SET
+            net_profile = excluded.net_profile,
+            dscp = excluded.dscp,
+            cake_tin = excluded.cake_tin,
+            source = excluded.source,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn load_net_profile(appid: str) -> Option<NetProfileRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, net_profile, dscp, cake_tin, source, updated_at
+        FROM net_profiles WHERE appid = $appid
+    """.query_opt<NetProfileRow>()?
+}
+
+pub fn list_net_profiles() -> Vec<NetProfileRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, net_profile, dscp, cake_tin, source, updated_at
+        FROM net_profiles ORDER BY appid ASC
+    """.query_as<NetProfileRow>()?
+}
+
+pub fn upsert_net_shaper_state(
+    plan: sap_core.CakeCalibrationPlan,
+    applied: bool,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let pj = std.json.encode(plan)
+    let ovh = plan.overhead.to_i64()
+    let mpu = plan.mpu.to_i64()
+    let rtt = plan.rtt_ms.to_i64()
+    let eg = plan.egress_kbit.to_i64()
+    let ing_en: i64 = if plan.ingress_enabled { 1 } else { 0 }
+    let ing = plan.ingress_kbit.to_i64()
+    let af: i64 = if plan.ack_filter { 1 } else { 0 }
+    let lb = plan.lan_bypass_mbps.to_i64()
+    let app_i: i64 = if applied { 1 } else { 0 }
+    let _ = sql"""
+        INSERT INTO net_shaper_state(
+            iface, framing, overhead, mpu, rtt_ms, egress_kbit,
+            ingress_enabled, ingress_kbit, ack_filter, lan_bypass_mbps,
+            applied, plan_json, updated_at
+        ) VALUES(
+            ${plan.iface}, ${plan.framing}, $ovh, $mpu, $rtt, $eg,
+            $ing_en, $ing, $af, $lb, $app_i, $pj, $now_s
+        )
+        ON CONFLICT(iface) DO UPDATE SET
+            framing = excluded.framing,
+            overhead = excluded.overhead,
+            mpu = excluded.mpu,
+            rtt_ms = excluded.rtt_ms,
+            egress_kbit = excluded.egress_kbit,
+            ingress_enabled = excluded.ingress_enabled,
+            ingress_kbit = excluded.ingress_kbit,
+            ack_filter = excluded.ack_filter,
+            lan_bypass_mbps = excluded.lan_bypass_mbps,
+            applied = excluded.applied,
+            plan_json = excluded.plan_json,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn load_net_shaper_state(iface: str) -> Option<NetShaperStateRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT iface, framing, overhead, mpu, rtt_ms, egress_kbit,
+               ingress_enabled, ingress_kbit, ack_filter, lan_bypass_mbps,
+               applied, plan_json, updated_at
+        FROM net_shaper_state WHERE iface = $iface
+    """.query_opt<NetShaperStateRow>()?
 }

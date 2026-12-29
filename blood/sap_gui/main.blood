@@ -147,6 +147,14 @@ priv fn run_gui_worker(
                     reload_needed: true
                 })
             }
+            .NetProbe => {
+                let out = sap_probe.run_cmd_capture(sap_bin, ["net", "probe", "--quick"], 35)
+                let _ = res_tx.try_send(GuiWorkerResult {
+                    status: if out.is_empty() { "sap net probe failed" } else { "Network probe complete" }
+                    output: if out.is_empty() { "sap net probe failed" } else { out.trim() }
+                    reload_needed: true
+                })
+            }
             .LaunchGame { appid, vr } => {
                 let uri = if vr { "steam://launch/${appid}/vr" } else { "steam://rungameid/${appid}" }
                 let lcmd = std.sys.command("steam")
@@ -392,6 +400,8 @@ pub fn main() -> u8 {
                             s.rules_audit_lines = reloaded.rules_audit_lines
                             s.local_rules_preview = reloaded.local_rules_preview
                             s.local_rules_validation_msg = reloaded.local_rules_validation_msg
+                            s.net_probe = reloaded.net_probe
+                            s.net_status = reloaded.net_status
                             rebuild_filter(mut s)
                         }
                     }

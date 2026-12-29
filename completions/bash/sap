@@ -7,7 +7,7 @@ _sap_completions() {
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
-    subcmds="run vr vr-run detect db stats recovery doctor bench clean-shaders clean-prefixes rules profiles sync proton-update ui tui version help --validate-rules"
+    subcmds="run vr vr-run detect db stats recovery doctor bench clean-shaders clean-prefixes net rules profiles sync proton-update ui tui version help --validate-rules"
     opts="-h --help -V --version --validate-rules"
 
     if ((COMP_CWORD == 1)); then
@@ -79,6 +79,13 @@ _sap_completions() {
             ;;
         clean-prefixes)
             opts="-h --help --report --json"
+            ;;
+        net)
+            if ((COMP_CWORD == 2)); then
+                mapfile -t COMPREPLY < <(compgen -W "probe status apply calibrate explain --help" -- "$cur")
+                return 0
+            fi
+            opts="-h --help --quick --full --skip-if-gaming --auto --apply --dry-run --no-ifb --json"
             ;;
         sync)
             opts="-h --help --report --dry-run --sanitize --clean --remove --migrate-cachy-run --migrate-to-sap --print-library-paths --install-systemd --keep-backups --wait-for-steam-exit --steam-exit-timeout"

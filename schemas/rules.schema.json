@@ -49,6 +49,9 @@
     "ignored_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
     "tool_or_2d_extra_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
     "anticheat_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
+    "net_competitive_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
+    "net_coop_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
+    "net_singleplayer_appids": { "type": "array", "items": { "type": "string", "pattern": "^[0-9]+$" } },
     "retired_proton_vars": { "type": "array", "items": { "type": "string" } },
     "debug_only_proton_vars": { "type": "array", "items": { "type": "string" } },
     "managed_proton_vars": { "type": "array", "items": { "type": "string" } },
@@ -86,7 +89,8 @@
           "hybrid_vr": { "type": "boolean" },
           "anticheat": { "type": "string" },
           "native_linux_preferred": { "type": "boolean" },
-          "doctor_min_build_date": { "type": "integer", "minimum": 20000101 }
+          "doctor_min_build_date": { "type": "integer", "minimum": 20000101 },
+          "net_profile": { "type": "string", "enum": ["auto", "competitive-fps", "mmo-coop-extraction", "vr-lan-stream", "singleplayer-offline", "off"] }
         }
       }
     }

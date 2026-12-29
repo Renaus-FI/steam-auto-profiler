@@ -39,6 +39,7 @@ WITH_AUTO_SYNC=0
 WITH_PROTON_UPDATER=0
 WITH_DB_SYNC=1
 WITH_ONLINE_DB_SYNC=0
+WITH_NET_PROBE_TIMER=0
 WITH_COMPLETIONS=0
 WITH_MAN=0
 SYSTEM_MODE=0
@@ -56,12 +57,13 @@ for arg in "$@"; do
         --with-db-sync) WITH_DB_SYNC=1 ;;
         --no-db-sync) WITH_DB_SYNC=0 ;;
         --with-online-db-sync) WITH_ONLINE_DB_SYNC=1 ;;
+        --with-net-probe-timer) WITH_NET_PROBE_TIMER=1 ;;
         --with-completions) WITH_COMPLETIONS=1 ;;
         --with-man) WITH_MAN=1 ;;
         --system) SYSTEM_MODE=1 ;;
         --uninstall) UNINSTALL=1 ;;
         --help|-h)
-            echo "Usage: ./install.sh [--with-auto-sync] [--with-proton-updater] [--with-db-sync|--no-db-sync] [--with-online-db-sync] [--with-completions] [--with-man] [--system] [--uninstall]"
+            echo "Usage: ./install.sh [--with-auto-sync] [--with-proton-updater] [--with-db-sync|--no-db-sync] [--with-online-db-sync] [--with-net-probe-timer] [--with-completions] [--with-man] [--system] [--uninstall]"
             exit 0
             ;;
         *)
@@ -89,6 +91,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
     if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
         systemctl --user disable --now sap-db-sync.path sap-db-sync.timer 2>/dev/null || true
         systemctl --user disable --now sap-db-online-sync.timer 2>/dev/null || true
+        systemctl --user disable --now sap-net-probe.timer 2>/dev/null || true
         systemctl --user disable --now steam-auto-profiler-sync.path 2>/dev/null || true
         systemctl --user disable --now steam-auto-proton-update.timer 2>/dev/null || true
     fi
@@ -97,6 +100,8 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
         "$SYSTEMD_USER_DIR/sap-db-sync.timer" \
         "$SYSTEMD_USER_DIR/sap-db-online-sync.service" \
         "$SYSTEMD_USER_DIR/sap-db-online-sync.timer" \
+        "$SYSTEMD_USER_DIR/sap-net-probe.service" \
+        "$SYSTEMD_USER_DIR/sap-net-probe.timer" \
         "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.path" \
         "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" \
         "$SYSTEMD_USER_DIR/steam-auto-proton-update.timer" \
@@ -257,6 +262,35 @@ EOF
     echo "Installed sap-db-online-sync.{service,timer} in $SYSTEMD_USER_DIR"
 fi
 
+if [[ "$WITH_NET_PROBE_TIMER" -eq 1 ]]; then
+    mkdir -p "$SYSTEMD_USER_DIR"
+    atomic_write_file "$SYSTEMD_USER_DIR/sap-net-probe.service" 644 <<EOF
+[Unit]
+Description=Refresh SAP Net Engine bufferbloat calibration (skipped while gaming)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$TARGET_DIR/sap net probe --quick --skip-if-gaming
+Nice=10
+IOSchedulingClass=idle
+EOF
+    atomic_write_file "$SYSTEMD_USER_DIR/sap-net-probe.timer" 644 <<EOF
+[Unit]
+Description=Weekly SAP Net Engine bufferbloat & link calibration
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=2h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+    echo "Installed sap-net-probe.{service,timer} in $SYSTEMD_USER_DIR"
+fi
+
 if [[ "$WITH_AUTO_SYNC" -eq 1 ]]; then
     mkdir -p "$SYSTEMD_USER_DIR"
     atomic_write_file "$SYSTEMD_USER_DIR/steam-auto-profiler-sync.service" 644 <<EOF
@@ -345,6 +379,9 @@ if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
     fi
     if [[ "$WITH_ONLINE_DB_SYNC" -eq 1 ]]; then
         systemctl --user enable --now sap-db-online-sync.timer 2>/dev/null || true
+    fi
+    if [[ "$WITH_NET_PROBE_TIMER" -eq 1 ]]; then
+        systemctl --user enable --now sap-net-probe.timer 2>/dev/null || true
     fi
     if [[ "$WITH_PROTON_UPDATER" -eq 1 ]]; then
         systemctl --user enable --now steam-auto-proton-update.timer 2>/dev/null || true

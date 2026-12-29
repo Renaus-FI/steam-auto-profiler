@@ -76,6 +76,7 @@ pub enum TuiCommand {
     SyncOnline
     DoctorFix
     UpdateRules
+    NetProbe
     SaveProfile { appid: str, toggles: sap_core.ProfileToggleState }
     ClearRecovery { appid: str }
     ExportDiag { out_path: str, raw: str }
@@ -100,11 +101,13 @@ pub enum Msg {
     ToggleMinimal
     ToggleSpatialAudio
     ToggleSafeBaseline
+    CycleNetProfile
     ClearSelectedRecovery
     RequestSync
     RequestOnlineSync
     RequestDoctorFix
     RequestRulesUpdate
+    RequestNetProbe
     RequestDiff
     RequestExportDiag
     CmdDone { status: str, cleared_appid: str }
@@ -178,6 +181,9 @@ pub fn format_game_badges(item: TuiGameItem) -> str {
     }
     if item.toggles.dxvk_low_latency == .On {
         tags.push("[DXVK-LL]")
+    }
+    if item.toggles.net_profile != .Auto {
+        tags.push("[NET:${sap_core.net_profile_label(item.toggles.net_profile)}]")
     }
     if item.recovery_stage > 0 { tags.push("[REC:S${item.recovery_stage}]") }
     if item.has_custom { tags.push("[CUSTOM]") }
@@ -379,6 +385,8 @@ pub fn build_tui_state_v4(
     s.system_lines.push("VR/LACT:   backend=${mf.vr_backend} | encoder=${mf.vr_encoder_summary} | lact_vr=${mf.lact_has_vr_profile}")
     s.system_lines.push("RADV exp:  ${std.text.join(mf.radv_experimental_common, ",")}")
     s.system_lines.push("RADV perf: ${std.text.join(mf.radv_perftest_common, ",")}")
+    let net_grade_s = if mf.net_bloat_grade.is_empty() { "unprobed" } else { "${mf.net_bloat_grade} (${mf.net_stability_score}/100)" }
+    s.system_lines.push("Network:   ${mf.net_iface} (${mf.net_driver}) qdisc=${mf.net_qdisc} | DL=${sap_core.fmt_1dp(mf.net_calibrated_dl_mbps)} UL=${sap_core.fmt_1dp(mf.net_calibrated_ul_mbps)} Mbps | idle=${sap_core.fmt_1dp(mf.net_idle_rtt_ms)}ms | Grade=${net_grade_s}")
     if !blood_version.is_empty() {
         s.system_lines.push("Blood:     ${blood_version}")
     }
@@ -537,6 +545,7 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                         v.row(tui.Box { width: .Fill, gap: 1 }) { mut v =>
                             v.button("btn_sync", tr(s.lang, "S Sync DB", "S Обновить БД"), .RequestSync)
                             v.button("btn_online", tr(s.lang, "O Online Sync", "O Онлайн Sync"), .RequestOnlineSync)
+                            v.button("btn_net", tr(s.lang, "N Net Probe", "N Тест сети"), .RequestNetProbe)
                             v.button("btn_fix", tr(s.lang, "F Doctor --fix", "F Доктор --fix"), .RequestDoctorFix)
                         }
                     }
@@ -568,7 +577,7 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                                 let sel_badges = format_game_badges(item)
                                 v.divider()
                                 v.text("Badges: ${sel_badges}", .{ dim: true })
-                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [n]Min:${sap_core.minimal_toggle_label(t.minimal_mode)} [p]DxvkLL:${sap_core.dxvk_ll_toggle_label(t.dxvk_low_latency)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.mlfg_toggle_label(t.mlfg, item.row.has_anticheat != 0)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
+                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [n]Min:${sap_core.minimal_toggle_label(t.minimal_mode)} [p]DxvkLL:${sap_core.dxvk_ll_toggle_label(t.dxvk_low_latency)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.mlfg_toggle_label(t.mlfg, item.row.has_anticheat != 0)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [w]Net:${sap_core.net_profile_label(t.net_profile)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
                                 let explain = build_selected_explain_text(s)
                                 let elines = explain.split("\n")
                                 let elen = std.num.min(elines.len(), 8u64)
@@ -606,8 +615,8 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
         }
         let footer = tr(
             s.lang,
-            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/n/p/u/m/x/a/b: Toggle | r: Clear | s: Sync | o: Online | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
-            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/n/p/u/m/x/a/b: Опции | r: Сброс | s: Sync | o: Онлайн | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
+            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/n/p/u/m/x/a/w/b: Toggle | r: Clear | s: Sync | o: Online | N: Net | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
+            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/n/p/u/m/x/a/w/b: Опции | r: Сброс | s: Sync | o: Онлайн | N: Сеть | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
         )
         v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
     }
@@ -627,6 +636,7 @@ priv fn apply_profile_toggle(mut s: TuiState, which: str) -> tui.Action {
         "dxvk_ll" => s.games[idx].toggles.dxvk_low_latency = sap_core.cycle_tri(s.games[idx].toggles.dxvk_low_latency)
         "minimal" => s.games[idx].toggles.minimal_mode = sap_core.cycle_minimal(s.games[idx].toggles.minimal_mode)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
+        "net" => s.games[idx].toggles.net_profile = sap_core.cycle_net_profile(s.games[idx].toggles.net_profile)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
@@ -708,6 +718,7 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
         .ToggleDxvkLowLatency => apply_profile_toggle(mut s, "dxvk_ll")
         .ToggleMinimal => apply_profile_toggle(mut s, "minimal")
         .ToggleSpatialAudio => apply_profile_toggle(mut s, "spatial")
+        .CycleNetProfile => apply_profile_toggle(mut s, "net")
         .ToggleSafeBaseline => apply_profile_toggle(mut s, "safe")
         .ClearSelectedRecovery => {
             let .Some(idx) = selected_game_pos(s) else {
@@ -740,6 +751,11 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
         .RequestRulesUpdate => {
             s.pending_cmd = .UpdateRules
             s.status_msg = tr(s.lang, "Running sap rules update (ETag + schema check)...", "Выполняется sap rules update...")
+            .Redraw
+        }
+        .RequestNetProbe => {
+            s.pending_cmd = .NetProbe
+            s.status_msg = tr(s.lang, "Running live network bufferbloat probe...", "Выполняется замер сети и bufferbloat...")
             .Redraw
         }
         .RequestDiff => {
@@ -842,10 +858,16 @@ pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
         if tui.matches_chord(tui.chord('p', 0), ev) || tui.matches_chord(tui.chord('P', 0), ev) { return update(mut s, .ToggleDxvkLowLatency) }
         if tui.matches_chord(tui.chord('n', 0), ev) || tui.matches_chord(tui.chord('N', 0), ev) { return update(mut s, .ToggleMinimal) }
         if tui.matches_chord(tui.chord('a', 0), ev) || tui.matches_chord(tui.chord('A', 0), ev) { return update(mut s, .ToggleSpatialAudio) }
+        if tui.matches_chord(tui.chord('w', 0), ev) || tui.matches_chord(tui.chord('W', 0), ev) { return update(mut s, .CycleNetProfile) }
         if tui.matches_chord(tui.chord('b', 0), ev) || tui.matches_chord(tui.chord('B', 0), ev) { return update(mut s, .ToggleSafeBaseline) }
         if tui.matches_chord(tui.chord('r', 0), ev) || tui.matches_chord(tui.chord('R', 0), ev) { return update(mut s, .ClearSelectedRecovery) }
-    } else if tui.matches_chord(tui.chord('u', 0), ev) || tui.matches_chord(tui.chord('U', 0), ev) {
-        return update(mut s, .RequestRulesUpdate)
+    } else {
+        if tui.matches_chord(tui.chord('u', 0), ev) || tui.matches_chord(tui.chord('U', 0), ev) {
+            return update(mut s, .RequestRulesUpdate)
+        }
+        if tui.matches_chord(tui.chord('n', 0), ev) || tui.matches_chord(tui.chord('N', 0), ev) {
+            return update(mut s, .RequestNetProbe)
+        }
     }
     .None
 }

@@ -65,6 +65,9 @@ pub fn tr(lang: GuiLang, key: str) -> str {
             "lbl_local_rules" => "Local Rules Overlay (rules.local.json)"
             "lbl_experimental" => "Experimental Runtime Controls"
             "lbl_no_armed" => "No armed A/B bench sessions. Arm via: sap bench arm <APPID> ..."
+            "lbl_net_card" => "Network QoS & Bufferbloat"
+            "btn_net_probe" => "Probe & Calibrate"
+            "lbl_net_unprobed" => "No network probe recorded yet. Click Probe & Calibrate or run: sap net probe"
             _ => key.clone()
         }
         .Ru => match key {
@@ -115,6 +118,9 @@ pub fn tr(lang: GuiLang, key: str) -> str {
             "lbl_local_rules" => "Локальные правила (rules.local.json)"
             "lbl_experimental" => "Экспериментальные параметры"
             "lbl_no_armed" => "Нет активных A/B сессий. Команда: sap bench arm <APPID> ..."
+            "lbl_net_card" => "Сеть, QoS и Bufferbloat"
+            "btn_net_probe" => "Замерить сеть"
+            "lbl_net_unprobed" => "Замеры сети ещё не выполнялись. Нажмите «Замерить сеть» или: sap net probe"
             _ => key.clone()
         }
     }
@@ -132,7 +138,7 @@ pub fn all_i18n_keys() -> Vec<str> {
         "lbl_protected", "lbl_orphan", "lbl_installed", "lbl_save_ok", "lbl_save_miss",
         "btn_launch_game", "btn_launch_vr", "btn_cancel_bench", "btn_update_rules",
         "btn_save_local_rule", "lbl_bench_chart", "lbl_armed_bench", "lbl_local_rules",
-        "lbl_experimental", "lbl_no_armed",
+        "lbl_experimental", "lbl_no_armed", "lbl_net_card", "btn_net_probe", "lbl_net_unprobed",
     ]
 }
 
@@ -187,6 +193,7 @@ pub enum GuiMsg {
     ToggleDxvkLowLatency
     ToggleMinimal
     ToggleSpatialAudio
+    CycleNetProfile
     ToggleSafeBaseline
     ResetRecovery
     ResetProfile
@@ -196,6 +203,7 @@ pub enum GuiMsg {
     RunDoctorFix
     RunDbDiff
     RunUpdateRules
+    RunNetProbe
     LocalRuleAppIdEdit(ui.FieldChange)
     ToggleRuleSafeDx12
     ToggleRuleNoBe
@@ -212,6 +220,7 @@ pub enum GuiCmd {
     DoctorFix
     DbDiff
     UpdateRules
+    NetProbe
     LaunchGame { appid: str, vr: bool }
     CancelBench { appid: str }
     SaveLocalRules { path: str, content: str }
@@ -260,6 +269,8 @@ pub struct GuiState {
     pub local_rule_binaural: bool = false
     pub local_rules_validation_msg: str = ""
     pub storage_rows: Vec<sap_db.StoragePrefixRow> = []
+    pub net_probe: Option<sap_db.NetProbeRow> = .None
+    pub net_status: sap_probe.NetStatusSnapshot = sap_probe.NetStatusSnapshot {}
     pub pending_cmd: Option<GuiCmd> = .None
 }
 
@@ -537,6 +548,14 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
         proton_supports_local_shader_cache: true
         proton_supports_native_ags: true
         proton_supports_optiscaler: true
+        net_iface: "eth0"
+        net_driver: "r8169"
+        net_qdisc: "htb"
+        net_calibrated_dl_mbps: 118.4
+        net_calibrated_ul_mbps: 36.8
+        net_idle_rtt_ms: 8.2
+        net_bloat_grade: "A"
+        net_stability_score: 94u8
     }
 
     let g1 = GuiGameItem {
@@ -647,6 +666,23 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
             sap_db.StoragePrefixRow { appid: "2147483649", game_name: "Non-Steam Protected Prefix", compatdata_bytes: 1850 * 1024 * 1024, shadercache_bytes: 0, is_installed: 0, is_protected: 1, is_orphan: 0, compat_path: "", shader_path: "", updated_at: 1798300000 },
             sap_db.StoragePrefixRow { appid: "999111", game_name: "", compatdata_bytes: 340 * 1024 * 1024, shadercache_bytes: 95 * 1024 * 1024, is_installed: 0, is_protected: 0, is_orphan: 1, compat_path: "", shader_path: "", updated_at: 1798300000 },
         ]
+        net_probe: .Some(sap_db.NetProbeRow {
+            id: 1, iface: "eth0", driver: "r8169", link_type: "docsis",
+            dl_mbps: 118.4, ul_mbps: 36.8, idle_baseline_ms: 8.2, idle_jitter_ms: 1.1,
+            dl_bloat_delta_ms: 6.4, ul_bloat_delta_ms: 5.8, loss_pct: 0.0, dns_uncached_ms: 18.0,
+            bufferbloat_grade: "A", stability_score: 94, report_json: "{}", recorded_at: 1798300000,
+        })
+        net_status: sap_probe.NetStatusSnapshot {
+            iface: "eth0", driver: "r8169", link_speed_mbps: 1000, root_qdisc: "htb",
+            active_shaper_rate_mbps: 33.0, eee_state: "off", lan_bypass_ok: true, lan_bypass_rate: "1Gbit",
+            sudo_net_boost_ok: true,
+            cake_tins: [
+                sap_probe.CakeTinStats { name: "Bulk", thresh: "2062Kbit", av_delay: "420us", pkts: 1200 },
+                sap_probe.CakeTinStats { name: "Best Effort", thresh: "33Mbit", av_delay: "90us", pkts: 800 },
+                sap_probe.CakeTinStats { name: "Video", thresh: "16500Kbit", av_delay: "60us", pkts: 400 },
+                sap_probe.CakeTinStats { name: "Voice", thresh: "8250Kbit", av_delay: "45us", pkts: 650 },
+            ],
+        }
     }
     rebuild_filter(mut s)
     s
@@ -703,6 +739,7 @@ pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, 
             s.armed_sessions = (try sap_db.list_bench_sessions()).ok() ?? []
             s.changelog_rows = (try sap_db.list_changelog(20)).ok() ?? []
             s.storage_rows = (try sap_db.list_storage_prefixes()).ok() ?? []
+            s.net_probe = (try sap_db.latest_net_probe()).ok() ?? .None
             if (try sap_db.compute_stats(10)) is .Ok(sr) {
                 s.stats_summary = "Launches: ${sr.total_launches} total | ${sr.total_crashes} crashes | median=${sr.median_resolve_us}us | games=${sr.indexed_games} | pkgs=${sr.indexed_packages}"
             }
@@ -789,6 +826,7 @@ pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, 
             }
         }
     }
+    s.net_status = sap_probe.probe_net_status(paths)
     s
 }
 

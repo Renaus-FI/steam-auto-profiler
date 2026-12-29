@@ -35,6 +35,7 @@ test "headless Vulkan GUI renders all 4 tabs and toggles EN/RU cleanly" {
     let _ = on_msg(mut s, .ToggleAutoBackup, ui.Cmds.new<GuiMsg>())
     let _ = on_msg(mut s, .ToggleMinimal, ui.Cmds.new<GuiMsg>())
     let _ = on_msg(mut s, .ToggleDxvkLowLatency, ui.Cmds.new<GuiMsg>())
+    let _ = on_msg(mut s, .CycleNetProfile, ui.Cmds.new<GuiMsg>())
     assert s.games[0].toggles.fsr4 == .On
     assert s.games[0].toggles.fsr4_model == .Fp8
     assert s.games[0].toggles.lsfg == .On
@@ -43,6 +44,7 @@ test "headless Vulkan GUI renders all 4 tabs and toggles EN/RU cleanly" {
     assert s.games[0].toggles.auto_save_backup == .On
     assert s.games[0].toggles.minimal_mode == .On
     assert s.games[0].toggles.dxvk_low_latency == .On
+    assert s.games[0].toggles.net_profile == .CompetitiveFps
     assert !s.games[0].lact_profile.is_empty()
     assert s.games[0].has_custom
 

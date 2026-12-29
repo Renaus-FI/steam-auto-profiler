@@ -354,3 +354,83 @@ test "v0.0.26 regression: WARM_CACHE_VERSION invalidates stale sidecar and unini
         assert b2 is .Some(x2) && x2.machine.display_hz == 240
     }
 }
+
+test "v4.3 migration: pre-v4.3 bench_runs and recovery_states upgrade idempotently and keep rows" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        // Simulate legacy v4.2.0 tables without the additive v4.3.0 columns.
+        sql.exec_script("""
+            CREATE TABLE bench_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                appid TEXT NOT NULL,
+                label TEXT NOT NULL,
+                kernel TEXT NOT NULL,
+                mesa_version TEXT NOT NULL,
+                proton_version TEXT NOT NULL,
+                proton_toolchain TEXT NOT NULL,
+                sched_ext_ops TEXT NOT NULL,
+                env_flags TEXT NOT NULL,
+                samples INTEGER NOT NULL,
+                avg_fps REAL NOT NULL,
+                low_1_fps REAL NOT NULL,
+                low_01_fps REAL NOT NULL,
+                p99_ms REAL NOT NULL,
+                stutter_pct REAL NOT NULL,
+                recorded_at INTEGER NOT NULL
+            );
+            CREATE TABLE recovery_states (
+                appid TEXT PRIMARY KEY,
+                stage INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                consecutive_crashes INTEGER NOT NULL,
+                last_crash_reason TEXT NOT NULL,
+                recorded_proton_version TEXT NOT NULL,
+                recorded_mesa_version TEXT NOT NULL,
+                recorded_epoch INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO bench_runs(appid, label, kernel, mesa_version, proton_version, proton_toolchain, sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps, p99_ms, stutter_pct, recorded_at)
+            VALUES('1091500', 'legacy', '7.3', '26.9', '11.0', 'gcc', 'cake', 'HDR=1', 1200, 120.0, 90.0, 75.0, 11.2, 0.5, 100);
+            INSERT INTO recovery_states(appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at)
+            VALUES('548430', 1, 'SAFE_LAYERS', 1, 'fast-exit', '11.0', '26.9', 100, 100);
+        """)?
+        // Running init_schema twice must succeed idempotently.
+        init_schema()?
+        init_schema()?
+        let old_runs = list_bench_runs("1091500", 10)?
+        assert old_runs.len() == 1 && old_runs[0].label == "legacy" && old_runs[0].proton_build == "" && old_runs[0].stutter_spikes == 0
+        let old_rec = load_recovery_row("548430")?
+        assert old_rec is .Some(r) && r.channel_fallback == "" && r.recorded_channel == ""
+
+        // Tagged v4.3.0 insert round-trips all new columns cleanly.
+        let s = sap_core.BenchSummary {
+            label: "v43", samples: 2400, avg_fps: 112.0, min_fps: 60.0, max_fps: 160.0,
+            low_1_fps: 82.0, low_01_fps: 68.0, p95_ms: 11.0, p99_ms: 12.6,
+            avg_ms: 8.92, var_ms: 0.25, median_ms: 8.8, stutter_spikes: 14, stutter_pct: 0.58,
+        }
+        let tag = BenchStackTag {
+            proton_build: "proton-cachyos-11.0-20261204-slr"
+            scx_mode: "gaming"
+            net_profile: "default"
+            sap_flags_hash: "0123456789abcdef"
+        }
+        let rid = record_bench_run_tagged_with_stats("1091500", s, "7.4", "27.0", "11.0", "llvm", "cake", "HDR=1", tag, 200)?
+        assert rid > 0
+        let runs = list_bench_runs("1091500", 10)?
+        assert runs.len() == 2
+        assert runs[0].proton_build == "proton-cachyos-11.0-20261204-slr"
+        assert runs[0].scx_mode == "gaming"
+        assert runs[0].net_profile == "default"
+        assert runs[0].sap_flags_hash == "0123456789abcdef"
+        assert runs[0].stutter_spikes == 14
+
+        // Channel fallback columns round-trip cleanly.
+        save_recovery_state_with_channel(
+            sap_core.RecoveryState { appid: "548430", stage: 1, mode: .SafeLayers, consecutive_crashes: 1, recorded_proton_version: "11.0-llvm", recorded_mesa_version: "27.0", recorded_epoch: 200 },
+            "stable-slr",
+            "llvm-slr",
+            200,
+        )?
+        let r2 = load_recovery_row("548430")?
+        assert r2 is .Some(rr) && rr.channel_fallback == "stable-slr" && rr.recorded_channel == "llvm-slr"
+    }
+}

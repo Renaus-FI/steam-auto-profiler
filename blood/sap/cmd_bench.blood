@@ -27,6 +27,7 @@ Usage:
   sap bench cancel [APPID|--all] [--json]
   sap bench run <APPID> --label-a <A> --env-a "<K=V ...>" --label-b <B> --env-b "<K=V ...>" [--allow-anticheat] [--dry-run] [--json] [--markdown] -- <cmd...>
   sap bench history [APPID] [--json] [--limit N]
+  sap bench regress [APPID] [--json]
 """)
 }
 
@@ -123,6 +124,7 @@ pub fn cmd_bench(
         match args[0] {
             "--help" | "-h" | "help" => { print_bench_help(); return 0 }
             "history" => return cmd_bench_history(paths, args[1..args.len()])
+            "regress" => return cmd_bench_regress(paths, args[1..args.len()])
             "arm" => return cmd_bench_arm(paths, reg, args[1..args.len()])
             "bisect" => return cmd_bench_bisect(paths, reg, args[1..args.len()])
             "status" => return cmd_bench_status(paths, args[1..args.len()])
@@ -267,12 +269,120 @@ pub fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core
             let kernel = if mf is .Some(m) { m.kernel.clone() } else { sap_probe.probe_kernel_release() }
             let mesa = if mf is .Some(m) { m.mesa_version.clone() } else { "" }
             let pver = if mf is .Some(m) { m.proton_version.clone() } else { "" }
+            let pflav = if mf is .Some(m) { m.proton_flavor.clone() } else { "" }
             let ptc = if mf is .Some(m) { m.proton_toolchain.clone() } else { "gcc" }
             let scx = if mf is .Some(m) { m.sched_ext_ops.clone() } else { "" }
-            let _ = sap_db.record_bench_run_with_stats(appid, s, kernel, mesa, pver, ptc, scx, env_flags, sap_db.now_unix_s())?
+            let scx_mode = if mf is .Some(m) {
+                if !m.scx_loader_mode.is_empty() { m.scx_loader_mode.clone() } else { "auto" }
+            } else { "auto" }
+            let net_prof = if !appid.is_empty() {
+                match (try sap_db.load_net_profile(appid)).ok() ?? .None {
+                    .Some(np) => np.net_profile
+                    .None => "default"
+                }
+            } else {
+                "default"
+            }
+            let pbuild = if !pflav.is_empty() && !pver.is_empty() {
+                "${pflav}:${pver}[${ptc}]"
+            } else if !pver.is_empty() {
+                "${pver}[${ptc}]"
+            } else {
+                ptc.clone()
+            }
+            let tag = sap_db.BenchStackTag {
+                proton_build: pbuild
+                scx_mode
+                net_profile: net_prof
+                sap_flags_hash: sap_core.compute_sap_flags_hash(env_flags)
+            }
+            let _ = sap_db.record_bench_run_tagged_with_stats(appid, s, kernel, mesa, pver, ptc, scx, env_flags, tag, sap_db.now_unix_s())?
             true
         }
     }
+}
+
+/// Load bench_runs + bench_run_stats and evaluate cross-stack regressions (read-only).
+pub fn collect_bench_regressions(db_path: str, appid_filter: str) -> Vec<sap_core.BenchRegressionEntry> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<sap_core.BenchRegressionEntry> = []
+    if !(std.sys.Fs.exists(db_path) catch { _ => false }) {
+        return out
+    }
+    let _ = try {
+        provide { sql.sqlite.Open(db_path, sap_db.local_open_options()) } {
+            sap_db.init_schema()?
+            let rows = sap_db.list_bench_runs(appid_filter, 200)?
+            let stats = (try sap_db.list_bench_run_stats()).ok() ?? []
+            let st_map: Map<i64, sap_db.BenchRunStatsRow> = Map.new<i64, sap_db.BenchRunStatsRow>()
+            for si in 0..stats.len() { st_map.insert(stats[si].run_id, stats[si]) }
+            let samples: Vec<sap_core.BenchRegressionSample> = Vec.with_capacity(rows.len())
+            for ri in 0..rows.len() {
+                let r = rows[ri]
+                let pbuild = if !r.proton_build.is_empty() { r.proton_build.clone() } else { "${r.proton_version}[${r.proton_toolchain}]" }
+                let fhash = if !r.sap_flags_hash.is_empty() { r.sap_flags_hash.clone() } else { sap_core.compute_sap_flags_hash(r.env_flags) }
+                let stack = sap_core.StackTuple {
+                    proton_build: pbuild
+                    mesa_version: r.mesa_version.clone()
+                    kernel_version: r.kernel.clone()
+                    scx_mode: if !r.scx_mode.is_empty() { r.scx_mode.clone() } else { r.sched_ext_ops.clone() }
+                    net_profile: r.net_profile.clone()
+                    sap_flags_hash: fhash
+                }
+                let avg_ms: f64 = 0.0
+                let var_ms: f64 = 0.0
+                let has_st: bool = false
+                if st_map.lookup(r.id) is .Some(sr) {
+                    avg_ms = sr.avg_ms
+                    var_ms = sr.var_ms
+                    has_st = true
+                }
+                samples.push(sap_core.BenchRegressionSample {
+                    run_id: r.id
+                    appid: r.appid.clone()
+                    label: r.label.clone()
+                    stack
+                    samples: std.num.max(r.samples, 0i64).to_u64()
+                    avg_fps: r.avg_fps
+                    low_1_fps: r.low_1_fps
+                    low_01_fps: r.low_01_fps
+                    p99_ms: r.p99_ms
+                    stutter_spikes: std.num.max(r.stutter_spikes, 0i64).to_u64()
+                    avg_ms
+                    var_ms
+                    has_stats: has_st
+                })
+            }
+            out = sap_core.detect_bench_regressions(samples.view_of())
+            true
+        }
+    }
+    out
+}
+
+priv fn cmd_bench_regress(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let appid = ""
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap bench regress [APPID] [--json]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            other => {
+                if !other.starts_with("-") && appid.is_empty() {
+                    appid = sap_core.normalize_appid(other)
+                }
+            }
+        }
+    }
+    let entries = collect_bench_regressions(paths.db_path, appid)
+    if want_json {
+        write_stdout(sap_core.format_bench_regressions_json(entries.view_of()))
+    } else {
+        write_stdout(sap_core.format_bench_regressions_text(entries.view_of()))
+    }
+    0
 }
 
 priv fn cmd_bench_bisect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {

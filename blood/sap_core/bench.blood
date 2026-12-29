@@ -571,3 +571,220 @@ priv fn fmt_opt_signed_pct_2dp(x: Option<f64>) -> str {
         .None => "N/A"
     }
 }
+
+// === v4.3.0 Closed-Loop Stack-Tuple Tagging & Regression Detector ===
+
+priv fn hex_digit(n: u64) -> u8 {
+    if n < 10 { ('0' + n.to_u8()) } else { ('a' + (n - 10).to_u8()) }
+}
+
+/// Deterministic 64-bit FNV-1a hex digest of normalized SAP runtime flags (non-cryptographic).
+@overflow(wrap)
+pub fn compute_sap_flags_hash(flags: str) -> str {
+    let norm = flags.trim()
+    let b: [u8] = norm
+    let h: u64 = 14695981039346656037
+    for i in 0..b.len() {
+        h = h ^ b[i].to_u64()
+        h = h * 1099511628211
+    }
+    let out = std.bytes.Bytes.with_capacity(16)
+    for sh in 0..16u64 {
+        let shift = (15u64 - sh) * 4u64
+        out.push_byte(hex_digit((h >> shift) & 0xFu64))
+    }
+    out.to_str() catch { _ => "0000000000000000" }
+}
+
+/// Runtime stack tuple attached to each benchmark run for regression attribution.
+@derive(Eq, Show, std.Json)
+pub struct StackTuple {
+    pub proton_build: str = ""
+    pub mesa_version: str = ""
+    pub kernel_version: str = ""
+    pub scx_mode: str = ""
+    pub net_profile: str = ""
+    pub sap_flags_hash: str = ""
+}
+
+/// Return human-readable list of components that differ between baseline and candidate tuples.
+pub fn diff_stack_tuples(base: StackTuple, cand: StackTuple) -> Vec<str> {
+    let diffs: Vec<str> = []
+    if base.proton_build != cand.proton_build {
+        diffs.push("proton_build:${base.proton_build}->${cand.proton_build}")
+    }
+    if base.mesa_version != cand.mesa_version {
+        diffs.push("mesa:${base.mesa_version}->${cand.mesa_version}")
+    }
+    if base.kernel_version != cand.kernel_version {
+        diffs.push("kernel:${base.kernel_version}->${cand.kernel_version}")
+    }
+    if base.scx_mode != cand.scx_mode {
+        diffs.push("scx_mode:${base.scx_mode}->${cand.scx_mode}")
+    }
+    if base.net_profile != cand.net_profile {
+        diffs.push("net_profile:${base.net_profile}->${cand.net_profile}")
+    }
+    if base.sap_flags_hash != cand.sap_flags_hash {
+        diffs.push("sap_flags_hash:${base.sap_flags_hash}->${cand.sap_flags_hash}")
+    }
+    diffs
+}
+
+/// Compact benchmark sample supplied by `sap_db` to the pure regression detector.
+@derive(Show, std.Json)
+pub struct BenchRegressionSample {
+    pub run_id: i64
+    pub appid: str
+    pub label: str
+    pub stack: StackTuple
+    pub samples: u64
+    pub avg_fps: f64
+    pub low_1_fps: f64
+    pub low_01_fps: f64
+    pub p99_ms: f64
+    pub stutter_spikes: u64
+    pub avg_ms: f64
+    pub var_ms: f64
+    pub has_stats: bool = false
+}
+
+/// Classified regression / improvement / neutral comparison against the previous stack tuple.
+@derive(Show, std.Json)
+pub struct BenchRegressionEntry {
+    pub appid: str
+    pub verdict: str
+    pub baseline_run_id: i64
+    pub candidate_run_id: i64
+    pub baseline_label: str
+    pub candidate_label: str
+    pub avg_fps_delta_pct: f64
+    pub low_1_delta_pct: f64
+    pub low_01_delta_pct: f64
+    pub p99_ms_delta_pct: f64
+    pub stutter_delta: i64
+    pub welch: WelchTest
+    pub changed_components: Vec<str>
+}
+
+/// Detect statistically significant regressions comparing each AppID's latest run (ordered newest-first)
+/// against the most recent earlier run recorded on a different `StackTuple`.
+/// Thresholds: `p < 0.05` AND (`avg_fps < -3%` OR `low_1_fps < -5%`) => `"REGRESSION"`;
+/// symmetric positive delta => `"IMPROVEMENT"`; otherwise `"OK"`.
+pub fn detect_bench_regressions(rows_newest_first: [BenchRegressionSample]) -> Vec<BenchRegressionEntry> {
+    let seen_appids: Vec<str> = []
+    let out: Vec<BenchRegressionEntry> = []
+    for i in 0..rows_newest_first.len() {
+        let cand = rows_newest_first[i]
+        if cand.appid.is_empty() || vec_has_str(seen_appids.view_of(), cand.appid) {
+            continue
+        }
+        seen_appids.push(cand.appid.clone())
+        let base_opt: Option<BenchRegressionSample> = .None
+        for j in (i + 1)..rows_newest_first.len() {
+            let prev = rows_newest_first[j]
+            if prev.appid != cand.appid { continue }
+            if prev.stack != cand.stack {
+                base_opt = .Some(prev.clone())
+                break
+            }
+        }
+        let .Some(base) = base_opt else { continue }
+        let changed = diff_stack_tuples(base.stack, cand.stack)
+        let avg_d = delta_pct(base.avg_fps, cand.avg_fps)
+        let l1_d = delta_pct(base.low_1_fps, cand.low_1_fps)
+        let l01_d = delta_pct(base.low_01_fps, cand.low_01_fps)
+        let p99_d = delta_pct(base.p99_ms, cand.p99_ms)
+        let st_d = cand.stutter_spikes.to_i64() - base.stutter_spikes.to_i64()
+        let welch = if base.has_stats && cand.has_stats {
+            welch_test_summary(base.avg_ms, base.var_ms, base.samples, cand.avg_ms, cand.var_ms, cand.samples)
+        } else {
+            WelchTest { t_stat: 0.0, df: 0.0, p_value: 1.0, significant: false, n_a: base.samples, n_b: cand.samples, badge: "ns" }
+        }
+        let finite_ok = std.f64.is_finite(avg_d) && std.f64.is_finite(l1_d)
+        let verdict = if finite_ok && welch.significant && (avg_d < -3.0 || l1_d < -5.0) {
+            "REGRESSION"
+        } else if finite_ok && welch.significant && (avg_d > 3.0 || l1_d > 5.0) {
+            "IMPROVEMENT"
+        } else {
+            "OK"
+        }
+        out.push(BenchRegressionEntry {
+            appid: cand.appid.clone()
+            verdict
+            baseline_run_id: base.run_id
+            candidate_run_id: cand.run_id
+            baseline_label: base.label.clone()
+            candidate_label: cand.label.clone()
+            avg_fps_delta_pct: avg_d
+            low_1_delta_pct: l1_d
+            low_01_delta_pct: l01_d
+            p99_ms_delta_pct: p99_d
+            stutter_delta: st_d
+            welch
+            changed_components: changed
+        })
+    }
+    out
+}
+
+pub fn format_bench_regressions_text(entries: [BenchRegressionEntry]) -> str {
+    if entries.is_empty() {
+        return "No cross-stack benchmark pairs found yet (record runs across updated Mesa/Kernel/Proton stacks).\n"
+    }
+    let out = "=== Benchmark Regression Report (${entries.len()} AppID(s)) ===\n"
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let changed_s = std.text.join(e.changed_components, ", ")
+        out.push("[${e.verdict}] AppID ${e.appid}: #${e.baseline_run_id} (${e.baseline_label}) -> #${e.candidate_run_id} (${e.candidate_label}) | avg=${fmt_signed_pct_2dp(e.avg_fps_delta_pct)} | 1%=${fmt_signed_pct_2dp(e.low_1_delta_pct)} | 0.1%=${fmt_signed_pct_2dp(e.low_01_delta_pct)} | p99=${fmt_signed_pct_2dp(e.p99_ms_delta_pct)} | stutter_d=${e.stutter_delta} | welch=${e.welch.badge}\n")
+        if !changed_s.is_empty() {
+            out.push("  Changed stack: ${changed_s}\n")
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+pub struct BenchRegressionReport {
+    pub regressions_count: u64
+    pub entries: Vec<BenchRegressionEntry>
+}
+
+pub fn format_bench_regressions_json(entries: [BenchRegressionEntry]) -> str {
+    let reg_n: u64 = 0
+    for i in 0..entries.len() {
+        if entries[i].verdict == "REGRESSION" { reg_n += 1 }
+    }
+    let rep = BenchRegressionReport { regressions_count: reg_n, entries: entries.to_vec() }
+    "${std.json.encode(rep)}\n"
+}
+
+test "detect_bench_regressions attributes stack changes and respects Welch significance" {
+    let h1 = compute_sap_flags_hash("HDR=1 FSR4=1")
+    assert h1.len() == 16
+    assert h1 == compute_sap_flags_hash("  HDR=1 FSR4=1 ")
+    assert h1 != compute_sap_flags_hash("HDR=0 FSR4=1")
+
+    let old_st = StackTuple { proton_build: "11.0-gcc", mesa_version: "26.9", kernel_version: "7.3", scx_mode: "auto", net_profile: "default", sap_flags_hash: h1.clone() }
+    let new_st = StackTuple { proton_build: "11.0-gcc", mesa_version: "27.0", kernel_version: "7.3", scx_mode: "auto", net_profile: "default", sap_flags_hash: h1.clone() }
+    let samples = [
+        BenchRegressionSample { run_id: 3, appid: "1091500", label: "after", stack: new_st.clone(), samples: 1000, avg_fps: 110.0, low_1_fps: 80.0, low_01_fps: 65.0, p99_ms: 13.0, stutter_spikes: 12, avg_ms: 9.09, var_ms: 0.12, has_stats: true },
+        BenchRegressionSample { run_id: 2, appid: "1091500", label: "same-stack", stack: new_st.clone(), samples: 1000, avg_fps: 111.0, low_1_fps: 81.0, low_01_fps: 66.0, p99_ms: 12.8, stutter_spikes: 11, avg_ms: 9.01, var_ms: 0.12, has_stats: true },
+        BenchRegressionSample { run_id: 1, appid: "1091500", label: "before", stack: old_st.clone(), samples: 1000, avg_fps: 125.0, low_1_fps: 95.0, low_01_fps: 78.0, p99_ms: 10.5, stutter_spikes: 4, avg_ms: 8.00, var_ms: 0.10, has_stats: true },
+    ]
+    let res = detect_bench_regressions(samples)
+    assert res.len() == 1
+    assert res[0].verdict == "REGRESSION"
+    assert res[0].baseline_run_id == 1 && res[0].candidate_run_id == 3
+    assert res[0].changed_components.len() == 1
+    assert res[0].changed_components[0] == "mesa:26.9->27.0"
+    assert res[0].stutter_delta == 8
+
+    // Insignificant high-variance difference stays OK.
+    let noisy = [
+        BenchRegressionSample { run_id: 2, appid: "548430", label: "b", stack: new_st, samples: 5, avg_fps: 95.0, low_1_fps: 70.0, low_01_fps: 60.0, p99_ms: 14.0, stutter_spikes: 2, avg_ms: 10.5, var_ms: 9.0, has_stats: true },
+        BenchRegressionSample { run_id: 1, appid: "548430", label: "a", stack: old_st, samples: 5, avg_fps: 100.0, low_1_fps: 75.0, low_01_fps: 65.0, p99_ms: 13.0, stutter_spikes: 2, avg_ms: 10.0, var_ms: 9.0, has_stats: true },
+    ]
+    let r2 = detect_bench_regressions(noisy)
+    assert r2.len() == 1 && r2[0].verdict == "OK"
+}

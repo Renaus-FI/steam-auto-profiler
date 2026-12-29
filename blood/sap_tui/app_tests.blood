@@ -146,6 +146,7 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
     let _ = update(mut state, .ToggleFsr4)
     let _ = update(mut state, .ToggleMlfg)
     let _ = update(mut state, .ToggleSpatialAudio)
+    let _ = update(mut state, .CycleSchedMode)
     let _ = update(mut state, .ToggleSafeBaseline)
     let tog = state.games[first_idx].toggles
     assert tog.hdr_mode == .On
@@ -155,6 +156,7 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
     assert tog.fsr4 == .On
     assert tog.mlfg == .On
     assert tog.spatial_audio == .On
+    assert tog.sched_mode == .Gaming
     assert tog.safe_baseline == .On
 
     provide { std.sys.MemFs } {

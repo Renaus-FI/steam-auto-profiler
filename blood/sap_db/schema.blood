@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS recovery_states (
     recorded_proton_version TEXT NOT NULL,
     recorded_mesa_version TEXT NOT NULL,
     recorded_epoch INTEGER NOT NULL,
+    channel_fallback TEXT NOT NULL DEFAULT '',
+    recorded_channel TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
 );
 
@@ -167,6 +169,11 @@ CREATE TABLE IF NOT EXISTS bench_runs (
     low_01_fps REAL NOT NULL,
     p99_ms REAL NOT NULL,
     stutter_pct REAL NOT NULL,
+    proton_build TEXT NOT NULL DEFAULT '',
+    scx_mode TEXT NOT NULL DEFAULT '',
+    net_profile TEXT NOT NULL DEFAULT '',
+    sap_flags_hash TEXT NOT NULL DEFAULT '',
+    stutter_spikes INTEGER NOT NULL DEFAULT 0,
     recorded_at INTEGER NOT NULL
 );
 
@@ -354,6 +361,8 @@ pub struct RecoveryRow {
     pub recorded_proton_version: str
     pub recorded_mesa_version: str
     pub recorded_epoch: i64
+    pub channel_fallback: str = ""
+    pub recorded_channel: str = ""
     pub updated_at: i64
 }
 
@@ -433,6 +442,11 @@ pub struct BenchRunRow {
     pub low_01_fps: f64
     pub p99_ms: f64
     pub stutter_pct: f64
+    pub proton_build: str = ""
+    pub scx_mode: str = ""
+    pub net_profile: str = ""
+    pub sap_flags_hash: str = ""
+    pub stutter_spikes: i64 = 0
     pub recorded_at: i64
 }
 
@@ -546,8 +560,24 @@ pub struct CatalogFreshness {
     pub save_backed_up_count: i64 = 0
 }
 
+priv fn try_add_column(stmt: str) needs { sql.Db } {
+    let _ = try sql.exec_script(stmt)
+}
+
+/// Apply additive, backward-compatible v4.3.0 column migrations idempotently.
+pub fn ensure_additive_columns() needs { sql.Db } {
+    try_add_column("ALTER TABLE bench_runs ADD COLUMN proton_build TEXT NOT NULL DEFAULT '';")
+    try_add_column("ALTER TABLE bench_runs ADD COLUMN scx_mode TEXT NOT NULL DEFAULT '';")
+    try_add_column("ALTER TABLE bench_runs ADD COLUMN net_profile TEXT NOT NULL DEFAULT '';")
+    try_add_column("ALTER TABLE bench_runs ADD COLUMN sap_flags_hash TEXT NOT NULL DEFAULT '';")
+    try_add_column("ALTER TABLE bench_runs ADD COLUMN stutter_spikes INTEGER NOT NULL DEFAULT 0;")
+    try_add_column("ALTER TABLE recovery_states ADD COLUMN channel_fallback TEXT NOT NULL DEFAULT '';")
+    try_add_column("ALTER TABLE recovery_states ADD COLUMN recorded_channel TEXT NOT NULL DEFAULT '';")
+}
+
 pub fn init_schema() needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     sql.exec_script(SCHEMA_DDL)?
+    ensure_additive_columns()
     let now = now_unix_s()
     let sv = "${SCHEMA_VERSION}"
     set_meta("schema_version", sv, now)?

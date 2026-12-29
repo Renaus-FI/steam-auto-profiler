@@ -68,6 +68,10 @@ pub fn tr(lang: GuiLang, key: str) -> str {
             "lbl_net_card" => "Network QoS & Bufferbloat"
             "btn_net_probe" => "Probe & Calibrate"
             "lbl_net_unprobed" => "No network probe recorded yet. Click Probe & Calibrate or run: sap net probe"
+            "btn_chart_overlay" => "Overlay"
+            "btn_chart_bars" => "Bars"
+            "lbl_cake_tins" => "CAKE Per-Tin Health (diffserv4)"
+            "lbl_scx_loader" => "scx_loader"
             _ => key.clone()
         }
         .Ru => match key {
@@ -121,6 +125,10 @@ pub fn tr(lang: GuiLang, key: str) -> str {
             "lbl_net_card" => "Сеть, QoS и Bufferbloat"
             "btn_net_probe" => "Замерить сеть"
             "lbl_net_unprobed" => "Замеры сети ещё не выполнялись. Нажмите «Замерить сеть» или: sap net probe"
+            "btn_chart_overlay" => "Наложение"
+            "btn_chart_bars" => "Столбцы"
+            "lbl_cake_tins" => "Состояние корзин CAKE (diffserv4)"
+            "lbl_scx_loader" => "scx_loader"
             _ => key.clone()
         }
     }
@@ -139,6 +147,7 @@ pub fn all_i18n_keys() -> Vec<str> {
         "btn_launch_game", "btn_launch_vr", "btn_cancel_bench", "btn_update_rules",
         "btn_save_local_rule", "lbl_bench_chart", "lbl_armed_bench", "lbl_local_rules",
         "lbl_experimental", "lbl_no_armed", "lbl_net_card", "btn_net_probe", "lbl_net_unprobed",
+        "btn_chart_overlay", "btn_chart_bars", "lbl_cake_tins", "lbl_scx_loader",
     ]
 }
 
@@ -194,6 +203,8 @@ pub enum GuiMsg {
     ToggleMinimal
     ToggleSpatialAudio
     CycleNetProfile
+    CycleSchedMode
+    ToggleBenchChartMode
     ToggleSafeBaseline
     ResetRecovery
     ResetProfile
@@ -271,6 +282,7 @@ pub struct GuiState {
     pub storage_rows: Vec<sap_db.StoragePrefixRow> = []
     pub net_probe: Option<sap_db.NetProbeRow> = .None
     pub net_status: sap_probe.NetStatusSnapshot = sap_probe.NetStatusSnapshot {}
+    pub bench_chart_overlay: bool = true
     pub pending_cmd: Option<GuiCmd> = .None
 }
 
@@ -494,6 +506,10 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
         ntsync_available: true
         sched_ext_state: "enabled"
         sched_ext_ops: "cake_1.4"
+        scx_loader_active: true
+        scx_loader_scheduler: "scx_cake"
+        scx_loader_mode: "auto"
+        scx_loader_polkit_ready: true
         game_performance_available: true
         gpu_vendor: .Amd
         gpu_pci_vendor: "1002"
@@ -640,13 +656,17 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
                 id: 2, appid: "1091500", label: "proton-llvm", kernel: "7.4.0-eac", mesa_version: "27.0-git",
                 proton_version: "11.0-20261204", proton_toolchain: "llvm", sched_ext_ops: "cake_1.4",
                 env_flags: "HDR=1 FSR4=1", samples: 3600, avg_fps: 142.8, low_1_fps: 108.4,
-                low_01_fps: 91.2, p99_ms: 9.4, stutter_pct: 0.4, recorded_at: 1798300000,
+                low_01_fps: 91.2, p99_ms: 9.4, stutter_pct: 0.4,
+                proton_build: "proton-cachyos:11.0-20261204[llvm]", scx_mode: "gaming", net_profile: "default",
+                sap_flags_hash: "a1b2c3d4e5f60708", stutter_spikes: 14, recorded_at: 1798300000,
             },
             sap_db.BenchRunRow {
                 id: 1, appid: "1091500", label: "proton-gcc", kernel: "7.4.0-eac", mesa_version: "27.0-git",
                 proton_version: "11.0-20261204", proton_toolchain: "gcc", sched_ext_ops: "cake_1.4",
                 env_flags: "HDR=1 FSR4=1", samples: 3600, avg_fps: 138.2, low_1_fps: 104.1,
-                low_01_fps: 88.5, p99_ms: 9.8, stutter_pct: 0.6, recorded_at: 1798200000,
+                low_01_fps: 88.5, p99_ms: 9.8, stutter_pct: 0.6,
+                proton_build: "proton-cachyos:11.0-20261204[gcc]", scx_mode: "auto", net_profile: "default",
+                sap_flags_hash: "a1b2c3d4e5f60708", stutter_spikes: 22, recorded_at: 1798200000,
             },
         ]
         bench_stats: [
@@ -677,10 +697,10 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
             active_shaper_rate_mbps: 33.0, eee_state: "off", lan_bypass_ok: true, lan_bypass_rate: "1Gbit",
             sudo_net_boost_ok: true,
             cake_tins: [
-                sap_probe.CakeTinStats { name: "Bulk", thresh: "2062Kbit", av_delay: "420us", pkts: 1200 },
-                sap_probe.CakeTinStats { name: "Best Effort", thresh: "33Mbit", av_delay: "90us", pkts: 800 },
-                sap_probe.CakeTinStats { name: "Video", thresh: "16500Kbit", av_delay: "60us", pkts: 400 },
-                sap_probe.CakeTinStats { name: "Voice", thresh: "8250Kbit", av_delay: "45us", pkts: 650 },
+                sap_probe.CakeTinStats { name: "Bulk", thresh: "2062Kbit", av_delay: "420us", pk_delay: "1.1ms", pkts: 1200, drops: 0, marks: 2 },
+                sap_probe.CakeTinStats { name: "Best Effort", thresh: "33Mbit", av_delay: "90us", pk_delay: "310us", pkts: 800, drops: 0, marks: 0 },
+                sap_probe.CakeTinStats { name: "Video", thresh: "16500Kbit", av_delay: "60us", pk_delay: "190us", pkts: 400, drops: 0, marks: 0 },
+                sap_probe.CakeTinStats { name: "Voice", thresh: "8250Kbit", av_delay: "45us", pk_delay: "120us", pkts: 650, drops: 0, marks: 0 },
             ],
         }
     }

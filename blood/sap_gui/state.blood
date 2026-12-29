@@ -622,9 +622,9 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
         tab: .Dashboard
         demo_mode: true
         status_line: tr(lang, "lbl_ready")
-        action_output: "[OK] machine.db v2 healthy (19 tables) | warm sap run: 1.00 ms | zero Python"
+        action_output: "[OK] machine.db v2 healthy (22 tables) | warm sap run: 1.00 ms | zero Python"
         machine: mf
-        blood_version: "blood 0.0.25"
+        blood_version: "blood 0.0.26"
         db_path: "~/.local/state/steam-auto-profiler/machine.db"
         catalog_freshness: sap_db.CatalogFreshness {
             awacy_count: 682, awacy_synced_at: 1798300000, awacy_etag: "\"demo-awacy\""

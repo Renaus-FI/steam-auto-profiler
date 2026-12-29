@@ -57,7 +57,7 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
         ], [],
         ["[OK] Ready"], ["[OK] Proton contract clean"], [
             ("1091500", sap_core.ProfileToggleState { lsfg: .On, lsfg_model: .V40, auto_save_backup: .On }),
-        ], "blood 0.0.25", "Launches: 0 total",
+        ], "blood 0.0.26", "Launches: 0 total",
     )
     apply_tui_v41_extras(
         mut state,
@@ -202,5 +202,16 @@ test "TUI recovery clear and PII-scrubbed diagnostic export" {
         assert !out.contains(home_tok)
         assert !out.contains("my_secret_sink")
         assert !out.contains(sid)
+    }
+}
+
+test "v0.0.26 regression: terminal caps_from_env works under explicit Env capability" {
+    provide { std.sys.Env.Test } {
+        let caps = terminal.caps_from_env()
+        let rt = tui.Runtime.new<Msg>(80, 24, ui.tokens.Theme.Dark, caps, tui.RunConfig { title: "SAP" })
+        let state = build_tui_state(.En, sap_core.MachineFacts {}, sample_games().view_of(), [], [], [], [])
+        let emitted = rt.render(0u64) { mut v => draw(state, mut v) }
+        assert rt.theme().mode is .Dark
+        assert emitted > 0
     }
 }

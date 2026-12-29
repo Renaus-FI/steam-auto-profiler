@@ -694,10 +694,6 @@ test "verify: chromium CEF pak never triggers false-positive Unreal Engine class
 
 test "verify: profile toggle serializer round-trips cleanly through allowlisted env parser" {
     verify.property(seed: 4001, trials: 100) { mut t =>
-        let pick = {
-            let v = t.uint_span(0, 2)
-            match v { 0 => TriBool.Auto, 1 => TriBool.On, _ => TriBool.Off }
-        }
         let fsr4_m = match t.uint_span(0, 4) {
             1 => Fsr4ModelOpt.Fp8
             2 => Fsr4ModelOpt.Int8
@@ -733,7 +729,6 @@ test "verify: profile toggle serializer round-trips cleanly through allowlisted 
             minimal_mode: if t.uint_span(0, 1) == 1 { .On } else { .Auto }
             dxvk_low_latency: if t.uint_span(0, 1) == 1 { .On } else { .Off }
         }
-        let _ = pick
         let env_txt = format_profile_toggles_env_with_lact(st, "Gaming")
         let safe = !env_txt.contains("$(") && !env_txt.contains("`") && !env_txt.contains(";")
         let round = profile_toggles_from_env(env_txt)

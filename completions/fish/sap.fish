@@ -1,4 +1,4 @@
-# Fish completion for sap (SAP — Steam Auto-Profiler v4.1.3)
+# Fish completion for sap (SAP — Steam Auto-Profiler v4.2.0)
 
 complete -c sap -f
 complete -c sap -s h -l help -d 'Show help message'

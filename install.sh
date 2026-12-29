@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# User-space-first installer for SAP v4.1.3 — Steam Auto-Profiler (100% Pure Blood).
+# User-space-first installer for SAP v4.2.0 — Steam Auto-Profiler (100% Pure Blood).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,7 +122,7 @@ if [[ "$UNINSTALL" -eq 1 ]]; then
             "$CONFIG_HOME/fish/completions/$cmd.fish" \
             "$DATA_HOME/man/man1/$cmd.1"
     done
-    echo "SAP v4.1.3 — Steam Auto-Profiler (user-space) uninstalled."
+    echo "SAP v4.2.0 — Steam Auto-Profiler (user-space) uninstalled."
     exit 0
 fi
 
@@ -177,7 +177,7 @@ atomic_write_file "$APPLICATIONS_DIR/steam-auto-profiler.desktop" 644 <<EOF
 Type=Application
 Name=SAP — Steam Auto-Profiler
 GenericName=Steam Gaming Control Center
-Comment=Manage SAP v4.1.3 (Pure Blood) profiles, machine.db v2, Vulkan GUI, VR, and recovery
+Comment=Manage SAP v4.2.0 (Pure Blood) profiles, machine.db v2, Vulkan GUI, VR, and recovery
 Exec=$TARGET_DIR/sap ui --gui
 TryExec=$TARGET_DIR/sap
 Icon=steam
@@ -388,4 +388,4 @@ if [[ "$ISOLATED_TEST" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
-echo "SAP v4.1.3 — Steam Auto-Profiler (100% Pure Blood) installed into $TARGET_DIR"
+echo "SAP v4.2.0 — Steam Auto-Profiler (100% Pure Blood) installed into $TARGET_DIR"

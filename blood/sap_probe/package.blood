@@ -1,9 +1,11 @@
 Package {
     name: "sap_probe"
-    version: "4.1.3"
+    version: "4.2.0"
     caps: [.Clock, .Fs, .Env, .Process, .Stdio, .Scheduler]
     deps: [
         Dep { name: "sap_core" },
         Dep { name: "sap_db", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "sql", source: .Blood, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] },
     ]
 }

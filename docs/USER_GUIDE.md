@@ -1,8 +1,8 @@
-# SAP v4.1.3 — Steam Auto-Profiler User Guide (English)
+# SAP v4.2.0 — Steam Auto-Profiler User Guide (English)
 
 > Russian edition: [Руководство пользователя (RU)](i18n/cis/USER_GUIDE.ru.md) · Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Troubleshooting: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · FAQ: [FAQ.md](FAQ.md)
 
-**SAP v4.1.3 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2, 19 tables), Steam-native A/B benchmark orchestrator with Welch's t-test and `--preset` / `bisect` workflows, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
+**SAP v4.2.0 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence & network SQLite knowledge base (`machine.db` v2, 22 tables), SAP Net Engine (`sap net probe|status|apply|calibrate|explain`), Steam-native A/B benchmark orchestrator with Welch's t-test and `--preset` / `bisect` workflows, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
 
 Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%`**. All legacy aliases (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) remain supported via `argv[0]` symlinks to `sap`, and `sap sync --migrate-to-sap` migrates existing Steam configs cleanly while Steam is closed.
 
@@ -11,7 +11,7 @@ Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%
 ## Requirements
 
 - Linux desktop session (KDE Plasma 6 / Wayland, GNOME, wlroots, or X11) and Steam.
-- **To build core `sap` from source:** Blood `0.0.25+` (`~/.blood/bin/blood`) and Clang 16+. **Zero Python and zero `libsqlite3` runtime dependency** — core `sap` links `libc` and `libm` only.
+- **To build core `sap` from source:** Blood `0.0.26+` (`~/.blood/bin/blood`) and Clang 16+. **Zero Python and zero `libsqlite3` runtime dependency** — core `sap` links `libc` and `libm` only.
 - **To build native Vulkan `sap-gui`:** `wgpu-native v29` in `/usr/local` plus Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig development libraries. Without `sap-gui`, `sap ui` falls back automatically to `sap tui`.
 - **Optional host helpers:** `curl` / `gh` and `sha512sum` (used by `sap db sync --online` and `steam-auto-proton-update`), `mangohud` (`BENCH=1`), `tc` / `ip` / `ethtool` (`steam-net-boost`).
 

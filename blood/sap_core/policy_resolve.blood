@@ -702,7 +702,7 @@ pub fn resolve_launch_plan(
         env_set_kv(mut env, "ENABLE_LSFG", "1")
         env_set_kv(mut env, "LSFGVK_ENV", "1")
         env_set_kv(mut env, "LSFGVK_MULTIPLIER", mult_s)
-        env_set_kv(mut env, "LSFGVK_MODEL", lsfg_model.clone())
+        env_set_kv(mut env, "LSFGVK_MODEL", lsfg_model)
         env_set_kv(mut env, "LSFGVK_COLOR_SPACE", lsfg_cs)
         env_set_kv(mut env, "LSFGVK_TRANSFER_FUNCTION", lsfg_tf)
         env_set_kv(mut env, "ENABLE_LAYER_MESA_ANTI_LAG", "0")
@@ -745,7 +745,7 @@ pub fn resolve_launch_plan(
         if rv == "PROTON_ENABLE_HDR" && hdr_enabled && m.proton_uses_legacy_hdr_var {
             continue
         }
-        vec_push_unique(mut unset, rv.clone())
+        vec_push_unique(mut unset, rv)
     }
     for i in 0..reg.debug_only_proton_vars.len() {
         let dv = reg.debug_only_proton_vars[i]
@@ -804,11 +804,11 @@ pub fn resolve_launch_plan(
             }
         }
         if !ov.caller_wayland_primary_monitor.is_empty() {
-            env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor.clone())
-            add_trace(mut plan, "display", "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor.clone(), "env:WAYLANDDRV_PRIMARY_MONITOR", "explicit monitor pin")
+            env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor)
+            add_trace(mut plan, "display", "WAYLANDDRV_PRIMARY_MONITOR", ov.caller_wayland_primary_monitor, "env:WAYLANDDRV_PRIMARY_MONITOR", "explicit monitor pin")
         } else if m.display_output_count > 1 && !m.display_output.is_empty() {
-            env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", m.display_output.clone())
-            add_trace(mut plan, "display", "WAYLANDDRV_PRIMARY_MONITOR", m.display_output.clone(), "display:multi-monitor", "${m.display_output_count} outputs detected")
+            env_set_kv(mut env, "WAYLANDDRV_PRIMARY_MONITOR", m.display_output)
+            add_trace(mut plan, "display", "WAYLANDDRV_PRIMARY_MONITOR", m.display_output, "display:multi-monitor", "${m.display_output_count} outputs detected")
         }
         if is_proton_cachyos {
             vec_push_unique(mut tokens, "wayland")
@@ -890,7 +890,7 @@ pub fn resolve_launch_plan(
         } else {
             "100"
         }
-        env_set_kv(mut env, "VKD3D_LOW_LATENCY_OFFSET", ll_off.clone())
+        env_set_kv(mut env, "VKD3D_LOW_LATENCY_OFFSET", ll_off)
         add_trace(mut plan, "latency", "PROTON_VKD3D_LOWLATENCY", "1", vkd3d_ll_src, "offset=${ll_off}us")
     } else {
         env_set_kv(mut env, "PROTON_VKD3D_LOWLATENCY", "0")
@@ -1030,9 +1030,9 @@ pub fn resolve_launch_plan(
         let cap_val = if use_afmf { plan.afmf_vrr_cap } else { vrr_cap }
         let cap_str = ""
         std.text.push_u64(mut cap_str, cap_val.to_u64())
-        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str.clone())
-        env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str.clone())
-        add_trace(mut plan, "vrr", "VRR_CAP", cap_str, plan.vrr_cap_source.clone(), "DXVK/VKD3D frame rate cap")
+        env_set_kv(mut env, "DXVK_FRAME_RATE", cap_str)
+        env_set_kv(mut env, "VKD3D_FRAME_RATE", cap_str)
+        add_trace(mut plan, "vrr", "VRR_CAP", cap_str, plan.vrr_cap_source, "DXVK/VKD3D frame rate cap")
         if use_dxvk_ll && !display_unprobed {
             env_set_kv(mut env, "DXVK_FRAME_PACE", "low-latency-vrr")
             if m.display_edid_preferred_hz > 0 && m.display_hz > m.display_edid_preferred_hz + 5 {

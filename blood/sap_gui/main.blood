@@ -158,7 +158,7 @@ priv fn run_gui_worker(
             .LaunchGame { appid, vr } => {
                 let uri = if vr { "steam://launch/${appid}/vr" } else { "steam://rungameid/${appid}" }
                 let lcmd = std.sys.command("steam")
-                std.sys.arg(mut lcmd, uri.clone())
+                std.sys.arg(mut lcmd, uri)
                 let sopts = std.sys.SpawnOptions {
                     stdin: .Null, stdout: .Null, stderr: .Null
                     own_group: true, reset_sigpipe: true, detached: true

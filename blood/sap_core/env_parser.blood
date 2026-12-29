@@ -111,7 +111,11 @@ pub fn is_valid_env_key(key: str) -> bool {
 /// Strictly rejects shell substitutions, backticks, NUL bytes, unknown keys, and unapproved `;`.
 pub fn parse_env_text_allowlisted(text: str, env_d_only: bool) -> Vec<EnvPair> {
     let out: Vec<EnvPair> = []
-    let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let lines = if text.contains("\r") {
+        text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    } else {
+        text.split("\n")
+    }
     for raw_line in move lines {
         let line = raw_line.trim()
         if line.is_empty() || line.starts_with("#") {
@@ -548,7 +552,11 @@ pub fn migrate_profile_text(text: str) -> (str, Vec<str>, Vec<str>, Vec<str>) {
     let out_lines: Vec<str> = []
     let has_active_line: bool = false
 
-    let raw_lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    let raw_lines = if text.contains("\r") {
+        text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    } else {
+        text.split("\n")
+    }
     for raw_line in move raw_lines {
         let trimmed = raw_line.trim()
         if trimmed.is_empty() || trimmed.starts_with("#") {

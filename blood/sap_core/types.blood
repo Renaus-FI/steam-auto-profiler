@@ -711,7 +711,7 @@ pub fn to_ascii_lower(s: str) -> str {
             out.push_byte(b)
         }
     }
-    out.to_str() catch { _ => s.clone() }
+    std.bytes.Bytes.into_str(move out) catch { _ => s.clone() }
 }
 
 /// ASCII uppercase conversion.
@@ -726,7 +726,7 @@ pub fn to_ascii_upper(s: str) -> str {
             out.push_byte(b)
         }
     }
-    out.to_str() catch { _ => s.clone() }
+    std.bytes.Bytes.into_str(move out) catch { _ => s.clone() }
 }
 
 /// Case-insensitive substring check (ASCII).
@@ -748,7 +748,7 @@ pub fn vec_has_str(xs: [str], target: str) -> bool {
 pub fn find_known_audio_sink(m: MachineFacts, sink_name: str) -> Option<AudioSinkEntry> {
     for i in 0..m.known_audio_sinks.len() {
         if m.known_audio_sinks[i].name == sink_name {
-            return .Some(m.known_audio_sinks[i].clone())
+            return std.Option.cloned(m.known_audio_sinks.get_view(i))
         }
     }
     .None

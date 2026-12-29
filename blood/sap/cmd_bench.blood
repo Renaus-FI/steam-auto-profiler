@@ -216,7 +216,7 @@ priv fn cmd_bench_compare(paths: sap_probe.HostPaths, args: [str]) -> u8 needs {
         write_stderr("steam-auto-bench: no valid frametime samples in '${files[0]}'")
         return 1
     }
-    let s1 = sap_core.summarize_frametimes(base_label, ft1.clone(), stutter_factor)
+    let s1 = sap_core.summarize_frametimes(base_label, ft1.view_of(), stutter_factor)
     if save_flag {
         persist_bench_summary(paths, appid, s1, env_flags)
     }
@@ -246,7 +246,7 @@ priv fn cmd_bench_compare(paths: sap_probe.HostPaths, args: [str]) -> u8 needs {
         write_stderr("steam-auto-bench: no valid frametime samples in '${files[1]}'")
         return 1
     }
-    let s2 = sap_core.summarize_frametimes(cand_label, ft2.clone(), stutter_factor)
+    let s2 = sap_core.summarize_frametimes(cand_label, ft2.view_of(), stutter_factor)
     if save_flag {
         persist_bench_summary(paths, appid, s2, env_flags)
     }
@@ -383,7 +383,7 @@ priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, a
     try {
         provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
             sap_db.init_schema()?
-            sap_db.upsert_bench_session(row.clone())?
+            sap_db.upsert_bench_session(row)?
             sap_db.invalidate_warm_cache(paths.db_path)
             if want_json {
                 write_stdout("${std.json.encode(row)}\n")
@@ -586,8 +586,8 @@ priv fn cmd_bench_run(
         write_stderr("sap bench run: empty frametimes (A=${ft_a.len()}, B=${ft_b.len()})")
         return 1
     }
-    let s_a = sap_core.summarize_frametimes(label_a, ft_a.clone(), 2.0)
-    let s_b = sap_core.summarize_frametimes(label_b, ft_b.clone(), 2.0)
+    let s_a = sap_core.summarize_frametimes(label_a, ft_a.view_of(), 2.0)
+    let s_b = sap_core.summarize_frametimes(label_b, ft_b.view_of(), 2.0)
     persist_bench_summary(paths, appid, s_a, env_a)
     persist_bench_summary(paths, appid, s_b, env_b)
     let cmp = sap_core.compare_benchmarks_with_samples(s_a, ft_a.view_of(), s_b, ft_b.view_of())

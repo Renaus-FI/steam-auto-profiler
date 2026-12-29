@@ -49,9 +49,13 @@ pub fn simd_find_slice(haystack: [u8], needle: [u8], from: u64) -> Option<u64> {
 pub fn elf_has_cstring(data: [u8], token: str) -> bool {
     let tb: [u8] = token
     let needle = std.bytes.Bytes.with_capacity(tb.len() + 2)
-    needle.push_byte(0)
-    needle.push_bytes(tb)
-    needle.push_byte(0)
+    needle.with_vec { mut v =>
+        v.push(0)
+        for i in 0..tb.len() {
+            v.push(tb[i])
+        }
+        v.push(0)
+    }
     simd_find_slice(data, needle.view_of(), 0) is .Some(_)
 }
 

@@ -125,7 +125,7 @@ pub fn cmd_backup_save(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { st
         std.sys.arg(mut cmd, "--wine-prefix")
         std.sys.arg(mut cmd, wine_pfx)
     }
-    std.sys.arg(mut cmd, game_name.clone())
+    std.sys.arg(mut cmd, game_name)
     std.sys.timeout(mut cmd, 120000000000u64)
     let out = std.sys.Process.run_status(cmd) catch {
         e => {

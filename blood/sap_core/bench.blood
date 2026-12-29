@@ -129,11 +129,11 @@ priv fn regularized_incomplete_beta(x: f64, a: f64, b: f64) -> f64 {
 }
 
 priv fn is_finite_f64(x: f64) -> bool {
-    x == x && std.f64.abs(x) < 1.0e300
+    std.f64.is_finite(x)
 }
 
 priv fn student_t_two_sided_p(t: f64, df: f64) -> f64 {
-    if df <= 0.0 || !(t == t) || !(df == df) { return 1.0 }
+    if df <= 0.0 || std.f64.is_nan(t) || std.f64.is_nan(df) { return 1.0 }
     let t2 = t * t
     let denom = df + t2
     if denom <= 0.0 { return 1.0 }
@@ -254,7 +254,7 @@ pub fn simd_find_byte(data: [u8], from: u64, needle: u8) -> u64 {
         let chunk = std.simd.u8x32.load_slice(data, i)
         let mask = std.simd.boolx32.bitmask(chunk == pat)
         if mask != 0 {
-            return i + trailing_zeros_u32(mask)
+            return i + std.u32.trailing_zeros(mask).to_u64()
         }
         i += 32
     }
@@ -265,18 +265,6 @@ pub fn simd_find_byte(data: [u8], from: u64, needle: u8) -> u64 {
         i += 1
     }
     n
-}
-
-@overflow(wrap)
-priv fn trailing_zeros_u32(x: u32) -> u64 {
-    if x == 0 { return 32 }
-    let c: u64 = 0
-    let v = x
-    while (v & 1) == 0 {
-        c += 1
-        v = v >> 1
-    }
-    c
 }
 
 priv fn strip_utf8_bom(s: str) -> str {
@@ -298,7 +286,7 @@ priv fn parse_positive_finite(raw: str) -> Option<f64> {
         return .None
     }
     let v = std.num.parse_f64(t) catch { _ => return .None }
-    if v == v && v > 0.0 && v < 100000.0 {
+    if std.f64.is_finite(v) && v > 0.0 && v < 100000.0 {
         .Some(v)
     } else {
         .None
@@ -353,7 +341,7 @@ pub fn parse_mangohud_csv_frametimes(csv_text: str) -> Vec<f64> {
         if col < cols.len() {
             if parse_positive_finite(cols[col]) is .Some(v) {
                 let ft = if is_fps_col { 1000.0 / v } else { v }
-                if ft == ft && ft > 0.0 && ft < 10000.0 {
+                if std.f64.is_finite(ft) && ft > 0.0 && ft < 10000.0 {
                     samples.push(ft)
                 }
             }
@@ -363,8 +351,8 @@ pub fn parse_mangohud_csv_frametimes(csv_text: str) -> Vec<f64> {
 }
 
 /// Summarize frametime samples (ms) into FPS, 1%/0.1% lows, P99, median, and stutter stats.
-pub fn summarize_frametimes(label: str, frametimes_ms: Vec<f64>, stutter_factor: f64) -> BenchSummary {
-    let sorted = frametimes_ms.clone()
+pub fn summarize_frametimes(label: str, frametimes_ms: [f64], stutter_factor: f64) -> BenchSummary {
+    let sorted = frametimes_ms.to_vec()
     let n = sorted.len()
     if n == 0 {
         return BenchSummary {
@@ -382,36 +370,44 @@ pub fn summarize_frametimes(label: str, frametimes_ms: Vec<f64>, stutter_factor:
         else if a > b { .Greater }
         else { .Equal }
     }
-    let min_ms = sorted[0]
-    let max_ms = sorted[n - 1]
+    let Ok(ne_sorted) = std.NonEmptyVec.from_vec(move sorted) else {
+        return BenchSummary {
+            label: label.clone(), samples: 0, avg_fps: 0.0, min_fps: 0.0,
+            max_fps: 0.0, low_1_fps: 0.0, low_01_fps: 0.0, p95_ms: 0.0, p99_ms: 0.0,
+            avg_ms: 0.0, var_ms: 0.0, median_ms: 0.0, stutter_spikes: 0, stutter_pct: 0.0,
+        }
+    }
+    let sview = ne_sorted.as_slice()
+    let min_ms = ne_sorted.first()
+    let max_ms = ne_sorted.last()
     let median_ms = if (n % 2) == 1 {
-        sorted[n / 2]
+        sview[n / 2]
     } else {
-        (sorted[(n / 2) - 1] + sorted[n / 2]) / 2.0
+        (sview[(n / 2) - 1] + sview[n / 2]) / 2.0
     }
     let p95_idx = ((n - 1) * 95) / 100
-    let p95_ms = sorted[p95_idx]
+    let p95_ms = sview[p95_idx]
     let p99_idx = ((n - 1) * 99) / 100
-    let p99_ms = sorted[p99_idx]
+    let p99_ms = sview[p99_idx]
 
     let count_1 = std.num.max((n / 100), 1u64)
     let sum_1: f64 = 0.0
     for i in (n - count_1)..n {
-        sum_1 += sorted[i]
+        sum_1 += sview[i]
     }
     let low_1_fps = if sum_1 > 0.0 { 1000.0 / (sum_1 / count_1.to_f64()) } else { 0.0 }
 
     let count_01 = std.num.max((n / 1000), 1u64)
     let sum_01: f64 = 0.0
     for i in (n - count_01)..n {
-        sum_01 += sorted[i]
+        sum_01 += sview[i]
     }
     let low_01_fps = if sum_01 > 0.0 { 1000.0 / (sum_01 / count_01.to_f64()) } else { 0.0 }
 
     let threshold = median_ms * stutter_factor
     let stutter_spikes: u64 = 0
     for i in 0..n {
-        if sorted[i] > threshold {
+        if sview[i] > threshold {
             stutter_spikes += 1
         }
     }

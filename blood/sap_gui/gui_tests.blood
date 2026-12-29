@@ -121,3 +121,43 @@ test "GUI explain matches CLI VRR cap=225 when base_overrides carry VRR_MINUS_MA
     assert !exp_sdr.contains("DXVK_HDR=1")
     assert exp_sdr.contains("PROTON_ENABLE_WAYLAND=1")
 }
+
+test "v0.0.26 regression: fallible image decode, non-finite bench canvas guard, and NonEmptyVec LACT cycle" {
+    // Fallible pkg/image decoding rejects empty/corrupt/truncated payloads cleanly.
+    let bad_empty: [u8] = []
+    let bad_magic: [u8] = [0xff, 0xd8, 0xff, 0x00, 0x10]
+    assert (try image.decode(bad_empty, image.Caps.default())).is_err()
+    assert (try image.decode(bad_magic, image.Caps.default())).is_err()
+
+    // Non-finite metrics (NaN / Inf) in bench_rows render safely under v0.0.26 in_clip stroke culling.
+    let s = build_demo_state(.En)
+    let nan_v = 0.0 / 0.0
+    let inf_v = 1.0 / 0.0
+    s.bench_rows = [
+        sap_db.BenchRunRow {
+            id: 2, appid: "1091500", label: "nan-run", kernel: "7.4", mesa_version: "27.0",
+            proton_version: "11.0", proton_toolchain: "llvm", sched_ext_ops: "cake",
+            env_flags: "", samples: 100, avg_fps: nan_v, low_1_fps: inf_v,
+            low_01_fps: nan_v, p99_ms: inf_v, stutter_pct: 0.0, recorded_at: 200,
+        },
+        sap_db.BenchRunRow {
+            id: 1, appid: "1091500", label: "base-run", kernel: "7.4", mesa_version: "27.0",
+            proton_version: "11.0", proton_toolchain: "gcc", sched_ext_ops: "cake",
+            env_flags: "", samples: 100, avg_fps: 120.0, low_1_fps: 90.0,
+            low_01_fps: 75.0, p99_ms: 11.0, stutter_pct: 0.2, recorded_at: 100,
+        },
+    ]
+    let scene = ui.Scene.open<GuiMsg>(128, 1280.0, 820.0)
+    let sh = ui.FakeShell {}
+    let _ = on_msg(mut s, .PickTab(2), ui.Cmds.new<GuiMsg>())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.node_count() > 10
+
+    // NonEmptyVec LACT cycling wraps cleanly with both custom and fallback profile lists.
+    assert cycle_lact_value("", []) == "Gaming"
+    assert cycle_lact_value("Gaming", []) == "VR"
+    assert cycle_lact_value("VR", []) == ""
+    assert cycle_lact_value("", ["Quiet", "Turbo"]) == "Quiet"
+    assert cycle_lact_value("Turbo", ["Quiet", "Turbo"]) == ""
+}

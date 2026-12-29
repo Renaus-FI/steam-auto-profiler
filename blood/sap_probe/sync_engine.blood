@@ -66,18 +66,18 @@ pub fn load_rules_merged(paths: HostPaths, repo_rules_fallback: str) -> sap_core
     let reg = sap_core.default_rules()
     if !repo_rules_fallback.is_empty() && (std.sys.Fs.exists(repo_rules_fallback) catch { _ => false }) {
         let txt = std.sys.Fs.read_text(repo_rules_fallback) catch { _ => "" }
-        if !txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, txt) }
+        if !txt.is_empty() { sap_core.merge_rules_json(mut reg, txt) }
     } else if !paths.rules_path.is_empty() {
         let txt = std.sys.Fs.read_text(paths.rules_path) catch { _ => "" }
-        if !txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, txt) }
+        if !txt.is_empty() { sap_core.merge_rules_json(mut reg, txt) }
     }
     if std.sys.Fs.exists(paths.upstream_rules_path) catch { _ => false } {
         let up_txt = std.sys.Fs.read_text(paths.upstream_rules_path) catch { _ => "" }
-        if !up_txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, up_txt) }
+        if !up_txt.is_empty() { sap_core.merge_rules_json(mut reg, up_txt) }
     }
     if std.sys.Fs.exists(paths.local_rules_path) catch { _ => false } {
         let local_txt = std.sys.Fs.read_text(paths.local_rules_path) catch { _ => "" }
-        if !local_txt.is_empty() { reg = sap_core.merge_rules_json(mut reg, local_txt) }
+        if !local_txt.is_empty() { sap_core.merge_rules_json(mut reg, local_txt) }
     }
     reg
 }

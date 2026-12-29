@@ -1009,7 +1009,7 @@ pub fn parse_lact_has_vr_profile(yaml_text: str) -> bool {
 }
 
 /// Extracted VKD3D-Proton DLL capabilities from `d3d12core.dll`.
-@derive(Show, std.Json)
+@derive(Copy, Show, std.Json)
 pub struct Vkd3dDllCaps {
     pub default_descriptor_heap: bool = false
     pub has_dxr12: bool = false

@@ -547,8 +547,8 @@ priv fn execute_run_with_context(
         let self_bin = (try std.sys.Process.self_path()).ok() ?? "sap"
         let bcmd = std.sys.command(self_bin)
         std.sys.arg(mut bcmd, "_backup-save")
-        std.sys.arg(mut bcmd, plan.appid.clone())
-        std.sys.arg(mut bcmd, plan.game_name.clone())
+        std.sys.arg(mut bcmd, plan.appid)
+        std.sys.arg(mut bcmd, plan.game_name)
         let wine_pfx = std.sys.Env.var("STEAM_COMPAT_DATA_PATH") ?? ""
         if !wine_pfx.is_empty() {
             std.sys.arg(mut bcmd, "${wine_pfx}/pfx")
@@ -1042,7 +1042,7 @@ priv fn finalize_armed_bench_leg(
         let _ = sap_probe.run_cmd_capture("notify-send", ["SAP Bench", "Empty frametimes captured for AppID ${appid} (${active_label})."], 2)
         return
     }
-    let summary = sap_core.summarize_frametimes(active_label, ft.clone(), 2.0)
+    let summary = sap_core.summarize_frametimes(active_label, ft.view_of(), 2.0)
     persist_bench_summary(paths, appid, summary, active_env)
     if bs.stage == "armed_a" {
         let updated = sap_db.BenchSessionRow {
@@ -1075,7 +1075,7 @@ priv fn finalize_armed_bench_leg(
         let txt_a = std.sys.Fs.read_text(bs.run_a_csv) catch { _ => "" }
         let ft_a = sap_core.parse_mangohud_csv_frametimes(txt_a)
         if !ft_a.is_empty() {
-            let s_a = sap_core.summarize_frametimes(bs.label_a, ft_a.clone(), 2.0)
+            let s_a = sap_core.summarize_frametimes(bs.label_a, ft_a.view_of(), 2.0)
             cmp_opt = .Some(sap_core.compare_benchmarks_with_samples(s_a, ft_a.view_of(), summary, ft.view_of()))
         }
     }

@@ -322,3 +322,35 @@ test "net_probes, net_profiles, and net_shaper_state round-trip without disturbi
         assert (load_game_facts("594650")?) is .Some(_)
     }
 }
+
+test "v0.0.26 regression: WARM_CACHE_VERSION invalidates stale sidecar and uninitialized DB fails open" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-db-v26")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let db_path = std.path.join(td.path(), "machine.db")
+        let cache_file = std.path.join(td.path(), ".warm-cache/1091500.json")
+
+        // Uninitialized SQLite file (missing schema) must fail open cleanly (no panic).
+        provide { sql.sqlite.Open(db_path, local_open_options()) } {
+            let _ = sql.exec_script("CREATE TABLE dummy(id INTEGER PRIMARY KEY);")?
+        }
+        assert load_warm_bundle_ro(db_path, "1091500") is .None
+
+        // Initialize real schema and populate cache.
+        provide { sql.sqlite.Open(db_path, local_open_options()) } {
+            init_schema()?
+            save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }, 1000)?
+            upsert_game(sap_core.GameFacts { appid: "1091500", name: "Sample", runtime_target: .Proton, game_class: .NativeFsr4 }, 1000)?
+        }
+        let b1 = load_warm_bundle_ro(db_path, "1091500")
+        assert b1 is .Some(x1) && x1.machine.display_hz == 240
+        let cached_txt = std.sys.Fs.read_text(cache_file)?
+        assert cached_txt.contains("\"cache_ver\":${WARM_CACHE_VERSION}") || cached_txt.contains("\"cache_ver\": ${WARM_CACHE_VERSION}")
+
+        // Simulate stale pre-0.0.26 sidecar with cache_ver=0 and wrong display_hz=60.
+        let stale = cached_txt.replace("\"cache_ver\":${WARM_CACHE_VERSION}", "\"cache_ver\":0").replace("\"cache_ver\": ${WARM_CACHE_VERSION}", "\"cache_ver\": 0").replace("\"display_hz\":240", "\"display_hz\":60").replace("\"display_hz\": 240", "\"display_hz\": 60")
+        std.sys.write_text(cache_file, stale)?
+        let b2 = load_warm_bundle_ro(db_path, "1091500")
+        assert b2 is .Some(x2) && x2.machine.display_hz == 240
+    }
+}

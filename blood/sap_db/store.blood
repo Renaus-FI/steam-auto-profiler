@@ -67,8 +67,11 @@ priv fn decode_warm_game_row(rows: bsqlite.RowSet, base: u64) -> sap_core.GameFa
     }
 }
 
+pub const WARM_CACHE_VERSION: u64 = 2
+
 @derive(std.Json)
 priv struct WarmCacheRecord {
+    pub cache_ver: u64 = 0
     pub db_fp: str
     pub schema_ver: i64
     pub machine: sap_core.MachineFacts
@@ -292,7 +295,7 @@ pub fn load_warm_bundle_ro(db_path: str, appid: str) -> Option<WarmRunBundle> ne
         if raw_opt is .Some(raw) {
             let rec_opt: Option<WarmCacheRecord> = try std.json.decode<WarmCacheRecord>(raw)
             if rec_opt is .Some(rec) {
-                if rec.db_fp == fp && rec.schema_ver == SCHEMA_VERSION {
+                if rec.cache_ver == WARM_CACHE_VERSION && rec.db_fp == fp && rec.schema_ver == SCHEMA_VERSION {
                     return .Some(WarmRunBundle {
                         machine: rec.machine
                         game: rec.game
@@ -310,6 +313,7 @@ pub fn load_warm_bundle_ro(db_path: str, appid: str) -> Option<WarmRunBundle> ne
         if cpath_opt is .Some(cp) {
             if warm_cache_dir(db_path) is .Some(cdir) {
                 let rec = WarmCacheRecord {
+                    cache_ver: WARM_CACHE_VERSION
                     db_fp: fp
                     schema_ver: SCHEMA_VERSION
                     machine: bundle.machine.clone()
@@ -927,7 +931,7 @@ pub fn format_db_inspect_json(section: str) -> str needs { sql.Db } fails { sql.
         b.push_str(std.json.encode(nprofs))
     }
     b.push_str("\n}\n")
-    b.to_str() catch { _ => "{}" }
+    std.bytes.Bytes.into_str(move b) catch { _ => "{}" }
 }
 
 pub fn format_changelog_text(rows: [ChangelogRow]) -> str {

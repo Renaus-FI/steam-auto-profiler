@@ -5,7 +5,7 @@ namespace sap_core
 /// Emit schema_version=1 parity JSON matching legacy `steam-auto-run --dry-run --json`
 /// plus additive v3 metadata fields.
 pub fn format_plan_json(p: ResolvedPlan) -> str {
-    let b = std.bytes.Bytes.with_capacity(4096)
+    let b = std.bytes.Bytes.with_capacity(8192)
     b.push_str("{\n")
     json_kv_u64(mut b, "schema_version", p.schema_version, true)
     json_kv_str(mut b, "appid", p.appid, true)
@@ -147,7 +147,7 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
         b.push_byte('\n')
     }
     b.push_str("  }\n}\n")
-    b.to_str() catch { _ => "{}" }
+    std.bytes.Bytes.into_str(move b) catch { _ => "{}" }
 }
 
 /// Format rich human-readable --explain decision trace.

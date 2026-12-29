@@ -238,9 +238,9 @@ priv fn parse_app_rule_cursor(appid: str, rc: std.json.Cursor) -> AppRule {
     r
 }
 
-/// Merge a rules.json (or rules.local.json) document into an existing RulesRegistry.
-/// Fails open on parse errors, preserving valid baseline rules.
-pub fn merge_rules_json(mut reg: RulesRegistry, json_text: str) -> RulesRegistry {
+/// Merge a rules.json (or rules.local.json) document into an existing RulesRegistry in place.
+/// Fails open on parse errors, preserving valid baseline rules without cloning the registry.
+pub fn merge_rules_json(mut reg: RulesRegistry, json_text: str) {
     let bytes: [u8] = json_text
     let root = std.json.Cursor.new(bytes)
     let sv = root.u64_or("schema_version", reg.schema_version) catch { _ => reg.schema_version }
@@ -298,7 +298,6 @@ pub fn merge_rules_json(mut reg: RulesRegistry, json_text: str) -> RulesRegistry
             }
         }
     }
-    reg.clone()
 }
 
 priv fn upsert_app_rule(mut reg: RulesRegistry, move rule: AppRule) {

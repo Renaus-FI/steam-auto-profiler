@@ -90,7 +90,8 @@
           "anticheat": { "type": "string" },
           "native_linux_preferred": { "type": "boolean" },
           "doctor_min_build_date": { "type": "integer", "minimum": 20000101 },
-          "net_profile": { "type": "string", "enum": ["auto", "competitive-fps", "mmo-coop-extraction", "vr-lan-stream", "singleplayer-offline", "off"] }
+          "net_profile": { "type": "string", "enum": ["auto", "competitive-fps", "mmo-coop-extraction", "vr-lan-stream", "singleplayer-offline", "off"] },
+          "sched_mode": { "type": "string", "enum": ["auto", "gaming", "lowlatency", "powersave", "off"] }
         }
       }
     }

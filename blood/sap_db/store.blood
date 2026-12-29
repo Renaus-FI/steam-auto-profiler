@@ -67,7 +67,7 @@ priv fn decode_warm_game_row(rows: bsqlite.RowSet, base: u64) -> sap_core.GameFa
     }
 }
 
-pub const WARM_CACHE_VERSION: u64 = 2
+pub const WARM_CACHE_VERSION: u64 = 3
 
 @derive(std.Json)
 priv struct WarmCacheRecord {
@@ -262,11 +262,22 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
                 })
             }
         }
-        let r_rows = db.query_params(
-            "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch FROM recovery_states WHERE appid = ?1",
+        let r_rows_opt = try db.query_params(
+            "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch, channel_fallback, recorded_channel FROM recovery_states WHERE appid = ?1",
             aid_param,
-        ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery, bench_session }) }
+        )
+        let r_rows = match r_rows_opt {
+            .Ok(rr) => rr
+            .Err(_) => {
+                db.query_params(
+                    "SELECT appid, stage, mode, consecutive_crashes, last_crash_reason, recorded_proton_version, recorded_mesa_version, recorded_epoch FROM recovery_states WHERE appid = ?1",
+                    aid_param,
+                ) catch { _ => return .Some(WarmRunBundle { machine, game, recovery, bench_session }) }
+            }
+        }
         if !r_rows.is_empty() {
+            let cf_val = if r_rows.cell(0, 8) is .Some(v) { v.as_str() ?? "" } else { "" }
+            let rc_val = if r_rows.cell(0, 9) is .Some(v) { v.as_str() ?? "" } else { "" }
             recovery = sap_core.RecoveryState {
                 appid: cell_str(r_rows, 0)
                 stage: std.num.clamp(cell_i64(r_rows, 1), 0i64, 3i64).to_u8()
@@ -276,6 +287,8 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
                 recorded_proton_version: cell_str(r_rows, 5)
                 recorded_mesa_version: cell_str(r_rows, 6)
                 recorded_epoch: std.num.max(cell_i64(r_rows, 7), 0i64).to_u64()
+                channel_fallback: cf_val
+                recorded_channel: rc_val
             }
         }
     }
@@ -579,7 +592,8 @@ pub fn game_row_to_facts(r: GameRow) -> sap_core.GameFacts {
 pub fn load_recovery_state(appid: str) -> sap_core.RecoveryState needs { sql.Db } fails { sql.Error } {
     let row = sql"""
         SELECT appid, stage, mode, consecutive_crashes, last_crash_reason,
-               recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at
+               recorded_proton_version, recorded_mesa_version, recorded_epoch,
+               channel_fallback, recorded_channel, updated_at
         FROM recovery_states WHERE appid = $appid
     """.query_opt<RecoveryRow>()?
     match row {
@@ -593,11 +607,27 @@ pub fn load_recovery_state(appid: str) -> sap_core.RecoveryState needs { sql.Db 
             recorded_proton_version: r.recorded_proton_version
             recorded_mesa_version: r.recorded_mesa_version
             recorded_epoch: std.num.max(r.recorded_epoch, 0i64).to_u64()
+            channel_fallback: r.channel_fallback
+            recorded_channel: r.recorded_channel
         }
     }
 }
 
-pub fn save_recovery_state(st: sap_core.RecoveryState, now_s: i64) needs { sql.Db } fails { sql.Error } {
+pub fn load_recovery_row(appid: str) -> Option<RecoveryRow> needs { sql.Db } fails { sql.Error } {
+    sql"""
+        SELECT appid, stage, mode, consecutive_crashes, last_crash_reason,
+               recorded_proton_version, recorded_mesa_version, recorded_epoch,
+               channel_fallback, recorded_channel, updated_at
+        FROM recovery_states WHERE appid = $appid
+    """.query_opt<RecoveryRow>()?
+}
+
+pub fn save_recovery_state_with_channel(
+    st: sap_core.RecoveryState,
+    channel_fallback: str,
+    recorded_channel: str,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
     let stg: i64 = st.stage.to_i64()
     let mode_s = st.mode.as_str()
     let cr: i64 = st.consecutive_crashes.to_i64()
@@ -605,10 +635,12 @@ pub fn save_recovery_state(st: sap_core.RecoveryState, now_s: i64) needs { sql.D
     let _ = sql"""
         INSERT INTO recovery_states(
             appid, stage, mode, consecutive_crashes, last_crash_reason,
-            recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at
+            recorded_proton_version, recorded_mesa_version, recorded_epoch,
+            channel_fallback, recorded_channel, updated_at
         ) VALUES(
             ${st.appid}, $stg, $mode_s, $cr, ${st.last_crash_reason},
-            ${st.recorded_proton_version}, ${st.recorded_mesa_version}, $ep, $now_s
+            ${st.recorded_proton_version}, ${st.recorded_mesa_version}, $ep,
+            $channel_fallback, $recorded_channel, $now_s
         )
         ON CONFLICT(appid) DO UPDATE SET
             stage = excluded.stage,
@@ -618,8 +650,14 @@ pub fn save_recovery_state(st: sap_core.RecoveryState, now_s: i64) needs { sql.D
             recorded_proton_version = excluded.recorded_proton_version,
             recorded_mesa_version = excluded.recorded_mesa_version,
             recorded_epoch = excluded.recorded_epoch,
+            channel_fallback = excluded.channel_fallback,
+            recorded_channel = excluded.recorded_channel,
             updated_at = excluded.updated_at
     """.exec()?
+}
+
+pub fn save_recovery_state(st: sap_core.RecoveryState, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    save_recovery_state_with_channel(st, st.channel_fallback, st.recorded_channel, now_s)?
 }
 
 pub fn delete_recovery_state(appid: str) needs { sql.Db } fails { sql.Error } {
@@ -829,7 +867,8 @@ pub fn list_games() -> Vec<GameRow> needs { sql.Db } fails { sql.Error } {
 pub fn list_recovery_states() -> Vec<RecoveryRow> needs { sql.Db } fails { sql.Error } {
     sql"""
         SELECT appid, stage, mode, consecutive_crashes, last_crash_reason,
-               recorded_proton_version, recorded_mesa_version, recorded_epoch, updated_at
+               recorded_proton_version, recorded_mesa_version, recorded_epoch,
+               channel_fallback, recorded_channel, updated_at
         FROM recovery_states ORDER BY appid ASC
     """.query_as<RecoveryRow>()?
 }
@@ -1080,6 +1119,44 @@ pub fn list_save_coverage() -> Vec<SaveCoverageRow> needs { sql.Db } fails { sql
     sql"SELECT appid, game_name, has_manifest, has_local_backup, updated_at FROM save_coverage ORDER BY appid ASC".query_as<SaveCoverageRow>()?
 }
 
+/// Additive v4.3.0 runtime stack tag attached to every recorded benchmark run.
+@derive(Show, std.Json)
+pub struct BenchStackTag {
+    pub proton_build: str = ""
+    pub scx_mode: str = ""
+    pub net_profile: str = ""
+    pub sap_flags_hash: str = ""
+}
+
+pub fn record_bench_run_tagged(
+    appid: str,
+    summary: sap_core.BenchSummary,
+    kernel: str,
+    mesa_version: str,
+    proton_version: str,
+    proton_toolchain: str,
+    sched_ext_ops: str,
+    env_flags: str,
+    tag: BenchStackTag,
+    now_s: i64,
+) needs { sql.Db } fails { sql.Error } {
+    let smp = summary.samples.to_i64()
+    let spk = summary.stutter_spikes.to_i64()
+    let _ = sql"""
+        INSERT INTO bench_runs(
+            appid, label, kernel, mesa_version, proton_version, proton_toolchain,
+            sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
+            p99_ms, stutter_pct, proton_build, scx_mode, net_profile, sap_flags_hash,
+            stutter_spikes, recorded_at
+        ) VALUES(
+            $appid, ${summary.label}, $kernel, $mesa_version, $proton_version, $proton_toolchain,
+            $sched_ext_ops, $env_flags, $smp, ${summary.avg_fps}, ${summary.low_1_fps}, ${summary.low_01_fps},
+            ${summary.p99_ms}, ${summary.stutter_pct}, ${tag.proton_build}, ${tag.scx_mode},
+            ${tag.net_profile}, ${tag.sap_flags_hash}, $spk, $now_s
+        )
+    """.exec()?
+}
+
 pub fn record_bench_run(
     appid: str,
     summary: sap_core.BenchSummary,
@@ -1091,18 +1168,10 @@ pub fn record_bench_run(
     env_flags: str,
     now_s: i64,
 ) needs { sql.Db } fails { sql.Error } {
-    let smp = summary.samples.to_i64()
-    let _ = sql"""
-        INSERT INTO bench_runs(
-            appid, label, kernel, mesa_version, proton_version, proton_toolchain,
-            sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
-            p99_ms, stutter_pct, recorded_at
-        ) VALUES(
-            $appid, ${summary.label}, $kernel, $mesa_version, $proton_version, $proton_toolchain,
-            $sched_ext_ops, $env_flags, $smp, ${summary.avg_fps}, ${summary.low_1_fps}, ${summary.low_01_fps},
-            ${summary.p99_ms}, ${summary.stutter_pct}, $now_s
-        )
-    """.exec()?
+    record_bench_run_tagged(
+        appid, summary, kernel, mesa_version, proton_version, proton_toolchain,
+        sched_ext_ops, env_flags, BenchStackTag {}, now_s,
+    )?
 }
 
 pub fn list_bench_runs(appid_filter: str, limit: i64) -> Vec<BenchRunRow> needs { sql.Db } fails { sql.Error } {
@@ -1111,14 +1180,16 @@ pub fn list_bench_runs(appid_filter: str, limit: i64) -> Vec<BenchRunRow> needs 
         sql"""
             SELECT id, appid, label, kernel, mesa_version, proton_version, proton_toolchain,
                    sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
-                   p99_ms, stutter_pct, recorded_at
+                   p99_ms, stutter_pct, proton_build, scx_mode, net_profile, sap_flags_hash,
+                   stutter_spikes, recorded_at
             FROM bench_runs ORDER BY id DESC LIMIT $cap
         """.query_as<BenchRunRow>()?
     } else {
         sql"""
             SELECT id, appid, label, kernel, mesa_version, proton_version, proton_toolchain,
                    sched_ext_ops, env_flags, samples, avg_fps, low_1_fps, low_01_fps,
-                   p99_ms, stutter_pct, recorded_at
+                   p99_ms, stutter_pct, proton_build, scx_mode, net_profile, sap_flags_hash,
+                   stutter_spikes, recorded_at
             FROM bench_runs WHERE appid = $appid_filter ORDER BY id DESC LIMIT $cap
         """.query_as<BenchRunRow>()?
     }
@@ -1196,7 +1267,7 @@ pub fn list_save_backups() -> Vec<SaveBackupRow> needs { sql.Db } fails { sql.Er
     sql"SELECT appid, game_name, last_backup_at, status, detail FROM save_backups ORDER BY last_backup_at DESC".query_as<SaveBackupRow>()?
 }
 
-pub fn record_bench_run_with_stats(
+pub fn record_bench_run_tagged_with_stats(
     appid: str,
     summary: sap_core.BenchSummary,
     kernel: str,
@@ -1205,9 +1276,10 @@ pub fn record_bench_run_with_stats(
     proton_toolchain: str,
     sched_ext_ops: str,
     env_flags: str,
+    tag: BenchStackTag,
     now_s: i64,
 ) -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
-    record_bench_run(appid, summary, kernel, mesa_version, proton_version, proton_toolchain, sched_ext_ops, env_flags, now_s)?
+    record_bench_run_tagged(appid, summary, kernel, mesa_version, proton_version, proton_toolchain, sched_ext_ops, env_flags, tag, now_s)?
     let run_id = sql.sqlite.Sqlite.last_insert_rowid()?
     let _ = sql"""
         INSERT INTO bench_run_stats(run_id, avg_ms, var_ms, median_ms, p95_ms)
@@ -1219,6 +1291,23 @@ pub fn record_bench_run_with_stats(
             p95_ms = excluded.p95_ms
     """.exec()?
     run_id
+}
+
+pub fn record_bench_run_with_stats(
+    appid: str,
+    summary: sap_core.BenchSummary,
+    kernel: str,
+    mesa_version: str,
+    proton_version: str,
+    proton_toolchain: str,
+    sched_ext_ops: str,
+    env_flags: str,
+    now_s: i64,
+) -> i64 needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    record_bench_run_tagged_with_stats(
+        appid, summary, kernel, mesa_version, proton_version, proton_toolchain,
+        sched_ext_ops, env_flags, BenchStackTag {}, now_s,
+    )?
 }
 
 pub fn list_bench_run_stats() -> Vec<BenchRunStatsRow> needs { sql.Db } fails { sql.Error } {

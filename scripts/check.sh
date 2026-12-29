@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Unified local & CI verification entrypoint for SAP v4.2.0 (100% Pure Blood, Zero Python).
+# Unified local & CI verification entrypoint for SAP v4.3.0 (100% Pure Blood, Zero Python).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +31,9 @@ mkdir -p build
 if [[ ! -x build/sap ]] || [[ -n "$(find blood -name '*.blood' -newer build/sap -print -quit 2>/dev/null)" ]]; then
     (cd blood && blood build sap.main --release -o ../build/sap)
 fi
+if [[ ! -x build/sap-net-boost ]] || [[ -n "$(find blood -name '*.blood' -newer build/sap-net-boost -print -quit 2>/dev/null)" ]]; then
+    (cd blood && blood build sap_net_helper.main --release -o ../build/sap-net-boost)
+fi
 if [[ ! -x build/sap-gui ]] || [[ -n "$(find blood -name '*.blood' -newer build/sap-gui -print -quit 2>/dev/null)" ]]; then
     (cd blood && blood build sap_gui.main --release -o ../build/sap-gui)
 fi
@@ -46,7 +49,19 @@ if [[ -n "$SAP_NON_CORE_LIBS" ]]; then
     echo "$SAP_NON_CORE_LIBS" >&2
     exit 1
 fi
-echo "OK: build/sap links libc + libm only; build/sap-gui links native wgpu/Vulkan"
+NET_NON_CORE_LIBS="$(ldd build/sap-net-boost | awk '
+    /linux-vdso\.so\.1/ { next }
+    /ld-linux-/ { next }
+    /[[:space:]]libc\.so\./ { next }
+    /[[:space:]]libm\.so\./ { next }
+    NF { print }
+')"
+if [[ -n "$NET_NON_CORE_LIBS" ]]; then
+    echo "FAIL: build/sap-net-boost links unexpected libraries beyond libc/libm:" >&2
+    echo "$NET_NON_CORE_LIBS" >&2
+    exit 1
+fi
+echo "OK: build/sap and build/sap-net-boost link libc + libm only; build/sap-gui links native wgpu/Vulkan"
 (cd blood && blood test)
 echo "OK: Blood check, lint, proofs, unit/E2E/parity tests, and release builds passed"
 
@@ -119,6 +134,8 @@ env HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOM
     XDG_STATE_HOME="$TMP_HOME/.local/state" STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR="$TMP_HOME/sysbin" \
     ./install.sh --with-online-db-sync >/dev/null
 test -x "$TMP_HOME/.local/bin/sap"
+test -x "$TMP_HOME/.local/bin/sap-net-boost"
+test -L "$TMP_HOME/.local/bin/steam-net-boost"
 test -x "$TMP_HOME/.local/bin/sap-gui"
 test -L "$TMP_HOME/.local/bin/steam-auto-run"
 test -L "$TMP_HOME/.local/bin/steam-auto-ui"
@@ -133,6 +150,8 @@ env HOME="$TMP_HOME" XDG_CONFIG_HOME="$TMP_HOME/.config" XDG_DATA_HOME="$TMP_HOM
     XDG_STATE_HOME="$TMP_HOME/.local/state" STEAM_AUTO_PROFILER_SYSTEM_BIN_DIR="$TMP_HOME/sysbin" \
     ./install.sh --uninstall >/dev/null
 test ! -e "$TMP_HOME/.local/bin/sap"
+test ! -e "$TMP_HOME/.local/bin/sap-net-boost"
+test ! -e "$TMP_HOME/.local/bin/steam-net-boost"
 test ! -e "$TMP_HOME/.local/bin/sap-gui"
 test ! -e "$TMP_HOME/.local/bin/steam-auto-run"
 test ! -e "$TMP_HOME/.local/bin/steam-auto-ui"
@@ -163,6 +182,7 @@ echo "OK: all 10 commands have completions/man pages; docs/i18n contains EN + RU
 echo "=== [8/8] Runtime smoke checks ==="
 ./bin/sap ui --check >/dev/null
 ./bin/steam-auto-ui --check >/dev/null
+./build/sap-net-boost --help >/dev/null
 ./build/sap-gui --check >/dev/null
 ./build/sap-gui --headless-test >/dev/null
 ./build/sap doctor >/dev/null

@@ -200,3 +200,80 @@ test "net-boost: v4.2 cgroupv2 nftables DSCP, apply --dry-run, and invalid arg g
         assert log_txt.contains("delete table inet sap_net_qos")
     }
 }
+
+test "net-boost: native binary JSON status, multi-session refcount, stale PID reaping, sap-net-shaper, and rollback" {
+    provide { std.sys.Host } {
+        if !(std.sys.Fs.exists("/sys/class/net/lo") catch { _ => false }) {
+            return
+        }
+        let native_bin = "${t_repo_root()}/build/sap-net-boost"
+        let pid1 = t_self_pid()
+        let pid2 = "1"
+        if pid1 == "1" {
+            let pp = (std.sys.Fs.read_text("/proc/self/stat") catch { _ => "" })
+            let _ = pp
+            pid2 = "2"
+        }
+
+        let td = std.r#test.TempDir.new_in("/tmp", "sap-net-v43")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let state_dir = "${td.path()}/state"
+        let (env, log_file) = t_make_net_mock_env(td.path().clone(), "qdisc htb 1: root refcnt 2\nqdisc cake 20: parent 1:20 bandwidth 33Mbit diffserv4\n", "sap-net-shaper.service")
+        let mock_nft = "${td.path()}/mock-bin/nft"
+        let _ = try std.sys.write_text(mock_nft, "#!/bin/sh\necho \"nft $*\" >> \"${log_file}\"\ncat >> \"${log_file}\"\n")
+        t_chmod_exec(mock_nft)
+
+        // 1. JSON status preserves sap-net-shaper.service detection.
+        let r_json = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+        assert t_exit_code(r_json) == 0
+        let jc = std.json.Cursor.new(r_json.stdout)
+        assert (jc.str_or("interface", "")?) == "lo"
+        assert (jc.bool_or("static_cake", false)?)
+        assert (jc.u64_or("active_sessions", 99)?) == 0
+
+        // 2. Inject a stale dead PID file and verify auto-reaping on `on`.
+        std.sys.Fs.make_dir_all(state_dir)?
+        std.sys.write_text("${state_dir}/lo.9999999.pid", "9999999\n")?
+        std.sys.write_text("${state_dir}/lo.9999999.session", "profile=competitive-fps\ndscp=ef\ncgroup=user.slice/stale.scope\n")?
+
+        assert t_exit_code(t_run_proc(native_bin, [
+            "on", "--iface", "lo", "--pid", pid1.clone(),
+            "--profile", "competitive-fps", "--dscp", "ef",
+            "--cgroup", "user.slice/user-1000.slice/sap-a.scope",
+        ], .Some(env.clone()))) == 0
+        assert !(std.sys.Fs.exists("${state_dir}/lo.9999999.pid")?)
+
+        // 3. Second session keeps table alive when first session exits.
+        assert t_exit_code(t_run_proc(native_bin, [
+            "on", "--iface", "lo", "--pid", pid2.clone(),
+            "--profile", "mmo-coop-extraction", "--dscp", "af41",
+            "--cgroup", "user.slice/user-1000.slice/sap-b.scope",
+        ], .Some(env.clone()))) == 0
+        let r_s2 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+        assert ((std.json.Cursor.new(r_s2.stdout)).u64_or("active_sessions", 0)?) == 2
+
+        assert t_exit_code(t_run_proc(native_bin, ["off", "--iface", "lo", "--pid", pid1], .Some(env.clone()))) == 0
+        let r_s1 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+        assert ((std.json.Cursor.new(r_s1.stdout)).u64_or("active_sessions", 0)?) == 1
+        let mid_log = std.sys.Fs.read_text(log_file)?
+        assert !mid_log.contains("nft delete table inet sap_net_qos")
+
+        assert t_exit_code(t_run_proc(native_bin, ["off", "--iface", "lo", "--pid", pid2], .Some(env.clone()))) == 0
+        let r_s0 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+        assert ((std.json.Cursor.new(r_s0.stdout)).u64_or("active_sessions", 99)?) == 0
+        let end_log = std.sys.Fs.read_text(log_file)?
+        assert end_log.contains("nft delete table inet sap_net_qos")
+
+        // 4. Rollback on tc apply failure cleans up ingress/ifb0/nft cleanly.
+        let mock_tc_fail = "${td.path()}/mock-bin/tc"
+        let _ = try std.sys.write_text(mock_tc_fail, "#!/bin/sh\necho \"tc $*\" >> \"${log_file}\"\nif [ \"$1\" = \"class\" ]; then exit 1; fi\nexit 0\n")
+        t_chmod_exec(mock_tc_fail)
+        let r_fail = t_run_proc(native_bin, [
+            "apply", "--iface", "lo", "--wan-up", "33000", "--rtt", "40", "--framing", "docsis",
+        ], .Some(env))
+        assert t_exit_code(r_fail) == 1
+        let fail_log = std.sys.Fs.read_text(log_file)?
+        assert fail_log.contains("tc qdisc del dev lo ingress")
+        assert fail_log.contains("ip link set dev ifb0 down")
+    }
+}

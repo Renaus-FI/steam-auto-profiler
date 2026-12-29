@@ -1,18 +1,19 @@
-# SAP v4.2.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
+# SAP v4.3.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
 
 ## Design Goal
 
-Deliver a **100% Pure Blood (Zero Python)**, sub-2ms launch orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2), and dedicated native Vulkan GPU GUI (`sap-gui`) — preserving drop-in `argv[0]` symlink compatibility with legacy Steam Launch Options while keeping zero hardcoded user or hardware constants in tracked source code.
+Deliver a **100% Pure Blood (Zero Python, Zero runtime Bash)**, sub-2ms launch orchestrator, self-updating game intelligence SQLite knowledge base (`machine.db` v2), standalone privileged QoS helper (`sap-net-boost`), and dedicated native Vulkan GPU GUI (`sap-gui`) — preserving drop-in `argv[0]` symlink compatibility with legacy Steam Launch Options while keeping zero hardcoded user or hardware constants in tracked source code.
 
-Core `sap` and native Vulkan `sap-gui` are built as **two strictly separate binaries**:
+Core `sap`, privileged helper `sap-net-boost`, and native Vulkan `sap-gui` are built as **three strictly separate binaries**:
 - `sap`: links **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/Wayland/XCB bloat, zero `PoolTasks` on warm `run`, `< 2 ms` warm launch path, 100% offline).
+- `sap-net-boost`: standalone minimal helper linking **ONLY `libc.so.6` and `libm.so.6`** (zero SQLite/GUI/TUI deps, zero shell interpolation, strict allowlists, atomic flock, refcounted sessions, rollback guard).
 - `sap-gui`: links Blood `pkg/ui` + `wgpu-native v29` + Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig for hardware-accelerated dark-mode control center rendering.
 
 ---
 
 ## Workspace & Module Map (`blood/workspace.blood`)
 
-The Blood workspace is pinned to toolchain `0.0.26` (`blood/workspace.blood`) and split across six packages with strict capability isolation:
+The Blood workspace is pinned to toolchain `0.0.26` (`blood/workspace.blood`) and split across seven packages with strict capability isolation:
 
 ```text
 blood/
@@ -29,15 +30,21 @@ blood/
 │   ├── policy_conflicts.blood conflict rules, LSFG 4.0+HDR, LACT guard helpers, backup eligibility, trace helper
 │   ├── policy_resolve.blood   Bleeding-Edge Auto solver, VKD3D 3.2+, ELF/Vulkan gating, mutual exclusions
 │   ├── policy_explain.blood   JSON & --explain provenance formatting
-│   ├── verify_tests.blood     pkg/verify proofs (PolicySafetyModel, RecoveryModel, LactGuardModel, NetPolicyModel, 17 verify.breaks)
+│   ├── verify_tests.blood     pkg/verify proofs (7 models: PolicySafety, Recovery, LactGuard, NetPolicy, NetHelperPrivilege, ScxSession, ProtonChannelRecovery, 26 verify.breaks)
 │   ├── net.blood              SAP Net Engine pure logic (diffserv4 DSCP/CAKE calibration, bufferbloat grading)
+│   ├── net_helper.blood       allowlists, traversal checks, RFC1918 LAN-exempt & refcount primitives
+│   ├── scx_guard.blood        refcounted concurrent scx_loader session & priority coordinator
 │   └── core_tests.blood       std.Tape property tests, Welch, LSFG/VKD3D, catalog/migration/rules & v0.0.26 regression tests
+├── sap_net_helper/ (standalone minimal privileged QoS helper -> build/sap-net-boost, libc+libm only)
+│   └── main.blood             zero-shell execve tc/nft/ip/ethtool/sysctl, flock, refcount, rollback guard
 ├── sap_db/       (pure-Blood SQLite via pkg/bsqlite + pkg/sql / sql.sqlite, SCHEMA_VERSION = 2, 22 tables)
-│   ├── schema.blood           22-table DDL + @derive(sql.Row, std.Json, Show) row structs + CatalogFreshness
-│   ├── store.blood            WAL-mode bound queries, WARM_CACHE_VERSION=2 sidecar cache, bench/backup/net tables
-│   └── store_tests.blood      v1->v2 migration, CRUD, net tables, warm RO & stale-cache/uninit-DB tests
+│   ├── schema.blood           22-table DDL + additive v4.3.0 columns + @derive(sql.Row, std.Json, Show) structs
+│   ├── store.blood            WAL-mode bound queries, WARM_CACHE_VERSION=3 sidecar cache, bench/backup/net tables
+│   └── store_tests.blood      v1->v2 & pre-v4.3 migration, CRUD, net tables, warm RO & stale-cache/uninit-DB tests
 ├── sap_probe/    (zero-hardcoded live workstation discovery)
-│   ├── elf_radv.blood         std.simd.u8x32 ELF64/ELF32 libvulkan_radeon.so token extractor (64 ∩ 32)
+│   ├── elf_radv.blood         std.simd.u8x32 ELF64/ELF32 libvulkan_radeon.so token extractor (64 ∩ 32, AMD_USERQ check)
+│   ├── scx_probe.blood        read-only org.scx.Loader D-Bus & non-interactive pkcheck probe
+│   ├── audit_probe.blood      read-only CompatToolMapping, environment.d, orphan locks, shortcuts & RDNA 4 readiness audit
 │   ├── game_scanner.blood     bounded SIMD PE/ELF engine/API/upscaler/DirectStorage scanner (4 MiB cap)
 │   ├── storage_probe.blood    read-only compatdata/shadercache audit protecting Non-Steam (>= 2^31) & whitelist
 │   ├── online_sync.blood      ETag-cached host curl (--proto =https) sync for AWACY, UMU, ProtonDB, Ludusavi

@@ -1124,3 +1124,385 @@ test "property: bufferbloat grade and gaming stability score stay bounded and mo
         s_lo <= 100u8 && s_hi <= 100u8 && s_hi <= s_lo && g_ok
     }
 }
+
+// === Model 5: Exhaustive Privileged Helper (`sap-net-boost`) Boundary & Refcount Safety ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum NhAct {
+    RejectTraversalCgroup
+    RejectInjectionIface
+    RejectCs4Dscp
+    RejectBadProfile
+    MultiSessionRefcountNonStatic
+    StaticCakePreserved
+    StalePidReaped
+    LanExemptAlwaysEmitted
+}
+
+@derive(Copy)
+struct NetHelperPrivilegeModel {
+    plant_traversal_bug: bool = false
+    plant_early_teardown_bug: bool = false
+    plant_static_cake_clobber: bool = false
+    plant_missing_lan_exempt: bool = false
+}
+
+impl verify.Named<NhAct> for NetHelperPrivilegeModel {
+    fn action_name(_m: Self, a: NhAct) -> str {
+        match a {
+            .RejectTraversalCgroup => "reject_traversal_cgroup"
+            .RejectInjectionIface => "reject_injection_iface"
+            .RejectCs4Dscp => "reject_cs4_dscp"
+            .RejectBadProfile => "reject_bad_profile"
+            .MultiSessionRefcountNonStatic => "multi_session_refcount"
+            .StaticCakePreserved => "static_cake_preserved"
+            .StalePidReaped => "stale_pid_reaped"
+            .LanExemptAlwaysEmitted => "lan_exempt_always_emitted"
+        }
+    }
+}
+
+impl verify.Model<u8, NhAct> for NetHelperPrivilegeModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+    fn actions(_m: Self, s: u8, mut out: Vec<NhAct>) {
+        if s == 0u8 {
+            out.push(.RejectTraversalCgroup)
+            out.push(.RejectInjectionIface)
+            out.push(.RejectCs4Dscp)
+            out.push(.RejectBadProfile)
+            out.push(.MultiSessionRefcountNonStatic)
+            out.push(.StaticCakePreserved)
+            out.push(.StalePidReaped)
+            out.push(.LanExemptAlwaysEmitted)
+        }
+    }
+    fn step(_m: Self, _s: u8, a: NhAct) -> Option<u8> {
+        match a {
+            .RejectTraversalCgroup => .Some(1u8)
+            .RejectInjectionIface => .Some(2u8)
+            .RejectCs4Dscp => .Some(3u8)
+            .RejectBadProfile => .Some(4u8)
+            .MultiSessionRefcountNonStatic => .Some(5u8)
+            .StaticCakePreserved => .Some(6u8)
+            .StalePidReaped => .Some(7u8)
+            .LanExemptAlwaysEmitted => .Some(8u8)
+        }
+    }
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        match s {
+            1u8 => {
+                let bad = normalize_cgroup_rel("../escape").is_some()
+                    || normalize_cgroup_rel("user.slice/../root").is_some()
+                    || is_valid_net_cgroup_rel("/etc/passwd")
+                if bad || m.plant_traversal_bug {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("path_traversal_accepted")))
+                }
+            }
+            2u8 => {
+                let bad = is_valid_net_iface_name("eth0; id")
+                    || is_valid_net_iface_name("eth0..1")
+                    || is_valid_net_iface_name("../lo")
+                    || is_valid_net_iface_name("abcdefghijklmnop")
+                if bad {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("bad_iface_accepted")))
+                }
+            }
+            3u8 => {
+                if is_valid_net_dscp("cs4") || is_valid_net_dscp("cs5") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("bad_dscp_accepted")))
+                }
+            }
+            4u8 => {
+                if is_valid_net_profile_str("bogus-profile") || is_valid_net_framing("atm") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("bad_profile_accepted")))
+                }
+            }
+            5u8 => {
+                let s0 = NetRefcountState { static_cake: false }
+                let s1 = net_refcount_on(s0, 100)
+                let s2 = net_refcount_on(s1, 200)
+                let (s3, r3) = net_refcount_off(s2, 100)
+                if m.plant_early_teardown_bug {
+                    s3.nft_active = false
+                }
+                if !s3.nft_active || r3 || s3.active_pids.len() != 1 {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("premature_refcount_teardown")))
+                }
+                let (s4, r4) = net_refcount_off(s3, 200)
+                if s4.nft_active || !r4 || !s4.active_pids.is_empty() {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("missing_final_teardown")))
+                }
+            }
+            6u8 => {
+                let s0 = NetRefcountState { static_cake: true }
+                let s1 = net_refcount_on(s0, 100)
+                let (s2, r2) = net_refcount_off(s1, 100)
+                if m.plant_static_cake_clobber {
+                    s1.qdisc_modified = true
+                }
+                if s1.qdisc_modified || s1.eee_modified || r2 || s2.nft_active {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("static_cake_clobbered")))
+                }
+            }
+            7u8 => {
+                let s0 = NetRefcountState { static_cake: false }
+                let s1 = net_refcount_on(s0, 100)
+                let s2 = net_refcount_on(s1, 200)
+                net_refcount_prune(mut s2, [200])
+                if s2.active_pids.len() != 1 || s2.active_pids[0] != 200 {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("stale_pid_not_reaped")))
+                }
+            }
+            8u8 => {
+                let rs = emit_sap_nft_ruleset("eth0", [], [
+                    NetSessionEntry { pid: 100, profile: "competitive-fps", dscp: "ef", cgroup: "user.slice/sap.scope" },
+                ], [], [])
+                if m.plant_missing_lan_exempt {
+                    rs = "table inet sap_net_qos {}"
+                }
+                if !rs.contains("set lan_exempt") || !rs.contains("chain output") || !rs.contains("chain postrouting") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("lan_exempt_missing")))
+                }
+                let post_pos = rs.find("chain postrouting") catch { _ => rs.len() }
+                let head = rs[0..post_pos]
+                let tail = rs[post_pos..rs.len()]
+                if !head.contains("ip daddr @lan_exempt return") || !tail.contains("ip daddr @lan_exempt return") {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("lan_exempt_missing")))
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+test "verify: sap-net-boost privilege boundary, refcount, static-cake, and lan_exempt proofs" {
+    let _ = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel {}).explore(.{ name: "net_helper", deadlock: false })
+    let m_trav = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_traversal_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_tear = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_early_teardown_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_cake = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_static_cake_clobber: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_lan = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_missing_lan_exempt: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_traversal_accept", m_trav, op: .Some("net_helper"), kind: .Some(.Custom("path_traversal_accepted"))),
+        verify.breaks("planted_early_refcount_teardown", m_tear, op: .Some("net_helper"), kind: .Some(.Custom("premature_refcount_teardown"))),
+        verify.breaks("planted_static_cake_clobber", m_cake, op: .Some("net_helper"), kind: .Some(.Custom("static_cake_clobbered"))),
+        verify.breaks("planted_missing_lan_exempt", m_lan, op: .Some("net_helper"), kind: .Some(.Custom("lan_exempt_missing"))),
+    ])
+}
+
+// === Model 6: Exhaustive Concurrent scx_loader Session Refcount & Conflict Safety ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum ScxAct {
+    ConcurrentPriorityAndRestore
+    PowerSaveDisablesGamePerf
+    MinimalSkipsSwitch
+    OffOverridesAuto
+}
+
+@derive(Copy)
+struct ScxSessionModel {
+    plant_early_restore_bug: bool = false
+    plant_downgrade_bug: bool = false
+    plant_powersave_gp_conflict: bool = false
+}
+
+impl verify.Named<ScxAct> for ScxSessionModel {
+    fn action_name(_m: Self, a: ScxAct) -> str {
+        match a {
+            .ConcurrentPriorityAndRestore => "concurrent_priority_restore"
+            .PowerSaveDisablesGamePerf => "powersave_disables_gp"
+            .MinimalSkipsSwitch => "minimal_skips_switch"
+            .OffOverridesAuto => "off_overrides_auto"
+        }
+    }
+}
+
+impl verify.Model<u8, ScxAct> for ScxSessionModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+    fn actions(_m: Self, s: u8, mut out: Vec<ScxAct>) {
+        if s == 0u8 {
+            out.push(.ConcurrentPriorityAndRestore)
+            out.push(.PowerSaveDisablesGamePerf)
+            out.push(.MinimalSkipsSwitch)
+            out.push(.OffOverridesAuto)
+        }
+    }
+    fn step(_m: Self, _s: u8, a: ScxAct) -> Option<u8> {
+        match a {
+            .ConcurrentPriorityAndRestore => .Some(1u8)
+            .PowerSaveDisablesGamePerf => .Some(2u8)
+            .MinimalSkipsSwitch => .Some(3u8)
+            .OffOverridesAuto => .Some(4u8)
+        }
+    }
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        match s {
+            1u8 => {
+                let s0 = ScxSessionState {}
+                let (sw1, s1) = scx_session_acquire(s0, 10, .LowLatency)
+                let (sw2, s2) = scx_session_acquire(s1, 20, .Gaming)
+                if m.plant_downgrade_bug {
+                    sw2 = .Some(.Gaming)
+                }
+                if sw1 != .Some(.LowLatency) || sw2 is .Some(_) || s2.active_mode != .LowLatency {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_priority_downgraded")))
+                }
+                let (rst1, sw3, s3) = scx_session_release(s2, 10)
+                if m.plant_early_restore_bug {
+                    rst1 = true
+                }
+                if rst1 || sw3 != .Some(.Gaming) || s3.active_mode != .Gaming {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_premature_restore")))
+                }
+                let (rst2, sw4, s4) = scx_session_release(s3, 20)
+                if !rst2 || sw4 is .Some(_) || s4.switched || !s4.entries.is_empty() {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_missing_final_restore")))
+                }
+            }
+            2u8 => {
+                let mf = MachineFacts {
+                    gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland", display_hz: 240,
+                    game_performance_available: true, scx_loader_active: true, scx_loader_scheduler: "scx_cake",
+                }
+                let gf = GameFacts { appid: "1091500", name: "Sample", runtime_target: .Proton, game_class: .Standard }
+                let ov = ProfileOverrides { sched_mode: .PowerSave, sched_mode_source: "profile:SCHED_MODE=powersave" }
+                let p = resolve_launch_plan(default_rules(), mf, gf, ov, RecoveryState { appid: "1091500" }, 1000, "mem")
+                if m.plant_powersave_gp_conflict {
+                    p.game_performance = 1u8
+                }
+                if p.sched_mode != "powersave" || p.game_performance != 0u8 {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_powersave_gp_conflict")))
+                }
+            }
+            3u8 => {
+                let mf = MachineFacts {
+                    gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland", display_hz: 240,
+                    scx_loader_active: true, scx_loader_scheduler: "scx_cake",
+                }
+                let gf = GameFacts { appid: "594650", name: "SampleAC", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+                let ov = ProfileOverrides { minimal_mode: .On, minimal_mode_source: "env:SAP_MINIMAL=1" }
+                let p = resolve_launch_plan(default_rules(), mf, gf, ov, RecoveryState { appid: "594650" }, 1000, "mem")
+                if p.sched_dbus_switch {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_minimal_switched")))
+                }
+            }
+            4u8 => {
+                let mf = MachineFacts {
+                    gpu_vendor: .Amd, gpu_is_rdna4: true, session: "wayland", display_hz: 240,
+                    scx_loader_active: true, scx_loader_scheduler: "scx_cake",
+                }
+                let gf = GameFacts { appid: "594650", name: "SampleAC", runtime_target: .Proton, game_class: .CompetitiveAnticheat, has_anticheat_files: true }
+                let ov = ProfileOverrides { sched_mode: .Off, sched_mode_source: "env:SCHED_MODE=off" }
+                let p = resolve_launch_plan(default_rules(), mf, gf, ov, RecoveryState { appid: "594650" }, 1000, "mem")
+                if p.sched_mode != "off" || p.sched_dbus_switch {
+                    broken.push(verify.FailureId.invariant("scx", verify.FailureKind.Custom("scx_off_ignored")))
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+test "verify: scx_loader concurrent refcount, priority, and PowerSave conflict proofs" {
+    let _ = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel {}).explore(.{ name: "scx", deadlock: false })
+    let m_early = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel { plant_early_restore_bug: true }).try_explore(.{ name: "scx", deadlock: false }).verdict
+    let m_down = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel { plant_downgrade_bug: true }).try_explore(.{ name: "scx", deadlock: false }).verdict
+    let m_ps = verify.spec<ScxSessionModel, u8, ScxAct>(ScxSessionModel { plant_powersave_gp_conflict: true }).try_explore(.{ name: "scx", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_scx_early_restore", m_early, op: .Some("scx"), kind: .Some(.Custom("scx_premature_restore"))),
+        verify.breaks("planted_scx_priority_downgrade", m_down, op: .Some("scx"), kind: .Some(.Custom("scx_priority_downgraded"))),
+        verify.breaks("planted_scx_powersave_gp_conflict", m_ps, op: .Some("scx"), kind: .Some(.Custom("scx_powersave_gp_conflict"))),
+    ])
+}
+
+// === Model 7: Exhaustive Proton Channel Recovery Convergence & Expiry ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum PchAct {
+    CrashExperimentalConverges
+    CrashStableNoFallback
+    UpdateExpiresFallback
+}
+
+@derive(Copy)
+struct ProtonChannelRecoveryModel {
+    plant_channel_loop: bool = false
+    plant_channel_no_expire: bool = false
+}
+
+impl verify.Named<PchAct> for ProtonChannelRecoveryModel {
+    fn action_name(_m: Self, a: PchAct) -> str {
+        match a {
+            .CrashExperimentalConverges => "crash_experimental_converges"
+            .CrashStableNoFallback => "crash_stable_no_fallback"
+            .UpdateExpiresFallback => "update_expires_fallback"
+        }
+    }
+}
+
+impl verify.Model<u8, PchAct> for ProtonChannelRecoveryModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+    fn actions(_m: Self, s: u8, mut out: Vec<PchAct>) {
+        if s == 0u8 {
+            out.push(.CrashExperimentalConverges)
+            out.push(.CrashStableNoFallback)
+            out.push(.UpdateExpiresFallback)
+        }
+    }
+    fn step(_m: Self, _s: u8, a: PchAct) -> Option<u8> {
+        match a {
+            .CrashExperimentalConverges => .Some(1u8)
+            .CrashStableNoFallback => .Some(2u8)
+            .UpdateExpiresFallback => .Some(3u8)
+        }
+    }
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        match s {
+            1u8 => {
+                let channels = [ProtonChannel.LlvmSlr, ProtonChannel.Nightly]
+                for ci in 0..channels.len() {
+                    let ch = channels[ci]
+                    let r0 = RecoveryState { appid: "1091500" }
+                    let r1 = advance_recovery_state_with_channel(r0, true, 12, 1, "fast-nonzero-exit", true, "11.0-exp1", "27.0", ch, 1000)
+                    let r2 = advance_recovery_state_with_channel(r1, true, 10, 1, "fast-nonzero-exit", true, "11.0-exp1", "27.0", ch, 1020)
+                    let r3 = advance_recovery_state_with_channel(r2, false, 300, 0, "", true, "11.0-exp1", "27.0", ch, 1400)
+                    if m.plant_channel_loop {
+                        r2.channel_fallback = ""
+                    }
+                    if r1.channel_fallback != "stable-slr" || r2.channel_fallback != "stable-slr" || r3.channel_fallback != "stable-slr" {
+                        broken.push(verify.FailureId.invariant("pch", verify.FailureKind.Custom("channel_fallback_loop")))
+                    }
+                }
+            }
+            2u8 => {
+                let r0 = RecoveryState { appid: "1091500" }
+                let r1 = advance_recovery_state_with_channel(r0, true, 10, 1, "fast-nonzero-exit", true, "11.0-slr1", "27.0", .StableSlr, 1000)
+                if !r1.channel_fallback.is_empty() {
+                    broken.push(verify.FailureId.invariant("pch", verify.FailureKind.Custom("stable_fabricated_fallback")))
+                }
+            }
+            3u8 => {
+                let r0 = RecoveryState { appid: "1091500" }
+                let r1 = advance_recovery_state_with_channel(r0, true, 10, 1, "fast-nonzero-exit", true, "11.0-llvm1", "27.0", .LlvmSlr, 1000)
+                let r2 = apply_recovery_expiry(r1, "11.0-llvm2", "27.0", 2000)
+                if m.plant_channel_no_expire {
+                    r2.channel_fallback = "stable-slr"
+                }
+                if !r2.channel_fallback.is_empty() || !r2.recorded_channel.is_empty() || !r2.expired_archived {
+                    broken.push(verify.FailureId.invariant("pch", verify.FailureKind.Custom("channel_fallback_no_expire")))
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+test "verify: experimental Proton channel fallback converges to stable-slr and expires on update" {
+    let _ = verify.spec<ProtonChannelRecoveryModel, u8, PchAct>(ProtonChannelRecoveryModel {}).explore(.{ name: "pch", deadlock: false })
+    let m_loop = verify.spec<ProtonChannelRecoveryModel, u8, PchAct>(ProtonChannelRecoveryModel { plant_channel_loop: true }).try_explore(.{ name: "pch", deadlock: false }).verdict
+    let m_noexp = verify.spec<ProtonChannelRecoveryModel, u8, PchAct>(ProtonChannelRecoveryModel { plant_channel_no_expire: true }).try_explore(.{ name: "pch", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_channel_loop", m_loop, op: .Some("pch"), kind: .Some(.Custom("channel_fallback_loop"))),
+        verify.breaks("planted_channel_no_expire", m_noexp, op: .Some("pch"), kind: .Some(.Custom("channel_fallback_no_expire"))),
+    ])
+}

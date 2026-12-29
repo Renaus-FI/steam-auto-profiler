@@ -1,4 +1,4 @@
-.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.2.0" "User Commands"
+.TH SAP 1 "December 2026" "SAP \(em Steam Auto-Profiler v4.3.0" "User Commands"
 .SH NAME
 sap \- SAP \(em Steam Auto-Profiler (100% Pure Blood, Zero Python)
 .SH SYNOPSIS
@@ -56,13 +56,21 @@ Inspect and reset per-game crash-recovery tiers.
 Readiness audit including Perf / Wayland Refresh Audit (EDID preferred mode,
 KWin VRR/AllowTearing/commit\-timing, legacy headless pacman hook, global env
 and MangoHud leak scan, GPU DPM/power profile), HDR headroom, LACT VR profile,
-OpenAL drift, Proton contract drift, online catalog freshness, and PATH shadowing.
+OpenAL drift, Proton contract drift, online catalog freshness, scx_loader status,
+benchmark regression summary, environment audit summary, and PATH shadowing.
 .TP
-.B bench \fR[\fBarm\fR|\fBbisect\fR|\fBstatus\fR|\fBcancel\fR|\fBrun\fR|\fBcompare\fR|\fBhistory\fR] ...
+.B audit \fR[\fB\-\-json\fR]
+Strictly read-only audit for stale \fICompatToolMapping\fR entries, conflicting
+\fIenvironment.d\fR gaming variables, orphaned recovery/session locks, unwrapped
+Steam/Non-Steam/umu shortcuts, and RDNA 4 \fBAMD_USERQ\fR (opt-in only) and
+\fBVK_EXT_descriptor_heap\fR readiness.
+.TP
+.B bench \fR[\fBarm\fR|\fBbisect\fR|\fBstatus\fR|\fBcancel\fR|\fBrun\fR|\fBcompare\fR|\fBhistory\fR|\fBregress\fR] ...
 SIMD MangoHud CSV A/B comparator, Steam-native 2-launch orchestrator with
 \fB\-\-preset\fR bisection (\fIminimal\-vs\-full\fR, \fIhdr\-on\-vs\-off\fR,
-\fIwayland\-vs\-xwayland\fR, \fIpacers\fR, \fIwayland\-55fps\fR), and exact
-Welch's t-test significance history (\fIbench_runs\fR + \fIbench_run_stats\fR).
+\fIwayland\-vs\-xwayland\fR, \fIpacers\fR, \fIwayland\-55fps\fR), exact
+Welch's t-test significance history (\fIbench_runs\fR + \fIbench_run_stats\fR),
+and cross-stack regression detection (\fBregress\fR).
 .TP
 .B rules update \fR[\fB\-\-check\fR] [\fB\-\-json\fR]
 Fetch upstream \fIrules.json\fR via host \fBcurl\fR (\fBETag\fR cached) and
@@ -89,6 +97,10 @@ and per-game cgroupv2 DSCP QoS manager (\fB\-\-quick\fR, \fB\-\-full\fR,
 .B sync \fR[\fB\-\-migrate\-to\-sap\fR] [\fB\-\-dry\-run\fR] ...
 Span-accurate VDF LaunchOptions sync and migration from
 \fBsteam-auto-run\fR/\fBvr-run\fR to \fBsap run\fR/\fBsap vr\fR.
+.TP
+.B proton \fR[\fBlist\fR|\fBchannel\fR|\fBupdate\fR|\fBaudit\fR] [\fIOPTIONS\fR]
+Track and manage Proton-CachyOS channels (\fBstable\-slr\fR, \fBllvm\-slr\fR,
+\fBnightly\fR) with automatic crash step-down to \fBstable\-slr\fR.
 .TP
 .B proton-update \fR[\fB\-\-check\fR|\fB\-\-apply\fR|\fB\-\-audit\-contract\fR]
 Proton-CachyOS tracker using host \fBcurl\fR/\fBgh\fR and \fBsha512sum\fR.

@@ -1,0 +1,40 @@
+namespace sap
+
+// Strictly read-only `sap audit [--json]` environment & Steam hygiene auditor.
+
+pub fn cmd_audit(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+    let want_json: bool = false
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap audit [--json]\n")
+                write_stdout("\nRead-only audit for stale CompatToolMapping entries, conflicting environment.d vars,\n")
+                write_stdout("orphaned recovery/session locks, unwrapped shortcuts, and AMD_USERQ / VK_EXT_descriptor_heap readiness.\n")
+                return 0
+            }
+            "--json" => want_json = true
+            _ => ()
+        }
+    }
+    let (mf, _, _, _) = sap_probe.load_run_context_fast(paths, reg, "")
+    let rep = sap_probe.run_environment_audit(paths, reg, mf)
+    if want_json {
+        write_stdout("${std.json.encode(rep)}\n")
+        return 0
+    }
+    write_stdout("=== SAP v${sap_core.VERSION} — Environment & Steam Hygiene Audit (read-only) ===\n")
+    write_stdout("Warnings: ${rep.warnings} | Info: ${rep.infos}\n")
+    write_stdout("Readiness: kernel=${rep.readiness.kernel} | mesa=${rep.readiness.mesa_version} | AMD_USERQ=${rep.readiness.amd_userq_driver} (${rep.readiness.amd_userq_policy}, kparam=${rep.readiness.amd_userq_kernel_param}) | VK_EXT_descriptor_heap=${rep.readiness.vk_descriptor_heap}\n\n")
+    for i in 0..rep.findings.len() {
+        let f = rep.findings[i]
+        write_stdout("[${f.severity}] ${f.category} (${f.item}): ${f.detail}\n")
+        if !f.hint.is_empty() && f.severity != "OK" {
+            write_stdout("  Hint: ${f.hint}\n")
+        }
+    }
+    0
+}

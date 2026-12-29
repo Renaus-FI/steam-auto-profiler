@@ -25,6 +25,7 @@ pub fn resolve_launch_plan(
         proton_flavor: if !g.compat_tool_override.is_empty() { g.compat_tool_override.clone() } else { m.proton_flavor.clone() }
         proton_version: if !g.compat_version_override.is_empty() { g.compat_version_override.clone() } else { m.proton_version.clone() }
         proton_toolchain: if !g.compat_toolchain_override.is_empty() { g.compat_toolchain_override.clone() } else { m.proton_toolchain.clone() }
+        proton_channel: if !m.proton_channel.is_empty() { m.proton_channel.clone() } else { "stable-slr" }
         session: m.session.clone()
         hdr_state: m.hdr_state.clone()
         sched_ext: m.sched_ext_ops.clone()
@@ -392,6 +393,16 @@ pub fn resolve_launch_plan(
     plan.net_protect_lan_vr = net_dec.protect_lan_vr
     plan.use_net_opt = net_dec.boost_active
     add_trace(mut plan, "net", "NET_PROFILE", plan.net_profile.clone(), net_dec.profile_source, "${net_dec.dscp} / ${net_dec.cake_tin}")
+    let (sched_m, sched_src, sched_tgt, sched_sw) = resolve_sched_decision(reg, m, g, ov, plan.net_profile, is_vr_title)
+    plan.sched_mode = sched_m.as_str()
+    plan.sched_mode_source = sched_src.clone()
+    plan.sched_target_scheduler = sched_tgt.clone()
+    plan.sched_dbus_switch = sched_sw
+    if sched_m == .PowerSave && plan.game_performance == 1u8 {
+        plan.game_performance = 0u8
+        plan.guards.push("SCHED_MODE=powersave conflicts with game-performance wrapper; disabling game-performance for this launch")
+    }
+    add_trace(mut plan, "scheduler", "SCHED_MODE", plan.sched_mode.clone(), sched_src, "target=${if sched_tgt.is_empty() { "none" } else { sched_tgt }} switch=${sched_sw}")
     plan.use_cef_fix = resolve_tri(ov.cef_fix, rule_force_cef)
     plan.use_vulkan_flag = ov.vulkan_flag == .On
     plan.use_prime = ov.prime == .On
@@ -1157,6 +1168,18 @@ pub fn resolve_launch_plan(
         }
     } else {
         vec_push_unique(mut unset, "STEAM_COMPAT_CONFIG")
+    }
+
+    if !is_native && rec.channel_fallback == "stable-slr" {
+        plan.proton_channel_fallback = "stable-slr"
+        plan.proton_fallback_path = m.proton_stable_slr_path.clone()
+        env_set_kv(mut env, "SAP_PROTON_CHANNEL_FALLBACK", "stable-slr")
+        if !m.proton_stable_slr_path.is_empty() {
+            env_set_kv(mut env, "SAP_PROTON_FALLBACK_PATH", m.proton_stable_slr_path)
+        }
+        let from_ch = if !rec.recorded_channel.is_empty() { rec.recorded_channel.clone() } else { plan.proton_channel.clone() }
+        plan.guards.push("Proton channel fallback active: stepping down from ${from_ch} to stable-slr after crash (auto-expires when experimental channel updates)")
+        add_trace(mut plan, "recovery", "SAP_PROTON_CHANNEL_FALLBACK", "stable-slr", "recovery:channel-fallback", "step-down from ${from_ch} until updated")
     }
 
     plan.compat_tokens = tokens

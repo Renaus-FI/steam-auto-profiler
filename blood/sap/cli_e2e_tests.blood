@@ -2,7 +2,7 @@ namespace sap
 
 // End-to-end CLI tests for compiled `sap`, `sap-gui`, and bin/* shims (ported from tests/test_sap_cli.py + v4 checks).
 
-test "cli: help, version 4.2.0, validate-rules, and ui/gui checks" {
+test "cli: help, version 4.3.0, validate-rules, and ui/gui checks" {
     provide { std.sys.Host } {
         let root = t_repo_root()
         let sap_bin = "${root}/build/sap"
@@ -15,7 +15,7 @@ test "cli: help, version 4.2.0, validate-rules, and ui/gui checks" {
 
         let r_ver = t_run_proc(sap_bin, ["version"], .None)
         assert t_exit_code(r_ver) == 0
-        assert r_ver.stdout.contains("sap 4.2.0")
+        assert r_ver.stdout.contains("sap 4.3.0")
 
         let r_val = t_run_proc(sap_bin, ["--validate-rules", "${root}/share/rules.json", "${root}/schemas/rules.schema.json"], .None)
         assert t_exit_code(r_val) == 0
@@ -32,14 +32,14 @@ test "cli: help, version 4.2.0, validate-rules, and ui/gui checks" {
         assert t_exit_code(r_uichk) == 0
         let uc = std.json.Cursor.new(r_uichk.stdout)
         assert (uc.bool_or("ok", false)?)
-        assert (uc.str_or("version", "")?) == "4.2.0"
+        assert (uc.str_or("version", "")?) == "4.3.0"
         assert (uc.str_or("active_locale", "")?) == "en"
 
         let r_gchk = t_run_proc(gui_bin, ["--check", "--lang", "en"], .None)
         assert t_exit_code(r_gchk) == 0
         let gc = std.json.Cursor.new(r_gchk.stdout)
         assert (gc.bool_or("ok", false)?)
-        assert (gc.str_or("version", "")?) == "4.2.0"
+        assert (gc.str_or("version", "")?) == "4.3.0"
         assert (gc.str_or("backend", "")?) == "sap-blood-vulkan"
 
         let r_ht = t_run_proc(gui_bin, ["--headless-test"], .None)
@@ -294,7 +294,7 @@ test "cli: db v2 warm hit, umu, sink switch, stats, recovery, doctor --fix, clea
         let r_ds = t_run_proc(sap_bin, ["doctor", "--fix", "--json"], .Some(env_same))
         assert t_exit_code(r_ds) == 0
         let ds_c = std.json.Cursor.new(r_ds.stdout)
-        assert (ds_c.str_or("version", "")?) == "4.2.0"
+        assert (ds_c.str_or("version", "")?) == "4.3.0"
         assert (ds_c.str_or("db_integrity", "")?) == "ok"
         assert (ds_c.get_field("hdr_status")?) is .Some(_)
         assert (ds_c.get_field("lact_status")?) is .Some(_)

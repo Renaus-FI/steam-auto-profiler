@@ -1,0 +1,127 @@
+namespace sap_core
+
+// Pure reference-counted session coordinator for per-game scx_loader mode switching.
+// Strictly caps: [] (zero I/O, deterministic).
+
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub struct ScxSessionEntry {
+    pub pid: u64
+    pub mode: SchedMode
+}
+
+@derive(Eq, Show)
+pub struct ScxSessionState {
+    pub entries: Vec<ScxSessionEntry> = []
+    pub active_mode: SchedMode = .Auto
+    pub switched: bool = false
+}
+
+/// Priority ordering when concurrent games request different scx_loader modes.
+pub fn scx_mode_priority(m: SchedMode) -> u8 {
+    match m {
+        .LowLatency => 3u8
+        .Gaming => 2u8
+        .PowerSave => 1u8
+        _ => 0u8
+    }
+}
+
+/// Choose the highest-priority active mode across all live game sessions.
+pub fn scx_effective_mode(entries: [ScxSessionEntry]) -> SchedMode {
+    let best: SchedMode = .Auto
+    let best_p: u8 = 0u8
+    for i in 0..entries.len() {
+        let m = entries[i].mode
+        let p = scx_mode_priority(m)
+        if p > best_p {
+            best = m
+            best_p = p
+        }
+    }
+    best
+}
+
+/// Reap entries whose PIDs are no longer alive.
+pub fn scx_session_prune(mut st: ScxSessionState, alive_pids: [u64]) {
+    let kept: Vec<ScxSessionEntry> = []
+    for i in 0..st.entries.len() {
+        let e = st.entries[i]
+        let alive: bool = for j in 0..alive_pids.len() {
+            if alive_pids[j] == e.pid { break true }
+        } else {
+            false
+        }
+        if alive { kept.push(e) }
+    }
+    st.entries = kept
+    if st.entries.is_empty() {
+        st.active_mode = .Auto
+        st.switched = false
+    } else {
+        st.active_mode = scx_effective_mode(st.entries.view_of())
+    }
+}
+
+/// Acquire a refcounted scx_loader session for `pid` requesting `mode`.
+/// Returns `(switch_to_mode_opt, next_state)`. Never downgrades an existing higher-priority session.
+pub fn scx_session_acquire(st: ScxSessionState, pid: u64, mode: SchedMode) -> (Option<SchedMode>, ScxSessionState) {
+    if mode == .Auto || mode == .Off || pid == 0 {
+        return (.None, st.clone())
+    }
+    let next = st.clone()
+    let updated: bool = for i in 0..next.entries.len() {
+        if next.entries[i].pid == pid {
+            next.entries[i].mode = mode
+            break true
+        }
+    } else {
+        false
+    }
+    if !updated {
+        next.entries.push(ScxSessionEntry { pid, mode })
+    }
+    let eff = scx_effective_mode(next.entries.view_of())
+    let need_switch = !next.switched || eff != next.active_mode
+    next.active_mode = eff
+    next.switched = eff != .Auto && eff != .Off
+    if need_switch && next.switched {
+        (.Some(eff), next)
+    } else {
+        (.None, next)
+    }
+}
+
+/// Release a refcounted scx_loader session for `pid`.
+/// Returns `(restore_default, switch_to_mode_opt, next_state)`.
+/// `restore_default` is true ONLY when the last active session exits.
+pub fn scx_session_release(st: ScxSessionState, pid: u64) -> (bool, Option<SchedMode>, ScxSessionState) {
+    let next = st.clone()
+    let kept: Vec<ScxSessionEntry> = []
+    let removed: bool = false
+    for i in 0..next.entries.len() {
+        if next.entries[i].pid == pid {
+            removed = true
+        } else {
+            kept.push(next.entries[i])
+        }
+    }
+    next.entries = kept
+    if !removed {
+        return (false, .None, next)
+    }
+    if next.entries.is_empty() {
+        let should_restore = next.switched
+        next.active_mode = .Auto
+        next.switched = false
+        (should_restore, .None, next)
+    } else {
+        let eff = scx_effective_mode(next.entries.view_of())
+        let need_switch = next.switched && eff != next.active_mode && eff != .Auto && eff != .Off
+        next.active_mode = eff
+        if need_switch {
+            (false, .Some(eff), next)
+        } else {
+            (false, .None, next)
+        }
+    }
+}

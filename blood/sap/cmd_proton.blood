@@ -1,6 +1,165 @@
 namespace sap
 
-// Proton-CachyOS compatibility tool updater (strictly host curl/gh/sha512sum/tar).
+// Proton-CachyOS compatibility tool updater & channel manager (strictly host curl/gh/sha512sum/tar).
+
+priv fn read_active_proton_channel(paths: sap_probe.HostPaths) -> sap_core.ProtonChannel needs { std.sys.Fs } {
+    let cfg_path = "${paths.config_home}/steam-auto-profiler/proton-updater.conf"
+    let cfg_txt = std.sys.Fs.read_text(cfg_path) catch { _ => "" }
+    let conf_ch = "stable"
+    let conf_tc = "gcc"
+    let conf_sap = ""
+    let lines = cfg_txt.split("\n")
+    for raw in move lines {
+        let l = raw.trim()
+        if l.starts_with("sap_channel=") { conf_sap = l[12..l.len()].trim() }
+        else if l.starts_with("channel=") { conf_ch = l[8..l.len()].trim() }
+        else if l.starts_with("toolchain=") { conf_tc = l[10..l.len()].trim() }
+    }
+    if sap_core.parse_proton_channel(conf_sap) is .Some(sc) {
+        sc
+    } else {
+        sap_core.channel_from_updater_pair(conf_ch, conf_tc)
+    }
+}
+
+/// Top-level `sap proton <list|channel|update|audit>` subcommand handler.
+pub fn cmd_proton(
+    paths: sap_probe.HostPaths,
+    reg: sap_core.RulesRegistry,
+    args: [str],
+) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+    let sub = if args.len() > 0 { args[0].clone() } else { "list" }
+    match sub {
+        "--help" | "-h" | "help" => {
+            write_stdout("""
+Usage:
+  sap proton list [--json]
+  sap proton channel [stable-slr|llvm-slr|nightly] [--dry-run] [--json]
+  sap proton update [OPTIONS]
+  sap proton audit
+""")
+            0
+        }
+        "update" => cmd_proton_update(paths, reg, args[1..args.len()])
+        "audit" => cmd_proton_update(paths, reg, ["--audit-contract"])
+        "list" => cmd_proton_list(paths, args[1..args.len()])
+        "channel" => cmd_proton_channel(paths, args[1..args.len()])
+        _ => {
+            write_stderr("sap proton: unknown subcommand '${sub}' (expected list, channel, update, or audit)")
+            2
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct ProtonListReport {
+    pub active_channel: str
+    pub symlink_target: str
+    pub builds: Vec<sap_probe.ProtonBuildInfo>
+}
+
+priv fn cmd_proton_list(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let want_json: bool = false
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap proton list [--json]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            _ => ()
+        }
+    }
+    let ch = read_active_proton_channel(paths)
+    let roots = sap_probe.find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if roots.len() > 0 { roots[0].clone() } else { "" }
+    let builds = sap_probe.probe_proton_builds(steam_root)
+    let slot_link = "${steam_root}/compatibilitytools.d/proton-cachyos-auto-slr"
+    let sym_target = if !steam_root.is_empty() && (std.sys.Fs.exists(slot_link) catch { _ => false }) {
+        std.sys.Fs.read_link(slot_link) catch { _ => "" }
+    } else {
+        ""
+    }
+    if want_json {
+        let rep = ProtonListReport { active_channel: ch.as_str(), symlink_target: sym_target, builds }
+        write_stdout("${std.json.encode(rep)}\n")
+    } else {
+        write_stdout("=== Proton Channels & Installed Builds ===\n")
+        write_stdout("Active channel: ${ch.as_str()} (valid: stable-slr | llvm-slr | nightly)\n")
+        if !sym_target.is_empty() {
+            write_stdout("Auto-SLR link:  ${sym_target}\n")
+        }
+        if builds.is_empty() {
+            write_stdout("No custom Proton builds discovered.\n")
+        } else {
+            for i in 0..builds.len() {
+                let b = builds[i]
+                write_stdout("  ${b.slot_name}: ${b.version} [${b.toolchain}] slr=${b.is_slr} (${b.install_path})\n")
+            }
+        }
+    }
+    0
+}
+
+priv fn cmd_proton_channel(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let want_json: bool = false
+    let dry_run: bool = false
+    let req_ch = ""
+    for i in 0..args.len() {
+        match args[i] {
+            "--help" | "-h" => {
+                write_stdout("Usage: sap proton channel [stable-slr|llvm-slr|nightly] [--dry-run] [--json]\n")
+                return 0
+            }
+            "--json" => want_json = true
+            "--dry-run" => dry_run = true
+            other => {
+                if !other.starts_with("-") && req_ch.is_empty() {
+                    req_ch = other.clone()
+                }
+            }
+        }
+    }
+    let cur = read_active_proton_channel(paths)
+    if req_ch.is_empty() {
+        if want_json {
+            write_stdout("{\"channel\": \"${cur.as_str()}\", \"experimental\": ${if cur.is_experimental() { "true" } else { "false" }}}\n")
+        } else {
+            write_stdout("Active Proton channel: ${cur.as_str()}\n")
+        }
+        return 0
+    }
+    let .Some(next_ch) = sap_core.parse_proton_channel(req_ch) else {
+        write_stderr("sap proton channel: invalid channel '${req_ch}' (expected stable-slr, llvm-slr, or nightly)")
+        return 2
+    }
+    let (up_ch, up_tc) = sap_core.channel_to_updater_pair(next_ch)
+    let cfg_path = "${paths.config_home}/steam-auto-profiler/proton-updater.conf"
+    if !dry_run {
+        let body = "channel=${up_ch}\ntoolchain=${up_tc}\nsap_channel=${next_ch.as_str()}\n"
+        write_text_atomic(cfg_path, body) catch {
+            e => {
+                write_stderr("sap proton channel: failed writing ${cfg_path}: $e")
+                return 1
+            }
+        }
+        ensure_parent_dir(paths.db_path)
+        let _ = try {
+            provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
+                sap_db.init_schema()?
+                sap_db.set_meta("proton_channel", next_ch.as_str(), sap_db.now_unix_s())?
+                true
+            }
+        }
+        sap_db.invalidate_warm_cache(paths.db_path)
+    }
+    if want_json {
+        write_stdout("{\"channel\": \"${next_ch.as_str()}\", \"updater_channel\": \"${up_ch}\", \"toolchain\": \"${up_tc}\", \"dry_run\": ${if dry_run { "true" } else { "false" }}}\n")
+    } else {
+        write_stdout("${if dry_run { "[DRY-RUN] Would set" } else { "Set" }} Proton channel: ${next_ch.as_str()} (updater=${up_ch}/${up_tc})\n")
+    }
+    0
+}
 
 /// Proton-CachyOS updater strictly using host curl/gh/sha512sum/tar via std.sys.Process.
 /// NEVER uses Blood's unaudited pkg/tls or std.crypto.

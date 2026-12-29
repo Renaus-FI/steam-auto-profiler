@@ -27,6 +27,18 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
     json_kv_str(mut b, "dxvk_ll_source", p.dxvk_ll_source, true)
     json_kv_u64(mut b, "ntsync", p.ntsync.to_u64(), true)
     json_kv_str(mut b, "sched_ext", p.sched_ext, true)
+    b.push_str("  \"scheduler\": {\n")
+    b.push_str("    \"sched_ext\": ")
+    push_json_str(mut b, p.sched_ext)
+    b.push_str(",\n    \"mode\": ")
+    push_json_str(mut b, p.sched_mode)
+    b.push_str(",\n    \"mode_source\": ")
+    push_json_str(mut b, p.sched_mode_source)
+    b.push_str(",\n    \"target_scheduler\": ")
+    push_json_str(mut b, p.sched_target_scheduler)
+    b.push_str(",\n    \"dbus_switch\": ")
+    b.push_str(if p.sched_dbus_switch { "true" } else { "false" })
+    b.push_str("\n  },\n")
     json_kv_u64(mut b, "game_performance", p.game_performance.to_u64(), true)
     json_kv_u64(mut b, "anticheat", p.anticheat.to_u64(), true)
     json_kv_str(mut b, "profile_source", p.profile_source, true)
@@ -68,6 +80,8 @@ pub fn format_plan_json(p: ResolvedPlan) -> str {
     b.push_u64(p.recovery_crashes)
     b.push_str(",\n    \"expired_archived\": ")
     b.push_str(if p.recovery_expired_archived { "true" } else { "false" })
+    b.push_str(",\n    \"channel_fallback\": ")
+    push_json_str(mut b, p.proton_channel_fallback)
     b.push_str("\n  },\n")
     b.push_str("  \"spatial_audio\": {\n")
     b.push_str("    \"enabled\": ")
@@ -165,7 +179,7 @@ pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
     if !p.awacy_status.is_empty() || !p.protondb_tier.is_empty() {
         out.push("  Intel Catalogs:  AWACY=${if p.awacy_status.is_empty() { "n/a" } else { p.awacy_status }} | ProtonDB=${if p.protondb_tier.is_empty() { "n/a" } else { p.protondb_tier }}\n")
     }
-    out.push("  Proton:          ${p.proton_flavor} (${p.proton_version}) [${p.proton_toolchain}]\n")
+    out.push("  Proton:          ${p.proton_flavor} (${p.proton_version}) [${p.proton_toolchain}] channel=${p.proton_channel}${if !p.proton_channel_fallback.is_empty() { " fallback=${p.proton_channel_fallback}" } else { "" }}\n")
     out.push("  Anti-Cheat:      ${p.anticheat} | Profile Source: ${p.profile_source}\n\n")
     out.push("[2] Workstation & Display (machine.db)\n")
     out.push("  GPU:             ${m.gpu_name} (${p.gpu}, rdna3=${p.rdna3}, rdna4=${p.rdna4}, pin=${m.gpu_select_token})\n")
@@ -176,7 +190,10 @@ pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
         ""
     }
     out.push("  Display:         ${m.display_output} ${m.display_width}x${m.display_height}@${m.display_hz}Hz${edid_note} | HDR=${p.hdr_state} (export=${p.hdr}, mode=${p.hdr_mode}, switch=${if p.use_auto_hdr_switch { 1u8 } else { 0u8 }}) | VRR=${m.vrr_state} cap=${p.vrr_cap} <- ${p.vrr_cap_source}\n")
-    out.push("  Scheduler:       sched_ext=${p.sched_ext} | ntsync=${p.ntsync} | game-performance=${p.game_performance}\n")
+    out.push("  Scheduler:       sched_ext=${p.sched_ext} | mode=${p.sched_mode} <- ${p.sched_mode_source} (switch=${p.sched_dbus_switch}) | ntsync=${p.ntsync} | game-performance=${p.game_performance}\n")
+    if m.scx_loader_active {
+        out.push("  scx_loader:      active (${m.scx_loader_scheduler}, cur_mode=${m.scx_loader_mode}, polkit_ready=${m.scx_loader_polkit_ready})\n")
+    }
     out.push("  Vulkan / Mesa:   ${m.mesa_version} | anti_lag=${m.vk_has_anti_lag} | desc_heap=${m.vk_has_descriptor_heap} | vcn_dec=${m.vk_has_video_decode}\n\n")
     out.push("[3] Audio & Peripherals\n")
     out.push("  Default Sink:    ${p.spatial_sink} (reason=${p.spatial_reason}, spatial=${p.spatial_enabled}, builtin_binaural=${p.spatial_builtin_binaural})\n")
@@ -189,7 +206,7 @@ pub fn format_plan_explain(p: ResolvedPlan, m: MachineFacts) -> str {
     if !p.net_reason.is_empty() {
         out.push("  Net Reason:      ${p.net_reason}\n")
     }
-    out.push("  Recovery:        stage=${p.recovery_stage} mode=${p.recovery_mode} crashes=${p.recovery_crashes} expired_archived=${p.recovery_expired_archived}\n")
+    out.push("  Recovery:        stage=${p.recovery_stage} mode=${p.recovery_mode} crashes=${p.recovery_crashes} expired_archived=${p.recovery_expired_archived}${if !p.proton_channel_fallback.is_empty() { " channel_fallback=${p.proton_channel_fallback}" } else { "" }}\n")
     out.push("  Cache / Timing:  ${p.cache_status} | policy=${p.policy_time_us}us\n\n")
     if p.trace.len() > 0 {
         out.push("[5] Capability & Rule Provenance\n")

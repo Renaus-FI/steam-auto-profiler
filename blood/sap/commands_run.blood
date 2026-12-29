@@ -453,6 +453,10 @@ priv fn execute_run_with_context(
         final_cmd = scoped
     }
 
+    // Per-game scx_loader mode switch (non-interactive D-Bus, refcounted, strictly fail-open).
+    let scx_acquired = scx_session_try_acquire(paths, mf, plan)
+    defer scx_session_release_on_exit(paths, plan.sched_target_scheduler, scx_acquired)
+
     // Per-game LACT GPU profile acquire with unconditional fail-open defer restore.
     let lact_guard = sap_core.LactGuardState {}
     if !plan.lact_profile.is_empty() && (sap_probe.find_in_path("lact", paths.path_env) is .Some(_)) {
@@ -495,7 +499,7 @@ priv fn execute_run_with_context(
     let sig = sap_core.detect_crash_signature(klog, elapsed_secs, exit_code.to_i32())
     let crashed = sig is .Some(_)
     let reason = sig ?? ""
-    let next_rec = sap_core.advance_recovery_state(
+    let next_rec = sap_core.advance_recovery_state_with_channel(
         rec,
         crashed,
         elapsed_secs,
@@ -504,6 +508,7 @@ priv fn execute_run_with_context(
         plan.stage1_experimental_active,
         plan.proton_version,
         mf.mesa_version,
+        sap_core.parse_proton_channel(mf.proton_channel) ?? .StableSlr,
         now_epoch_u64(),
     )
     let log_dir = "${paths.state_home}/steam-auto-profiler"
@@ -522,7 +527,7 @@ priv fn execute_run_with_context(
                 plan.policy_time_us.to_i64(), elapsed_secs.to_i64(),
                 exit_code.to_i64(), crashed, reason, next_rec.stage.to_i64(), now_s,
             )
-            if crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes {
+            if crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes || next_rec.channel_fallback != rec.channel_fallback {
                 let _ = try sap_db.save_recovery_state(next_rec, now_s)
                 sap_db.invalidate_warm_cache(paths.db_path)
             }
@@ -606,6 +611,10 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["on"], 5)
     }
+    // Per-game scx_loader mode switch for VR (defaults to LowLatency when scx_loader is active).
+    let vr_scx_acquired = scx_session_try_acquire(paths, mf, plan)
+    defer scx_session_release_on_exit(paths, plan.sched_target_scheduler, vr_scx_acquired)
+
     // Optional LACT GPU profile switch for VR ("VR" by default when present, overridable via LACT_PROFILE).
     let vr_no_lact = (std.sys.Env.var("VR_NO_LACT_PROFILE") ?? "0") == "1"
     let vr_req_lact = if vr_no_lact {
@@ -718,6 +727,14 @@ pub struct DoctorJsonReport {
     pub net_bloat_grade: str = ""
     pub net_sudo_ready: bool = false
     pub net_lan_bypass_ok: bool = false
+    pub scx_loader_active: bool = false
+    pub scx_loader_scheduler: str = ""
+    pub scx_loader_mode: str = ""
+    pub scx_loader_polkit_ready: bool = false
+    pub bench_regressions_count: u64 = 0
+    pub bench_regression_summary: str = ""
+    pub audit_warnings: u64 = 0
+    pub audit_summary: str = ""
 }
 
 priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_fix: bool, want_json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
@@ -726,6 +743,10 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         version: sap_core.VERSION
         db_path: paths.db_path.clone()
         db_status: cs.clone()
+        scx_loader_active: mf.scx_loader_active
+        scx_loader_scheduler: mf.scx_loader_scheduler.clone()
+        scx_loader_mode: mf.scx_loader_mode.clone()
+        scx_loader_polkit_ready: mf.scx_loader_polkit_ready
     }
 
     // Load online catalog freshness (read-only).
@@ -790,6 +811,12 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         }
         write_stdout("[INFO] CPU: ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})\n")
         write_stdout("[INFO] sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})\n")
+        if mf.scx_loader_active {
+            let pk_lbl = if mf.scx_loader_polkit_ready { "ready (passwordless)" } else { "auth-required (fail-open; optional Polkit rule for wheel)" }
+            write_stdout("[${if mf.scx_loader_polkit_ready { "OK" } else { "INFO" }}] scx_loader: ${mf.scx_loader_scheduler} mode=${mf.scx_loader_mode} | polkit=${pk_lbl} | game-performance=${mf.game_performance_available}\n")
+        } else {
+            write_stdout("[INFO] scx_loader: inactive (per-game SCHED_MODE switching skipped)\n")
+        }
         write_stdout("[INFO] GPU: ${mf.gpu_name} | vendor=${mf.gpu_vendor.as_str()} | rdna3=${mf.gpu_is_rdna3} | rdna4=${mf.gpu_is_rdna4} | pin=${mf.gpu_select_token}\n")
         write_stdout("[INFO] Mesa: ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}\n")
         write_stdout("[OK] RADV ELF common experimental: ${std.text.join(mf.radv_experimental_common, ",")}\n")
@@ -948,6 +975,32 @@ priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_f
         write_stdout("[${if nsnap.lan_bypass_ok { "OK" } else { "WARN" }}] net_qdisc: ${report.net_status}\n")
         write_stdout("[INFO] net_probe_last: dl=${sap_core.fmt_1dp(mf.net_calibrated_dl_mbps)}Mbps ul=${sap_core.fmt_1dp(mf.net_calibrated_ul_mbps)}Mbps idle=${sap_core.fmt_1dp(mf.net_idle_rtt_ms)}ms grade=${if mf.net_bloat_grade.is_empty() { "N/A" } else { mf.net_bloat_grade }} score=${mf.net_stability_score}/100\n")
         write_stdout("[${if nsnap.sudo_net_boost_ok { "OK" } else { "INFO" }}] net_helper: ${nsnap.sudo_net_boost_status}\n")
+    }
+
+    // 6b. Benchmark Regression Summary (read-only).
+    let regs = collect_bench_regressions(paths.db_path, "")
+    let reg_n: u64 = 0
+    for rgi in 0..regs.len() {
+        if regs[rgi].verdict == "REGRESSION" { reg_n += 1 }
+    }
+    report.bench_regressions_count = reg_n
+    report.bench_regression_summary = if regs.is_empty() {
+        "no cross-stack benchmark pairs yet"
+    } else if reg_n == 0 {
+        "${regs.len()} pair(s) checked, 0 regressions"
+    } else {
+        "${reg_n} regression(s) across ${regs.len()} pair(s); run 'sap bench regress'"
+    }
+    if !want_json {
+        write_stdout("[${if reg_n == 0 { "OK" } else { "WARN" }}] bench_regressions: ${report.bench_regression_summary}\n")
+    }
+
+    // 6c. Concise Environment Audit summary (run 'sap audit' for full details).
+    let arep = sap_probe.run_environment_audit(paths, reg, mf)
+    report.audit_warnings = arep.warnings
+    report.audit_summary = "${arep.warnings} warning(s), ${arep.infos} info(s); AMD_USERQ=${arep.readiness.amd_userq_driver}(opt-in) VK_EXT_descriptor_heap=${arep.readiness.vk_descriptor_heap}"
+    if !want_json {
+        write_stdout("[${if arep.warnings == 0 { "OK" } else { "WARN" }}] env_audit: ${report.audit_summary}\n")
     }
 
     // 7. Optional strictly user-space self-maintenance (--fix / --clean-stale).

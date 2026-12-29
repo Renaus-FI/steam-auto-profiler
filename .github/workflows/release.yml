@@ -98,22 +98,25 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           mkdir -p dist
           cp build/sap dist/sap-linux-x86_64
+          cp build/sap-net-boost dist/sap-net-boost-linux-x86_64
           cp build/sap-gui dist/sap-gui-linux-x86_64
-          strip --strip-unneeded dist/sap-linux-x86_64 dist/sap-gui-linux-x86_64
-          chmod 755 dist/sap-linux-x86_64 dist/sap-gui-linux-x86_64
+          strip --strip-unneeded dist/sap-linux-x86_64 dist/sap-net-boost-linux-x86_64 dist/sap-gui-linux-x86_64
+          chmod 755 dist/sap-linux-x86_64 dist/sap-net-boost-linux-x86_64 dist/sap-gui-linux-x86_64
           ./dist/sap-linux-x86_64 --version
+          ./dist/sap-net-boost-linux-x86_64 --help >/dev/null
           ./dist/sap-gui-linux-x86_64 --headless-test
           BUNDLE="sap-${TAG}-linux-x86_64"
           rm -rf "dist/${BUNDLE}"
           mkdir -p "dist/${BUNDLE}"
           cp -a dist/sap-linux-x86_64 "dist/${BUNDLE}/sap"
+          cp -a dist/sap-net-boost-linux-x86_64 "dist/${BUNDLE}/sap-net-boost"
           cp -a dist/sap-gui-linux-x86_64 "dist/${BUNDLE}/sap-gui"
           cp -a bin share schemas completions docs install.sh LICENSE README.md "dist/${BUNDLE}/"
           tar -C dist -czf "dist/${BUNDLE}.tar.gz" "${BUNDLE}"
           rm -rf "dist/${BUNDLE}"
           (
             cd dist
-            sha256sum sap-linux-x86_64 sap-gui-linux-x86_64 "${BUNDLE}.tar.gz" > SHA256SUMS
+            sha256sum sap-linux-x86_64 sap-net-boost-linux-x86_64 sap-gui-linux-x86_64 "${BUNDLE}.tar.gz" > SHA256SUMS
           )
           cat dist/SHA256SUMS
 
@@ -124,6 +127,7 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           ASSETS=(
             "dist/sap-linux-x86_64"
+            "dist/sap-net-boost-linux-x86_64"
             "dist/sap-gui-linux-x86_64"
             "dist/sap-${TAG}-linux-x86_64.tar.gz"
             "dist/SHA256SUMS"

@@ -157,6 +157,12 @@ pub fn cmd_stats(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.
                 write_stdout("Launches:        ${rep.total_launches} total | ${rep.total_crashes} crashes\n")
                 write_stdout("Policy overhead: median=${rep.median_resolve_us}us | avg=${rep.avg_resolve_us}us\n")
                 write_stdout("Active recovery: ${rep.active_recoveries.len()}\n")
+                let bregs = collect_bench_regressions(paths.db_path, "")
+                let breg_n: u64 = 0
+                for bri in 0..bregs.len() {
+                    if bregs[bri].verdict == "REGRESSION" { breg_n += 1 }
+                }
+                write_stdout("Bench regress:   ${breg_n} regression(s) / ${bregs.len()} cross-stack pair(s)\n")
                 if rep.top_games.len() > 0 {
                     write_stdout("\n--- Top Launched Titles ---\n")
                     for gi in 0..rep.top_games.len() {

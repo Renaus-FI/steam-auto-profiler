@@ -46,6 +46,7 @@ pub struct NetStatusSnapshot {
     pub lan_bypass_filter: str = ""
     pub lan_subnets: Vec<str> = []
     pub ifb_present: bool = false
+    pub sap_net_shaper_service: str = "inactive"
     pub wan_cake_service: str = "inactive"
     pub bpftune_service: str = "inactive"
     pub bpftune_tuners: Vec<str> = []
@@ -519,6 +520,8 @@ pub fn probe_net_status(paths: HostPaths) -> NetStatusSnapshot needs { std.sys.F
     }
     snap.link_type = infer_link_type(tc_q, iface, 0.0, 0.0)
 
+    snap.sap_net_shaper_service = run_cmd_capture("systemctl", ["is-active", "sap-net-shaper.service"], 2).trim()
+    if snap.sap_net_shaper_service.is_empty() { snap.sap_net_shaper_service = "inactive" }
     snap.wan_cake_service = run_cmd_capture("systemctl", ["is-active", "wan-cake-shaper.service"], 2).trim()
     if snap.wan_cake_service.is_empty() { snap.wan_cake_service = "inactive" }
     snap.bpftune_service = run_cmd_capture("systemctl", ["is-active", "bpftune.service"], 2).trim()

@@ -102,9 +102,64 @@ pub fn should_trigger_auto_save_backup(
     enabled && has_manifest && !crashed && exit_code == 0 && elapsed_secs >= min_secs
 }
 
+/// Resolve per-game `scx_loader` scheduling mode (`auto|gaming|lowlatency|powersave|off`).
+/// Returns `(mode, source, target_scheduler, should_dbus_switch)`.
+pub fn resolve_sched_decision(
+    reg: RulesRegistry,
+    m: MachineFacts,
+    g: GameFacts,
+    ov: ProfileOverrides,
+    net_profile: str,
+    vr_ctx: bool,
+) -> (SchedMode, str, str, bool) {
+    let target_sched = if !m.scx_loader_scheduler.is_empty() {
+        m.scx_loader_scheduler.clone()
+    } else {
+        m.scx_loader_default_scheduler.clone()
+    }
+    let can_switch = m.scx_loader_active && !target_sched.is_empty()
+    if ov.sched_mode == .Off {
+        let src = if !ov.sched_mode_source.is_empty() { ov.sched_mode_source.clone() } else { "override:SCHED_MODE=off" }
+        return (.Off, src, target_sched, false)
+    }
+    if ov.minimal_mode == .On {
+        return (.Auto, "mode:minimal", target_sched, false)
+    }
+    if ov.sched_mode != .Auto {
+        let src = if !ov.sched_mode_source.is_empty() { ov.sched_mode_source.clone() } else { "override:SCHED_MODE" }
+        return (ov.sched_mode, src, target_sched, can_switch)
+    }
+    if !g.appid.is_empty() {
+        if find_app_rule(reg, g.appid) is .Some(rule) {
+            if !rule.sched_mode.is_empty() {
+                let rm = parse_sched_mode(rule.sched_mode)
+                if rm == .Off {
+                    return (.Off, "rules:per_appid_rules.${g.appid}", target_sched, false)
+                }
+                if rm != .Auto {
+                    return (rm, "rules:per_appid_rules.${g.appid}", target_sched, can_switch)
+                }
+            }
+        }
+    }
+    if !can_switch {
+        return (.Auto, "policy:scx-loader-inactive", "", false)
+    }
+    if vr_ctx || g.is_vr || g.game_class == .Vr {
+        return (.LowLatency, "policy:vr-lowlatency", target_sched, true)
+    }
+    if g.game_class == .CompetitiveAnticheat || g.has_anticheat_files || net_profile == "competitive-fps" {
+        return (.Gaming, "policy:competitive-gaming", target_sched, true)
+    }
+    (.Auto, "policy:auto", target_sched, false)
+}
+
 /// Resolve an isolated VR launch plan for `vr-run`.
 /// Scrubs flatscreen HDR/Wayland/VRR/Anti-Lag/vkBasalt/MLFG/AFMF/LSFG/MAKO/RADV video flags.
 pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
+    let (vr_sched_m, vr_sched_src, vr_sched_tgt, vr_sched_sw) = resolve_sched_decision(
+        reg_for_vr(), m, GameFacts { is_vr: true, game_class: .Vr }, ProfileOverrides {}, "vr-lan-stream", true,
+    )
     let plan = ResolvedPlan {
         schema_version: 1
         runtime_target: "vr"
@@ -113,6 +168,10 @@ pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
         rdna3: m.gpu_is_rdna3
         rdna4: m.gpu_is_rdna4
         sched_ext: m.sched_ext_ops.clone()
+        sched_mode: vr_sched_m.as_str()
+        sched_mode_source: vr_sched_src
+        sched_target_scheduler: vr_sched_tgt
+        sched_dbus_switch: vr_sched_sw
         game_performance: if m.game_performance_available { 1u8 } else { 0u8 }
         use_net_opt: true
         net_profile: "vr-lan-stream"
@@ -181,6 +240,10 @@ priv fn resolve_tri(tb: TriBool, auto_val: bool) -> bool {
         .Off => false
         .Auto => auto_val
     }
+}
+
+priv fn reg_for_vr() -> RulesRegistry {
+    RulesRegistry {}
 }
 
 priv fn add_trace(mut plan: ResolvedPlan, phase: str, key: str, value: str, source: str, note: str) {

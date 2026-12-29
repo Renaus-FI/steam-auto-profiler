@@ -1,8 +1,8 @@
 <div align="center">
 
-# SAP v4.2.0 — Steam Auto-Profiler
+# SAP v4.3.0 — Steam Auto-Profiler
 
-**100% Pure Blood (Zero Python) ~1.07ms Steam & Proton launch orchestrator, ETag-cached game intelligence & network DB (`machine.db` v2, 22 tables), SAP Net Engine (diffserv4 DSCP/CAKE), Steam-native A/B bench with Welch's t-test, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
+**100% Pure Blood (Zero Python, Zero runtime Bash) ~1.07ms Steam & Proton launch orchestrator, standalone privileged `sap-net-boost` QoS helper, per-game `scx_loader` (`SCHED_MODE`) control, ETag-cached game intelligence & network DB (`machine.db` v2, 22 tables) with stack-tuple regression detection, read-only `sap audit`, Proton channels with `stable-slr` fallback, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
@@ -18,8 +18,9 @@
 
 </div>
 
-**SAP v4.2.0 (`SAP — Steam Auto-Profiler`)** upgrades and idiomatically modernizes the entire 6-package workspace for **Blood `0.0.26`** (`5e39bf1df33b`, zero hot-path buffer copies), introduces the **SAP Net Engine** (auto bufferbloat probe, CAKE/IFB calibration, cgroupv2 nftables diffserv4 DSCP QoS with VR LAN bypass protection), preserves the strict **Wayland-Only architecture** (zero automatic XWayland fallbacks; explicit shell `PROTON_ENABLE_WAYLAND=0` diagnostic override only), zero-throttle lean defaults (`PROTON_DXVK_LOWLATENCY` and `PROTON_VKD3D_LOWLATENCY` opt-in only, headless display-poisoning protection, unprobed-display VRR guard), `SAP_MINIMAL=1`, **~1.07 ms** warm Steam launch overhead, CLI ↔ `sap-gui` / `sap tui` parity, `sap doctor` Perf / Wayland Refresh Audit + Profile Hygiene Audit + `sap profiles migrate`, `sap bench bisect` / `--preset`, and **4 formal `pkg/verify` models with 17 `verify.breaks` mutation gates**.
+**SAP v4.3.0 (`SAP — Steam Auto-Profiler`)** completes the **Zero-Script Pure Blood** cutover on **Blood `0.0.26`** (7-package workspace, **0 `.py` files**, **0 runtime Bash scripts** in `bin/`), replacing the 25.7 KB Bash `bin/steam-net-boost` helper with the standalone **`sap-net-boost`** binary (`712 KiB` stripped, `libc.so.6` only). It adds per-game **`scx_loader` (`SCHED_MODE`)** non-interactive D-Bus control with refcounted concurrency, closed-loop **`bench_runs` stack-tuple tagging + `sap bench regress`**, strictly read-only **`sap audit`** (including opt-in-only `AMD_USERQ` and `VK_EXT_descriptor_heap` readiness), **Proton channel tracking** (`stable-slr | llvm-slr | nightly`) with crash step-down fallback, **A/B benchmark overlay curve + 4-tin CAKE health strip** in `sap-gui` and `sap tui`, **~1.07 ms** warm launch overhead, and **7 formal `pkg/verify` models with 26 `verify.breaks` mutation gates**.
 - **`sap`** — ultra-fast multi-call core CLI linking **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/`pkg/image`/libsqlite3 bloat, 100% offline warm path).
+- **`sap-net-boost`** — standalone minimal privileged QoS helper linking **ONLY `libc.so.6`** (zero SQLite/GUI/TUI deps, zero shell interpolation, atomic flock, refcounted sessions, RFC1918 LAN/WiVRn exempt set, rollback guard).
 - **`sap-gui`** — dedicated native **Vulkan GPU GUI** built with Blood `pkg/ui` + `pkg/image` + `wgpu-native v29` (EN + RU, 4 views), launched automatically by `sap ui` with seamless fallback to the native terminal UI `sap tui`.
 
 > **Final Python-hybrid milestone archived:** `v3.1.0` is permanently preserved on branch [`archive/v3.1-last-python`](https://github.com/Renaus-FI/steam-auto-profiler/tree/archive/v3.1-last-python) (tag `v3.1-last-python`).
@@ -48,18 +49,17 @@ flowchart TD
 
 Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --json 1091500`):
 
-| Metric | BEFORE (Blood `0.0.25`, `1dc252b`) | AFTER (v4.2.0 / Blood `0.0.26`) | Notes |
+| Metric | BEFORE (`v4.2.0`, `55cdda4`) | AFTER (`v4.3.0`) | Notes |
 | --- | --- | --- | --- |
-| Warm launch resolution (5 runs, median) | 1.11 ms | **1.07 ms** (min **1.02 ms**) | −3.6%, well below 1.5 ms target |
-| `SAP_NO_CACHE=1` volatile refresh (median) | 13.83 ms | **13.53 ms** (min **13.43 ms**) | −2.2%, display/audio/session only |
-| `blood profile` wall / RSS | 0.78 ms / 5.6 MiB | **0.76 ms / 5.7 MiB** | −2.6% wall |
-| `blood profile` insns / cycles / IPC | 4.14M / 2.18M / 1.90 | **4.07M / 1.98M / 2.06** | −9.2% cycles, **+8.4% IPC** |
-| `blood profile` allocs / bytes / buf-copies | 374 / 140.9 KiB / 30 | **317 / 98.8 KiB / 0** | −15.2% allocs, **−29.9% bytes**, **0 buf-copies** |
-| Cold `blood check` (fresh temp `--db`) | 4.319 s | **4.424 s** | 19 locked deps |
-| `sap db sync --force` wall (internal) | 1251.42 ms (1222 ms) | **723.97 ms (696 ms)** | **1.73× faster** (−42.1% wall) |
-| Stripped `sap` / `sap-gui` | 8.85 MB / 9.20 MB | **8.93 MB / 9.40 MB** | `libc.so.6` + `libm.so.6` only in `sap` |
-| Python files in repository | 0 files | **0 files** | 100% Pure Blood + POSIX shims |
-| Formal verification | 4 models, 17 `verify.breaks` | **4 models, 17 `verify.breaks`** | + 4 new v0.0.26 regression tests (91/91 total) |
+| Warm launch resolution (5 runs, median) | 1.09 ms | **1.07 ms** (min **1.03 ms**) | Well below 1.5 ms target |
+| `SAP_NO_CACHE=1` volatile refresh (median) | 13.64 ms | **19.07 ms** (min **18.54 ms**) | Includes live read-only `scx_loader` probe |
+| `blood profile` wall / RSS | 0.69 ms / 5.8 MiB | **0.74 ms / 5.8 MiB** | `FRONTEND_BOUND` |
+| `blood profile` insns / cycles / IPC | 4.06M / 1.86M / 2.18 | **4.13M / 1.93M / 2.15** | Zero-`PoolTasks` warm path |
+| `blood profile` allocs / bytes / buf-copies | 317 / 98.8 KiB / 0 | **319 / 99.9 KiB / 0** | **0 buf-copies** preserved |
+| `sap db sync --force` (internal) | 693 ms | **662 ms** | −4.5% faster |
+| Stripped `sap` / `sap-net-boost` / `sap-gui` | 8.93 MB / — / 9.40 MB | **9.16 MB / 0.73 MB / 9.49 MB** | `sap`: `libc`+`libm`; `sap-net-boost`: `libc` only |
+| Python files / runtime Bash in `bin/` | 0 / 1 (`steam-net-boost`) | **0 / 0** | 100% Pure Blood + POSIX shims |
+| Formal verification & tests | 4 models, 17 `verify.breaks`, 91 tests | **7 models, 26 `verify.breaks`, 99 tests** | 99/99 passing |
 
 ---
 
@@ -67,7 +67,7 @@ Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --
 
 `sap ui` launches the dedicated native **Vulkan GPU GUI (`sap-gui`)** when a graphical session is active, and falls back seamlessly to the upgraded native Blood terminal UI **`sap tui`** (EN + RU, Game Intelligence badges, `[o]` online catalog sync, `bench_runs`, `storage_prefixes`):
 
-![SAP v4.2.0 Native Vulkan GUI (Blood pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
+![SAP v4.3.0 Native Vulkan GUI (Blood pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
 
 ---
 

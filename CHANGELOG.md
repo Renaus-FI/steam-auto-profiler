@@ -4,6 +4,27 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.3.0] - 2026-12-29
+
+### Added
+- **Standalone Native Pure Blood `sap-net-boost` (`blood/sap_net_helper/`):** Replaced the final 25.7 KB runtime Bash script in `bin/steam-net-boost` with a dedicated minimal Pure Blood binary (`728,928 B` stripped, links **`libc.so.6` only**; zero SQLite/GUI/TUI deps, zero shell interpolation via direct `execve` argv arrays to `tc`/`nft`/`ip`/`ethtool`/`sysctl`, strict interface/cgroup/PID/rate allowlists, atomic `flock`, refcounted multi-session tracking, RFC1918 LAN/WiVRn bypass set, rollback guard, and `sap-net-shaper.service` + legacy `wan-cake-shaper.service` detection). `bin/steam-net-boost` is now a thin POSIX launcher shim. Added `pkg/verify` Model 5 (`NetHelperPrivilegeModel`, 4 `verify.breaks` gates).
+- **Per-Game `sched_ext` (`scx_loader`) Policy & Non-Interactive D-Bus Control:** Added `SCHED_MODE` (`auto|gaming|lowlatency|powersave|off`) across `rules.schema.json`, `env_parser`, `policy_resolve`, `policy_conflicts`, `policy_explain`, `sap doctor`, `sap-gui` (`Sched:` button + `scx_loader` row), and `sap tui` (`[c]Sched:`, `[SCHED:...]`, `scx_ldr`). Implemented non-interactive `org.scx.Loader` probing (`dbus-send` + `pkcheck` without `-u`), refcounted concurrent session coordinator (`scx_guard.blood` + `scx_session.blood` using `busctl --allow-interactive-authorization=no --timeout=2`, fail-open), and `pkg/verify` Model 6 (`ScxSessionModel`, 3 `verify.breaks` gates).
+- **Closed-Loop Benchmark Stack Tagging & Regression Detector (`sap bench regress [APPID] [--json]`):** Added idempotent additive v4.3.0 columns on `bench_runs` (`proton_build`, `scx_mode`, `net_profile`, `sap_flags_hash` via FNV-1a `@overflow(wrap)`, `stutter_spikes`) and `recovery_states` (`channel_fallback`, `recorded_channel`), bumped `WARM_CACHE_VERSION = 3`, and added `detect_bench_regressions` using Welch's t-test significance (`p < 0.05` and `avg < -3%` or `1% low < -5%`), surfaced in `sap doctor` and `sap stats`.
+- **Native Vulkan `sap-gui` & `sap tui` Upgrades + Refreshed Screenshot:** Added smooth **A/B benchmark overlay curve mode** (toggleable with bars, vertex markers, Welch badge, stack-diff badge), **4-column live CAKE per-tin health strip** (`Bulk`, `Best Effort`, `Video`, `Voice` with `av_delay`, `pk_delay`, `pkts`, `drops`, `marks`), `scx_loader` Dashboard row, and `Sched:` selectors (EN + RU). Re-rendered synthetic zero-PII `docs/assets/sap-gui.png` for `v4.3.0`.
+- **Read-Only Environment Auditor (`sap audit [--json]`) & RDNA 4 Readiness:** Checks stale `CompatToolMapping` entries, conflicting global `environment.d/*.conf` gaming vars, orphaned `recovery-*.state*` files and dead-PID session locks, unwrapped Steam / Non-Steam / umu shortcuts, and live `AMD_USERQ` (**strictly opt-in only**, never auto-forced) + `VK_EXT_descriptor_heap` readiness. Surfaced concisely in `sap doctor`.
+- **Proton Channel Management & Safe Recovery Step-Down (`sap proton list|channel|update|audit`):** Tracks `stable-slr | llvm-slr | nightly` channels in `proton-updater.conf` and `machine.db`, automatically steps crashing experimental channels down to `stable-slr` (`SAP_PROTON_CHANNEL_FALLBACK=stable-slr`), auto-expires the fallback when the experimental build updates, and proves convergence with `pkg/verify` Model 7 (`ProtonChannelRecoveryModel`, 2 `verify.breaks` gates).
+
+### Benchmarks (BEFORE `v4.2.0` @ `55cdda4` vs AFTER `v4.3.0`)
+- Warm launch (`make bench`, 5 runs): **1.09 ms → 1.07 ms** median (min **1.03 ms**).
+- `SAP_NO_CACHE=1` volatile refresh (5 runs): **13.64 ms → 19.07 ms** median (includes read-only `scx_loader` probe).
+- `blood profile sap.main --alloc --no-checksum -- run --dry-run --json 1091500`:
+  - Wall: **0.69 ms → 0.74 ms** | RSS: **5.8 MiB → 5.8 MiB**
+  - PMU: insns **4.06M → 4.13M**, cycles **1.86M → 1.93M**, IPC **2.18 → 2.15**, br-miss **18.3K → 18.6K**, l1d **15.4K → 15.7K**, dtlb **565 → 603**
+  - Allocations: allocs **317 → 319**, bytes **98.8 KiB → 99.9 KiB**, **buf-copies 0 → 0**
+- `sap db sync --force`: **693 ms → 662 ms** (−4.5%).
+- Stripped binary sizes: `build/sap` **8,925,864 B → 9,163,144 B** (`libc.so.6` + `libm.so.6` only); `build/sap-net-boost` **728,928 B** (`libc.so.6` only); `build/sap-gui` **9,395,424 B → 9,492,128 B**.
+- Formal verification & tests: **7 `pkg/verify` models, 26 `verify.breaks` mutation gates, 99/99 tests passing, 0 Python files, 0 runtime Bash scripts in `bin/`**.
+
 ## [4.2.0] - 2026-12-29
 
 ### Added

@@ -59,6 +59,21 @@ priv fn fmt_signed_1dp_pct(base: f64, cand: f64) -> str {
     "${sign}${sap_core.fmt_1dp(d)}%"
 }
 
+priv fn bench_stack_diff_label(base: sap_db.BenchRunRow, cand: sap_db.BenchRunRow) -> str {
+    let b_pb = if !base.proton_build.is_empty() { base.proton_build.clone() } else { "${base.proton_version}[${base.proton_toolchain}]" }
+    let c_pb = if !cand.proton_build.is_empty() { cand.proton_build.clone() } else { "${cand.proton_version}[${cand.proton_toolchain}]" }
+    let bs = sap_core.StackTuple {
+        proton_build: b_pb, mesa_version: base.mesa_version.clone(), kernel_version: base.kernel.clone(),
+        scx_mode: base.scx_mode.clone(), net_profile: base.net_profile.clone(), sap_flags_hash: base.sap_flags_hash.clone(),
+    }
+    let cs = sap_core.StackTuple {
+        proton_build: c_pb, mesa_version: cand.mesa_version.clone(), kernel_version: cand.kernel.clone(),
+        scx_mode: cand.scx_mode.clone(), net_profile: cand.net_profile.clone(), sap_flags_hash: cand.sap_flags_hash.clone(),
+    }
+    let diffs = sap_core.diff_stack_tuples(bs, cs)
+    if diffs.is_empty() { "same stack" } else { "stack Δ: ${std.text.join(diffs, ", ")}" }
+}
+
 priv fn draw_bench_chart_card(
     s: GuiState,
     mut v: ui.View<GuiMsg>,
@@ -77,81 +92,151 @@ priv fn draw_bench_chart_card(
         }
         return
     }
-    let w_tone: ui.kit.BadgeTone = if welch.significant { .Ok } else { .Neutral }
-    let sub_hdr = "${base.appid} · ${base.label} vs ${cand.label}"
-    let card_key = if compact { "bchart_mini" } else { "bchart_full" }
-    let canvas_key = if compact { "bc_canvas_mini" } else { "bc_canvas_full" }
-    let ch_h: f32 = if compact { 82.0 } else { 188.0 }
-    let ch_w: f32 = if compact { 1140.0 } else { 1140.0 }
-
+    let st_map: Map<i64, sap_db.BenchRunStatsRow> = Map.new<i64, sap_db.BenchRunStatsRow>()
+    for si in 0..s.bench_stats.len() { st_map.insert(s.bench_stats[si].run_id, s.bench_stats[si]) }
     let b_avg = finite_pos_f64(base.avg_fps)
     let c_avg = finite_pos_f64(cand.avg_fps)
+    let b_med = match st_map.lookup(base.id) {
+        .Some(sb) if std.f64.is_finite(sb.median_ms) && sb.median_ms > 0.0 => 1000.0 / sb.median_ms
+        _ => b_avg
+    }
+    let c_med = match st_map.lookup(cand.id) {
+        .Some(sc) if std.f64.is_finite(sc.median_ms) && sc.median_ms > 0.0 => 1000.0 / sc.median_ms
+        _ => c_avg
+    }
     let b_l1 = finite_pos_f64(base.low_1_fps)
     let c_l1 = finite_pos_f64(cand.low_1_fps)
     let b_l01 = finite_pos_f64(base.low_01_fps)
     let c_l01 = finite_pos_f64(cand.low_01_fps)
+    let b_p95 = match st_map.lookup(base.id) {
+        .Some(sb) => finite_pos_f64(sb.p95_ms)
+        .None => finite_pos_f64(base.p99_ms)
+    }
+    let c_p95 = match st_map.lookup(cand.id) {
+        .Some(sc) => finite_pos_f64(sc.p95_ms)
+        .None => finite_pos_f64(cand.p99_ms)
+    }
     let b_p99 = finite_pos_f64(base.p99_ms)
     let c_p99 = finite_pos_f64(cand.p99_ms)
-    let max_fps = std.num.max(std.num.max(b_avg, c_avg), std.num.max(b_l1, c_l1))
-    let max_fps_s = if std.f64.is_finite(max_fps) && max_fps > 1.0 { max_fps * 1.12 } else { 100.0 }
+    let b_p95_fps = if b_p95 > 0.0 { 1000.0 / b_p95 } else { 0.0 }
+    let c_p95_fps = if c_p95 > 0.0 { 1000.0 / c_p95 } else { 0.0 }
+    let b_p99_fps = if b_p99 > 0.0 { 1000.0 / b_p99 } else { 0.0 }
+    let c_p99_fps = if c_p99 > 0.0 { 1000.0 / c_p99 } else { 0.0 }
+
+    let w_tone: ui.kit.BadgeTone = if welch.significant {
+        if c_avg < b_avg { .Danger } else { .Ok }
+    } else {
+        .Neutral
+    }
+    let sub_hdr = "${base.appid} · ${base.label} vs ${cand.label}"
+    let card_key = if compact { "bchart_mini" } else { "bchart_full" }
+    let canvas_key = if compact { "bc_canvas_mini" } else { "bc_canvas_full" }
+    let ch_h: f32 = if compact { 96.0 } else { 196.0 }
+    let ch_w: f32 = 1140.0
+
+    let max_fps = std.num.max(std.num.max(std.num.max(b_avg, c_avg), std.num.max(b_med, c_med)), std.num.max(b_l1, c_l1))
+    let max_fps_s = if std.f64.is_finite(max_fps) && max_fps > 1.0 { max_fps * 1.14 } else { 100.0 }
     let max_p99 = std.num.max(b_p99, c_p99)
     let max_p99_s = if std.f64.is_finite(max_p99) && max_p99 > 0.1 { max_p99 * 1.18 } else { 20.0 }
 
-    let base_col = ui.Color.from_rgb(0x60a5fa, 0.90)
+    let base_col = ui.Color.from_rgb(0x60a5fa, 0.92)
     let cand_col = ui.Color.from_rgb(0x34d399, 0.95)
     let grid_col = t.border.with_alpha(0.45)
     let axis_col = t.muted.with_alpha(0.75)
+    let stack_lbl = bench_stack_diff_label(base, cand)
 
     ui.kit.card_titled(mut v, card_key, tr(s.lang, "lbl_bench_chart"), sub_hdr, .Default, .Dark) { mut v =>
-        v.row("bc_legend", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.row("bc_legend", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             ui.kit.badge(mut v, "leg_a", "A: ${base.label}", .Link, .Dark)
             ui.kit.badge(mut v, "leg_b", "B: ${cand.label}", .Ok, .Dark)
             ui.kit.badge(mut v, "leg_w", "Welch: ${welch.badge}", w_tone, .Dark)
+            if !compact {
+                ui.kit.badge(mut v, "leg_stk", stack_lbl, .Neutral, .Dark)
+            }
             v.space()
             v.text("leg_d", "Avg ${fmt_signed_1dp_pct(b_avg, c_avg)} | 1% ${fmt_signed_1dp_pct(b_l1, c_l1)} | P99 ${fmt_signed_1dp_pct(b_p99, c_p99)}", mono_st)
+            ui.kit.button(mut v, "bc_mode", if s.bench_chart_overlay { tr(s.lang, "btn_chart_bars") } else { tr(s.lang, "btn_chart_overlay") }, ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ToggleBenchChartMode)
         }
         v.canvas(canvas_key, ui.Size { w: ch_w, h: ch_h }) { mut c, _ =>
-            let pad_x: f32 = 24.0
+            let pad_x: f32 = 34.0
             let pad_t: f32 = 12.0
             let pad_b: f32 = 16.0
             let plot_w = ch_w - pad_x * 2.0
             let plot_h = ch_h - pad_t - pad_b
             let y_base = pad_t + plot_h
 
-            // Subtle horizontal gridlines
             for gi in 0..=3u64 {
                 let fy = pad_t + plot_h * (gi.to_f32() / 3.0)
                 let col = if gi == 3 { axis_col } else { grid_col }
-                let st = ui.canvas.StrokeStyle { width: 1.0, ink: col }
-                c.line(ui.canvas.Pt.new(pad_x, fy), ui.canvas.Pt.new(ch_w - pad_x, fy), st)
+                c.line(ui.canvas.Pt.new(pad_x, fy), ui.canvas.Pt.new(ch_w - pad_x, fy), ui.canvas.StrokeStyle { width: 1.0, ink: col })
             }
 
-            // 4 grouped pairs: Avg FPS, 1% Low, 0.1% Low, P99 ms
-            let group_w = plot_w / 4.0
-            let bar_w = group_w * 0.28
-            let gap = group_w * 0.08
-            let vals_a: [f64] = [b_avg / max_fps_s, b_l1 / max_fps_s, b_l01 / max_fps_s, b_p99 / max_p99_s]
-            let vals_b: [f64] = [c_avg / max_fps_s, c_l1 / max_fps_s, c_l01 / max_fps_s, c_p99 / max_p99_s]
-            for gi in 0..4u64 {
-                let gx = pad_x + gi.to_f32() * group_w + (group_w - (bar_w * 2.0 + gap)) * 0.5
-                let ha = std.num.clamp(vals_a[gi].to_f32(), 0.04, 1.0) * plot_h
-                let hb = std.num.clamp(vals_b[gi].to_f32(), 0.04, 1.0) * plot_h
-                let p99_base = if gi == 3 { ui.Color.from_rgb(0xf59e0b, 0.72) } else { base_col }
-                let p99_cand = if gi == 3 { ui.Color.from_rgb(0xfbbf24, 0.95) } else { cand_col }
-                draw_rect_tris(mut c, gx, y_base - ha, gx + bar_w, y_base, p99_base)
-                draw_rect_tris(mut c, gx + bar_w + gap, y_base - hb, gx + bar_w * 2.0 + gap, y_base, p99_cand)
+            if s.bench_chart_overlay {
+                // Smooth A/B overlay curve across 6 normalized percentile metrics (FPS-equivalent).
+                let norm_a: [f64] = [b_avg / max_fps_s, b_med / max_fps_s, b_l1 / max_fps_s, b_l01 / max_fps_s, b_p95_fps / max_fps_s, b_p99_fps / max_fps_s]
+                let norm_b: [f64] = [c_avg / max_fps_s, c_med / max_fps_s, c_l1 / max_fps_s, c_l01 / max_fps_s, c_p95_fps / max_fps_s, c_p99_fps / max_fps_s]
+                let step_x = plot_w / 5.0
+                for si in 0..6u64 {
+                    let xa = pad_x + si.to_f32() * step_x
+                    let va = std.num.clamp(norm_a[si].to_f32(), 0.03, 1.0)
+                    let vb = std.num.clamp(norm_b[si].to_f32(), 0.03, 1.0)
+                    let ya = y_base - va * plot_h
+                    let yb = y_base - vb * plot_h
+                    if si < 5 {
+                        let xn = pad_x + (si + 1).to_f32() * step_x
+                        let van = std.num.clamp(norm_a[si + 1].to_f32(), 0.03, 1.0)
+                        let vbn = std.num.clamp(norm_b[si + 1].to_f32(), 0.03, 1.0)
+                        let yan = y_base - van * plot_h
+                        let ybn = y_base - vbn * plot_h
+                        c.line(ui.canvas.Pt.new(xa, ya), ui.canvas.Pt.new(xn, yan), ui.canvas.StrokeStyle { width: 2.5, ink: base_col })
+                        c.line(ui.canvas.Pt.new(xa, yb), ui.canvas.Pt.new(xn, ybn), ui.canvas.StrokeStyle { width: 2.8, ink: cand_col })
+                    }
+                    // Subtle vertical delta band between A and B.
+                    let top_y = std.num.min(ya, yb)
+                    let bot_y = std.num.max(ya, yb)
+                    let band_c = if vb >= va { cand_col.with_alpha(0.16) } else { ui.Color.from_rgb(0xf87171, 0.18) }
+                    draw_rect_tris(mut c, xa - 5.0, top_y, xa + 5.0, bot_y, band_c)
+                    // Vertex markers
+                    draw_rect_tris(mut c, xa - 4.0, ya - 4.0, xa + 4.0, ya + 4.0, base_col)
+                    draw_rect_tris(mut c, xa - 4.0, yb - 4.0, xa + 4.0, yb + 4.0, cand_col)
+                }
+            } else {
+                let group_w = plot_w / 4.0
+                let bar_w = group_w * 0.28
+                let gap = group_w * 0.08
+                let vals_a: [f64] = [b_avg / max_fps_s, b_l1 / max_fps_s, b_l01 / max_fps_s, b_p99 / max_p99_s]
+                let vals_b: [f64] = [c_avg / max_fps_s, c_l1 / max_fps_s, c_l01 / max_fps_s, c_p99 / max_p99_s]
+                for gi in 0..4u64 {
+                    let gx = pad_x + gi.to_f32() * group_w + (group_w - (bar_w * 2.0 + gap)) * 0.5
+                    let ha = std.num.clamp(vals_a[gi].to_f32(), 0.04, 1.0) * plot_h
+                    let hb = std.num.clamp(vals_b[gi].to_f32(), 0.04, 1.0) * plot_h
+                    let p99_base = if gi == 3 { ui.Color.from_rgb(0xf59e0b, 0.72) } else { base_col }
+                    let p99_cand = if gi == 3 { ui.Color.from_rgb(0xfbbf24, 0.95) } else { cand_col }
+                    draw_rect_tris(mut c, gx, y_base - ha, gx + bar_w, y_base, p99_base)
+                    draw_rect_tris(mut c, gx + bar_w + gap, y_base - hb, gx + bar_w * 2.0 + gap, y_base, p99_cand)
+                }
             }
         }
-        v.row("bc_labels", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
-            v.text("gl0", "Avg FPS: ${sap_core.fmt_1dp(b_avg)} -> ${sap_core.fmt_1dp(c_avg)}", mono_st)
+        v.row("bc_labels", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.text("gl0", "Avg: ${sap_core.fmt_1dp(b_avg)}->${sap_core.fmt_1dp(c_avg)}", mono_st)
             v.space()
-            v.text("gl1", "1% Low: ${sap_core.fmt_1dp(b_l1)} -> ${sap_core.fmt_1dp(c_l1)}", mono_st)
+            v.text("gl_med", "Med: ${sap_core.fmt_1dp(b_med)}->${sap_core.fmt_1dp(c_med)}", mono_st)
             v.space()
-            v.text("gl2", "0.1%: ${sap_core.fmt_1dp(b_l01)} -> ${sap_core.fmt_1dp(c_l01)}", mono_st)
+            v.text("gl1", "1%: ${sap_core.fmt_1dp(b_l1)}->${sap_core.fmt_1dp(c_l1)}", mono_st)
             v.space()
-            v.text("gl3", "P99 ms: ${sap_core.fmt_1dp(b_p99)} -> ${sap_core.fmt_1dp(c_p99)}", mono_st)
+            v.text("gl2", "0.1%: ${sap_core.fmt_1dp(b_l01)}->${sap_core.fmt_1dp(c_l01)}", mono_st)
+            v.space()
+            v.text("gl_p95", "P95: ${sap_core.fmt_1dp(b_p95)}->${sap_core.fmt_1dp(c_p95)}ms", mono_st)
+            v.space()
+            v.text("gl3", "P99: ${sap_core.fmt_1dp(b_p99)}->${sap_core.fmt_1dp(c_p99)}ms", mono_st)
         }
     }
+}
+
+priv fn cake_tin_tone(ct: sap_probe.CakeTinStats) -> ui.kit.BadgeTone {
+    if ct.drops > 50 { .Danger }
+    else if ct.drops > 0 || ct.av_delay.contains("ms") { .Warn }
+    else { .Ok }
 }
 
 priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
@@ -164,6 +249,12 @@ priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: u
                     ui.kit.card_titled(mut v, "ws_card", tr(s.lang, "lbl_workstation"), m.kernel, .Default, .Dark) { mut v =>
                         kv_row(mut v, "cpu", "CPU", "${m.cpu_model} (${m.cpu_threads}T)", k_st, v_st)
                         kv_row(mut v, "epp", "EPP / sched_ext", "${m.cpu_epp} / ${m.sched_ext_ops}", k_st, v_st)
+                        let scx_s = if m.scx_loader_active {
+                            "${m.scx_loader_scheduler} (${m.scx_loader_mode}, pk=${if m.scx_loader_polkit_ready { "ok" } else { "auth" }})"
+                        } else {
+                            "inactive"
+                        }
+                        kv_row(mut v, "scx_ld", tr(s.lang, "lbl_scx_loader"), scx_s, k_st, v_st)
                         kv_row(mut v, "gpu", "GPU", "${m.gpu_name}", k_st, v_st)
                         kv_row(mut v, "mesa", "Mesa / Vulkan", "${m.mesa_version} (VK ${m.vulkan_api_major}.${m.vulkan_api_minor})", k_st, v_st)
                         kv_row(mut v, "proton", "Proton", "${m.proton_flavor} [${m.proton_toolchain}]", k_st, v_st)
@@ -219,12 +310,29 @@ priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: u
                     }
                 }
                 if !s.net_status.cake_tins.is_empty() {
-                    let tin_parts: Vec<str> = []
-                    for ti in 0..s.net_status.cake_tins.len() {
-                        let ct = s.net_status.cake_tins[ti]
-                        tin_parts.push("${ct.name}=${ct.av_delay} (${ct.pkts}p)")
+                    v.text("cake_hdr", tr(s.lang, "lbl_cake_tins"), k_st)
+                    v.row("cake_strip", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                        let tlim = std.num.min(s.net_status.cake_tins.len(), 4u64)
+                        for ti in 0..tlim {
+                            let ct = s.net_status.cake_tins[ti]
+                            let t_st = v.style(ui.Style {
+                                bg: .Some(t.bg.with_alpha(0.65))
+                                border: .Some(t.border)
+                                border_w: 1.0
+                                radius: 6.0
+                                pad: ui.Insets.xy(8.0, 6.0)
+                            })
+                            v.col("tin_${ti}", ui.Box { w: .Fill, style: t_st, gap: 3.0 }) { mut v =>
+                                v.row("tin_h", ui.Box { w: .Fill, align: .Center, gap: 4.0 }) { mut v =>
+                                    ui.kit.badge(mut v, "tb_${ti}", ct.name, cake_tin_tone(ct), .Dark)
+                                    v.space()
+                                    v.text("td_${ti}", "av=${ct.av_delay}", mono_st)
+                                }
+                                v.text("tm_${ti}", "pk=${ct.pk_delay} | ${ct.pkts}p", mono_st)
+                                v.text("tdr_${ti}", "drp=${ct.drops} mrk=${ct.marks}", k_st)
+                            }
+                        }
                     }
-                    kv_row(mut v, "net_tins", "CAKE Tins", std.text.join(tin_parts, " | "), k_st, mono_st)
                 }
             }
 
@@ -400,6 +508,7 @@ priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.St
                             ui.kit.button(mut v, "tmin", "Minimal: ${sap_core.minimal_toggle_label(tog.minimal_mode)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.minimal_mode == .On { .Primary } else { .Secondary } }, .Dark, .ToggleMinimal)
                             ui.kit.button(mut v, "tdll", "DXVK LL: ${sap_core.dxvk_ll_toggle_label(tog.dxvk_low_latency)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.dxvk_low_latency == .On { .Primary } else { .Secondary } }, .Dark, .ToggleDxvkLowLatency)
                             ui.kit.button(mut v, "tnet", "Net: ${sap_core.net_profile_label(tog.net_profile)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.net_profile != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleNetProfile)
+                            ui.kit.button(mut v, "tsch", "Sched: ${sap_core.sched_mode_label(tog.sched_mode)}", ui.kit.ButtonStyle { size: .Sm, kind: if tog.sched_mode != .Auto { .Primary } else { .Secondary } }, .Dark, .CycleSchedMode)
                             ui.kit.button(mut v, "trr", tr(s.lang, "btn_reset_recovery"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost, disabled: s.demo_mode }, .Dark, .ResetRecovery)
                             ui.kit.button(mut v, "trp", tr(s.lang, "btn_reset_profile"), ui.kit.ButtonStyle { size: .Sm, kind: .Ghost }, .Dark, .ResetProfile)
                         }
@@ -637,6 +746,7 @@ priv fn apply_toggle_and_queue(mut s: GuiState, which: str) {
         "minimal" => s.games[idx].toggles.minimal_mode = sap_core.cycle_minimal(s.games[idx].toggles.minimal_mode)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
         "net" => s.games[idx].toggles.net_profile = sap_core.cycle_net_profile(s.games[idx].toggles.net_profile)
+        "sched" => s.games[idx].toggles.sched_mode = sap_core.cycle_sched_mode(s.games[idx].toggles.sched_mode)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
@@ -714,6 +824,8 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         .ToggleMinimal => apply_toggle_and_queue(mut s, "minimal")
         .ToggleSpatialAudio => apply_toggle_and_queue(mut s, "spatial")
         .CycleNetProfile => apply_toggle_and_queue(mut s, "net")
+        .CycleSchedMode => apply_toggle_and_queue(mut s, "sched")
+        .ToggleBenchChartMode => s.bench_chart_overlay = !s.bench_chart_overlay
         .ToggleSafeBaseline => apply_toggle_and_queue(mut s, "safe")
         .ResetRecovery => {
             if selected_game_index(s) is .Some(idx) {

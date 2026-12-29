@@ -1,8 +1,8 @@
-# SAP v4.2.0 — Steam Auto-Profiler User Guide (English)
+# SAP v4.3.0 — Steam Auto-Profiler User Guide (English)
 
 > Russian edition: [Руководство пользователя (RU)](i18n/cis/USER_GUIDE.ru.md) · Architecture: [ARCHITECTURE.md](ARCHITECTURE.md) · Troubleshooting: [TROUBLESHOOTING.md](TROUBLESHOOTING.md) · FAQ: [FAQ.md](FAQ.md)
 
-**SAP v4.2.0 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python)** pre-launch gaming orchestrator, self-updating game intelligence & network SQLite knowledge base (`machine.db` v2, 22 tables), SAP Net Engine (`sap net probe|status|apply|calibrate|explain`), Steam-native A/B benchmark orchestrator with Welch's t-test and `--preset` / `bisect` workflows, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
+**SAP v4.3.0 (`SAP — Steam Auto-Profiler`)** is a **100% Pure Blood (Zero Python, Zero runtime Bash)** pre-launch gaming orchestrator, standalone privileged QoS helper (`sap-net-boost`), per-game `scx_loader` (`SCHED_MODE`) controller, self-updating game intelligence & network SQLite knowledge base (`machine.db` v2, 22 tables with stack-tuple regression detection), read-only environment auditor (`sap audit`), Proton channel manager (`sap proton list|channel|update|audit`), Steam-native A/B benchmark orchestrator with Welch's t-test and `--preset` / `bisect` workflows, native **Vulkan GPU GUI (`sap-gui`)**, and interactive EN/RU terminal UI (`sap tui`) for CachyOS / Arch Linux.
 
 Primary Steam Launch Options are **`sap run %command%`** and **`sap vr %command%`**. All legacy aliases (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) remain supported via `argv[0]` symlinks to `sap`, and `sap sync --migrate-to-sap` migrates existing Steam configs cleanly while Steam is closed.
 
@@ -29,7 +29,7 @@ make build
 `./install.sh` installs strictly into user space (`~/.local/bin`, `~/.local/share`, `~/.config`):
 - `~/.local/bin/sap` (core CLI, `libc` + `libm` only) and `~/.local/bin/sap-gui` (native Vulkan GUI on Blood `pkg/ui` + `wgpu-native v29`).
 - 8 drop-in symlinks pointing to `sap`: `steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`, `steam-auto-ui`.
-- `~/.local/bin/steam-net-boost` (minimal auditable QoS helper).
+- `~/.local/bin/sap-net-boost` and thin shim `~/.local/bin/steam-net-boost` (native Pure Blood QoS helper, `libc` + `libm` only).
 - `~/.local/share/steam-auto-profiler/rules.json` and denoised `dls:cas` `vkBasalt` presets (`sharp-taa.conf`, `VKBASALT_TOGGLE_KEY=Pause`).
 - User systemd units: `sap-db-sync.{service,path,timer}` (local mtime refresh) and optional `sap-db-online-sync.{service,timer}` (daily `ETag`-cached online catalog refresh).
 

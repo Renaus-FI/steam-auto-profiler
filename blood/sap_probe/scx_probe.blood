@@ -1,0 +1,170 @@
+namespace sap_probe
+
+// Live read-only org.scx.Loader D-Bus and Polkit readiness probing.
+
+@derive(Show, std.Json)
+pub struct ScxLoaderInfo {
+    pub active: bool = false
+    pub current_scheduler: str = ""
+    pub default_scheduler: str = ""
+    pub scheduler_mode_id: u32 = 0
+    pub scheduler_mode: str = "auto"
+    pub default_mode_id: u32 = 0
+    pub supported_schedulers: Vec<str> = []
+    pub polkit_ready: bool = false
+}
+
+priv fn extract_quoted_value(line: str) -> str {
+    let q1 = line.find("\"") catch { _ => return "" }
+    let q2 = line.find_from("\"", q1 + 1) catch { _ => return "" }
+    line[(q1 + 1)..q2].clone()
+}
+
+priv fn extract_uint32_value(line: str) -> Option<u32> {
+    let pos = line.find("uint32 ") catch { _ => return .None }
+    let tail = line[(pos + 7)..line.len()].trim()
+    let end = tail.find(" ") catch { _ => tail.len() }
+    let num_s = tail[0..end].trim()
+    let v = std.num.parse_u64(num_s) catch { _ => return .None }
+    if v <= 100 { .Some(v.to_u32()) } else { .None }
+}
+
+/// Pure parser for `dbus-send --system --print-reply --dest=org.scx.Loader /org/scx/Loader org.freedesktop.DBus.Properties.GetAll string:org.scx.Loader`.
+pub fn parse_scx_dbus_getall(raw: str) -> ScxLoaderInfo {
+    let info = ScxLoaderInfo {}
+    if raw.trim().is_empty() || !raw.contains("CurrentScheduler") {
+        return info
+    }
+    info.active = true
+    let cur_key = ""
+    let in_supported: bool = false
+    let lines = raw.split("\n")
+    for raw_l in move lines {
+        let l = raw_l.trim()
+        if l.starts_with("string \"") && !in_supported {
+            let s = extract_quoted_value(l)
+            if s == "SupportedSchedulers" || s == "DefaultScheduler" || s == "DefaultMode"
+                || s == "SchedulerMode" || s == "CurrentScheduler" || s == "CurrentSchedulerArgs"
+            {
+                cur_key = s
+                continue
+            }
+        }
+        if cur_key == "SupportedSchedulers" {
+            if l.contains("array [") {
+                in_supported = true
+                continue
+            }
+            if in_supported {
+                if l == "]" {
+                    in_supported = false
+                    cur_key = ""
+                } else if l.starts_with("string \"") {
+                    let sc = extract_quoted_value(l)
+                    if !sc.is_empty() {
+                        sap_core.vec_push_unique(mut info.supported_schedulers, sc)
+                    }
+                }
+                continue
+            }
+        }
+        if l.contains("variant") {
+            match cur_key {
+                "CurrentScheduler" => {
+                    let v = extract_quoted_value(l)
+                    if !v.is_empty() { info.current_scheduler = v }
+                    cur_key = ""
+                }
+                "DefaultScheduler" => {
+                    let v = extract_quoted_value(l)
+                    if !v.is_empty() { info.default_scheduler = v }
+                    cur_key = ""
+                }
+                "SchedulerMode" => {
+                    if extract_uint32_value(l) is .Some(id) {
+                        info.scheduler_mode_id = id
+                        info.scheduler_mode = sap_core.dbus_mode_name(id)
+                    }
+                    cur_key = ""
+                }
+                "DefaultMode" => {
+                    if extract_uint32_value(l) is .Some(id) {
+                        info.default_mode_id = id
+                    }
+                    cur_key = ""
+                }
+                _ => ()
+            }
+        }
+    }
+    info
+}
+
+/// Read-only live probe for org.scx.Loader properties and non-interactive Polkit authorization.
+/// Never invokes `-u` or triggers any authentication prompt.
+pub fn probe_scx_loader() -> ScxLoaderInfo needs { std.sys.Process } {
+    let raw = run_cmd_capture("dbus-send", [
+        "--system", "--print-reply",
+        "--dest=org.scx.Loader", "/org/scx/Loader",
+        "org.freedesktop.DBus.Properties.GetAll", "string:org.scx.Loader",
+    ], 2)
+    let info = parse_scx_dbus_getall(raw)
+    if !info.active {
+        return info
+    }
+    let self_pid = std.os.current_pid()
+    let cmd = std.sys.command("pkcheck")
+    std.sys.arg(mut cmd, "--action-id")
+    std.sys.arg(mut cmd, "org.scx.loader.manage-schedulers")
+    std.sys.arg(mut cmd, "--process")
+    std.sys.arg(mut cmd, "${self_pid}")
+    std.sys.timeout(mut cmd, 2 * 1000000000)
+    if (try std.sys.Process.run_status(cmd)) is .Ok(out) {
+        info.polkit_ready = match out.status {
+            .Code { code } => code == 0
+            _ => false
+        }
+    }
+    info
+}
+
+test "parse_scx_dbus_getall decodes real org.scx.Loader Properties.GetAll reply" {
+    let sample = """
+method return time=1798561457.0 sender=:1.8 -> destination=:1.20 serial=1 reply_serial=2
+   array [
+      dict entry(
+         string "SupportedSchedulers"
+         variant             array [
+               string "scx_bpfland"
+               string "scx_cake"
+               string "scx_lavd"
+            ]
+      )
+      dict entry(
+         string "DefaultScheduler"
+         variant             string "scx_cake"
+      )
+      dict entry(
+         string "DefaultMode"
+         variant             uint32 0
+      )
+      dict entry(
+         string "SchedulerMode"
+         variant             uint32 3
+      )
+      dict entry(
+         string "CurrentScheduler"
+         variant             string "scx_cake"
+      )
+   ]
+"""
+    let parsed = parse_scx_dbus_getall(sample)
+    assert parsed.active
+    assert parsed.current_scheduler == "scx_cake"
+    assert parsed.default_scheduler == "scx_cake"
+    assert parsed.scheduler_mode_id == 3
+    assert parsed.scheduler_mode == "lowlatency"
+    assert parsed.default_mode_id == 0
+    assert parsed.supported_schedulers.len() == 3
+    assert sap_core.vec_has_str(parsed.supported_schedulers.view_of(), "scx_lavd")
+}

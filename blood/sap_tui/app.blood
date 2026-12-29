@@ -102,6 +102,7 @@ pub enum Msg {
     ToggleSpatialAudio
     ToggleSafeBaseline
     CycleNetProfile
+    CycleSchedMode
     ClearSelectedRecovery
     RequestSync
     RequestOnlineSync
@@ -184,6 +185,9 @@ pub fn format_game_badges(item: TuiGameItem) -> str {
     }
     if item.toggles.net_profile != .Auto {
         tags.push("[NET:${sap_core.net_profile_label(item.toggles.net_profile)}]")
+    }
+    if item.toggles.sched_mode != .Auto {
+        tags.push("[SCHED:${sap_core.sched_mode_label(item.toggles.sched_mode)}]")
     }
     if item.recovery_stage > 0 { tags.push("[REC:S${item.recovery_stage}]") }
     if item.has_custom { tags.push("[CUSTOM]") }
@@ -377,6 +381,12 @@ pub fn build_tui_state_v4(
     s.system_lines.push("Kernel:    ${mf.kernel}")
     s.system_lines.push("CPU:       ${mf.cpu_model} (${mf.cpu_threads}T, epp=${mf.cpu_epp})")
     s.system_lines.push("sched_ext: ${mf.sched_ext_state} (${mf.sched_ext_ops})")
+    let scx_ld_s = if mf.scx_loader_active {
+        "${mf.scx_loader_scheduler} mode=${mf.scx_loader_mode} polkit=${if mf.scx_loader_polkit_ready { "ok" } else { "auth" }}"
+    } else {
+        "inactive"
+    }
+    s.system_lines.push("scx_ldr:   ${scx_ld_s}")
     s.system_lines.push("GPU:       ${mf.gpu_name} | pin=${mf.gpu_select_token} | rdna4=${mf.gpu_is_rdna4}")
     s.system_lines.push("Mesa:      ${mf.mesa_version} | Vulkan ${mf.vulkan_api_major}.${mf.vulkan_api_minor}")
     s.system_lines.push("Display:   ${mf.display_output} ${mf.display_width}x${mf.display_height}@${mf.display_hz}Hz | HDR=${mf.hdr_state} | VRR=${mf.vrr_state}")
@@ -577,7 +587,7 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
                                 let sel_badges = format_game_badges(item)
                                 v.divider()
                                 v.text("Badges: ${sel_badges}", .{ dim: true })
-                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [n]Min:${sap_core.minimal_toggle_label(t.minimal_mode)} [p]DxvkLL:${sap_core.dxvk_ll_toggle_label(t.dxvk_low_latency)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.mlfg_toggle_label(t.mlfg, item.row.has_anticheat != 0)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [w]Net:${sap_core.net_profile_label(t.net_profile)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
+                                v.text("Toggles: Wayland:NATIVE [h]HDR:${sap_core.hdr_mode_label(t.hdr_mode)} [H]MonHDR:${sap_core.monitor_hdr_switch_label(t.auto_hdr_switch)} [n]Min:${sap_core.minimal_toggle_label(t.minimal_mode)} [p]DxvkLL:${sap_core.dxvk_ll_toggle_label(t.dxvk_low_latency)} [u]FSR4:${sap_core.tri_label(t.fsr4)} [m]MLFG:${sap_core.mlfg_toggle_label(t.mlfg, item.row.has_anticheat != 0)} [x]LL:${sap_core.tri_label(t.low_latency)} [a]Spatial:${sap_core.tri_label(t.spatial_audio)} [w]Net:${sap_core.net_profile_label(t.net_profile)} [c]Sched:${sap_core.sched_mode_label(t.sched_mode)} [b]Safe:${sap_core.tri_label(t.safe_baseline)} [r]ClearRec", .{ bold: true })
                                 let explain = build_selected_explain_text(s)
                                 let elines = explain.split("\n")
                                 let elen = std.num.min(elines.len(), 8u64)
@@ -615,8 +625,8 @@ pub fn draw(s: TuiState, mut v: tui.View<Msg>) {
         }
         let footer = tr(
             s.lang,
-            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/n/p/u/m/x/a/w/b: Toggle | r: Clear | s: Sync | o: Online | N: Net | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
-            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/n/p/u/m/x/a/w/b: Опции | r: Сброс | s: Sync | o: Онлайн | N: Сеть | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
+            "1-4: Tabs | /: Fuzzy | j/k: Move | h/H/n/p/u/m/x/a/w/c/b: Toggle | r: Clear | s: Sync | o: Online | N: Net | u: Rules | f: Fix | e: Diag | L: EN/RU | D: Diff | Q: Quit",
+            "1-4: Вкладки | /: Поиск | j/k: Выбор | h/H/n/p/u/m/x/a/w/c/b: Опции | r: Сброс | s: Sync | o: Онлайн | N: Сеть | u: Правила | f: Fix | e: Диаг | L: EN/RU | D: Diff | Q: Выход",
         )
         v.text(if s.status_msg.is_empty() { footer } else { s.status_msg }, .{ dim: true })
     }
@@ -637,6 +647,7 @@ priv fn apply_profile_toggle(mut s: TuiState, which: str) -> tui.Action {
         "minimal" => s.games[idx].toggles.minimal_mode = sap_core.cycle_minimal(s.games[idx].toggles.minimal_mode)
         "spatial" => s.games[idx].toggles.spatial_audio = sap_core.cycle_tri(s.games[idx].toggles.spatial_audio)
         "net" => s.games[idx].toggles.net_profile = sap_core.cycle_net_profile(s.games[idx].toggles.net_profile)
+        "sched" => s.games[idx].toggles.sched_mode = sap_core.cycle_sched_mode(s.games[idx].toggles.sched_mode)
         "safe" => s.games[idx].toggles.safe_baseline = sap_core.cycle_tri(s.games[idx].toggles.safe_baseline)
         _ => ()
     }
@@ -719,6 +730,7 @@ pub fn update(mut s: TuiState, msg: Msg) -> tui.Action {
         .ToggleMinimal => apply_profile_toggle(mut s, "minimal")
         .ToggleSpatialAudio => apply_profile_toggle(mut s, "spatial")
         .CycleNetProfile => apply_profile_toggle(mut s, "net")
+        .CycleSchedMode => apply_profile_toggle(mut s, "sched")
         .ToggleSafeBaseline => apply_profile_toggle(mut s, "safe")
         .ClearSelectedRecovery => {
             let .Some(idx) = selected_game_pos(s) else {
@@ -859,6 +871,7 @@ pub fn on_event(mut s: TuiState, ev: terminal.Event) -> tui.Action {
         if tui.matches_chord(tui.chord('n', 0), ev) || tui.matches_chord(tui.chord('N', 0), ev) { return update(mut s, .ToggleMinimal) }
         if tui.matches_chord(tui.chord('a', 0), ev) || tui.matches_chord(tui.chord('A', 0), ev) { return update(mut s, .ToggleSpatialAudio) }
         if tui.matches_chord(tui.chord('w', 0), ev) || tui.matches_chord(tui.chord('W', 0), ev) { return update(mut s, .CycleNetProfile) }
+        if tui.matches_chord(tui.chord('c', 0), ev) || tui.matches_chord(tui.chord('C', 0), ev) { return update(mut s, .CycleSchedMode) }
         if tui.matches_chord(tui.chord('b', 0), ev) || tui.matches_chord(tui.chord('B', 0), ev) { return update(mut s, .ToggleSafeBaseline) }
         if tui.matches_chord(tui.chord('r', 0), ev) || tui.matches_chord(tui.chord('R', 0), ev) { return update(mut s, .ClearSelectedRecovery) }
     } else {

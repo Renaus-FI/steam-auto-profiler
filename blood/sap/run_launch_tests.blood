@@ -175,3 +175,20 @@ test "vdf migrate-to-sap: preserves balanced braces, -vulkan, unrelated LaunchOp
     let reparsed = sap_core.find_launch_option_spans(updated)
     assert reparsed.len() == 4
 }
+
+test "net scope slice and target cgroup handle Steam AppID, Non-Steam shortcut, VR, and umu fallback" {
+    assert sap_core.net_scope_slice_for_launch("393380", "competitive-fps", true) == "app-app393380.slice"
+    assert sap_core.net_scope_slice_for_launch("2468753751", "mmo-coop-extraction", true) == "app-app2468753751.slice"
+    assert sap_core.net_scope_slice_for_launch("3509505005", "vr-lan-stream", true) == "app-app3509505005.slice"
+    assert sap_core.net_scope_slice_for_launch("", "vr-lan-stream", true) == "app-sapnet_vr.slice"
+    assert sap_core.net_scope_slice_for_launch("393380", "competitive-fps", false) == "app-sapnet_fps.slice"
+    assert sap_core.net_scope_slice_for_launch("553850", "mmo-coop-extraction", false) == "app-sapnet_coop.slice"
+
+    let u_svc = "user@"
+    u_svc.push("1000.service")
+    let steam_l6 = "user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice/sap-game-393380-100-200.scope"
+    assert sap_core.resolve_net_scope_target_cgroup(steam_l6) == "user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice"
+
+    let sapnet_l6 = "user.slice/user-1000.slice/${u_svc}/app.slice/app-sapnet_fps.slice/sap-game-0-100-200.scope"
+    assert sap_core.resolve_net_scope_target_cgroup(sapnet_l6) == sapnet_l6
+}

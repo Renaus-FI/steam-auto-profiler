@@ -628,6 +628,9 @@ pub fn save_recovery_state_with_channel(
     recorded_channel: str,
     now_s: i64,
 ) needs { sql.Db } fails { sql.Error } {
+    if st.appid.trim().is_empty() {
+        return
+    }
     let stg: i64 = st.stage.to_i64()
     let mode_s = st.mode.as_str()
     let cr: i64 = st.consecutive_crashes.to_i64()

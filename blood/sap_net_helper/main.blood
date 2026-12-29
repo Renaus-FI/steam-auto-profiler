@@ -351,6 +351,18 @@ fn count_active_pids(sd: str, iface: str) -> u64 needs { std.sys.Fs } {
     count
 }
 
+fn cgroup_root_dir() -> str needs { std.sys.Env } {
+    if is_root() {
+        return "/sys/fs/cgroup"
+    }
+    std.sys.Env.var_non_empty("SAP_NET_CGROUP_ROOT") ?? "/sys/fs/cgroup"
+}
+
+fn cgroup_exists_live(cg_root: str, cg_rel: str) -> bool needs { std.sys.Fs } {
+    if cg_rel.is_empty() { return false }
+    std.sys.Fs.exists("${cg_root}/${cg_rel}") catch { _ => false }
+}
+
 fn load_sessions(sd: str, iface: str) -> Vec<sap_core.NetSessionEntry> needs { std.sys.Fs } {
     let out: Vec<sap_core.NetSessionEntry> = []
     let entries = std.sys.Fs.list(sd) catch { _ => return out }
@@ -363,7 +375,7 @@ fn load_sessions(sd: str, iface: str) -> Vec<sap_core.NetSessionEntry> needs { s
         let dscp = read_kv_field(txt, "dscp")
         let cg = read_kv_field(txt, "cgroup")
         if !sap_core.is_valid_net_dscp(dscp) || dscp == "none" { continue }
-        if !sap_core.is_valid_net_cgroup_rel(cg) { continue }
+        if !sap_core.is_valid_net_session_cgroup_rel(cg) { continue }
         if !sap_core.is_valid_net_profile_str(prof) { continue }
         out.push(sap_core.NetSessionEntry { pid: 0, profile: prof, dscp, cgroup: cg })
     }
@@ -404,23 +416,43 @@ fn discover_app_cgroups(needles: [str]) -> Vec<str> needs { std.sys.Fs } {
     out
 }
 
-fn build_ruleset_live(iface: str, sessions: [sap_core.NetSessionEntry]) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+fn build_ruleset_live(iface: str, sessions: [sap_core.NetSessionEntry], filter_missing: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let lans = live_lan_cidrs(iface)
+    let cg_root = cgroup_root_dir()
+    let live_sessions: Vec<sap_core.NetSessionEntry> = []
+    for i in 0..sessions.len() {
+        let s = sessions[i]
+        if !filter_missing || cgroup_exists_live(cg_root, s.cgroup) {
+            live_sessions.push(s.clone())
+        }
+    }
     let voice_needles = ["equibop", "discord", "vesktop", "teamspeak", "ts3client", "mumble"]
     let bulk_needles: Vec<str> = ["qbittorrent", "transmission", "deluged", "aria2c", "rclone", "rsync", "pacman", "paru", "yay"]
-    if !sessions.is_empty() {
+    if !live_sessions.is_empty() {
         bulk_needles.push("app-steam@autostart")
     }
-    let voice_cgs = discover_app_cgroups(voice_needles)
-    let bulk_cgs = discover_app_cgroups(bulk_needles.view_of())
-    sap_core.emit_sap_nft_ruleset(iface, lans.view_of(), sessions, voice_cgs.view_of(), bulk_cgs.view_of())
+    let voice_raw = discover_app_cgroups(voice_needles)
+    let bulk_raw = discover_app_cgroups(bulk_needles.view_of())
+    let voice_cgs: Vec<str> = []
+    for i in 0..voice_raw.len() {
+        if !filter_missing || cgroup_exists_live(cg_root, voice_raw[i]) {
+            voice_cgs.push(voice_raw[i].clone())
+        }
+    }
+    let bulk_cgs: Vec<str> = []
+    for i in 0..bulk_raw.len() {
+        if !filter_missing || cgroup_exists_live(cg_root, bulk_raw[i]) {
+            bulk_cgs.push(bulk_raw[i].clone())
+        }
+    }
+    sap_core.emit_sap_nft_ruleset(iface, lans.view_of(), live_sessions.view_of(), voice_cgs.view_of(), bulk_cgs.view_of())
 }
 
 fn apply_nft_live(iface: str, sessions: [sap_core.NetSessionEntry], dry_run: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
     if resolve_tool("nft") is .None {
         return
     }
-    let ruleset = build_ruleset_live(iface, sessions)
+    let ruleset = build_ruleset_live(iface, sessions, !dry_run)
     if dry_run {
         write_out(ruleset)
         return
@@ -602,7 +634,7 @@ fn do_apply(sd: str, cfg: sap_core.NetHelperArgs) -> u8 needs { std.sys.Fs, std.
         }
         write_out("--- nft inet ${sap_core.NET_HELPER_NFT_TABLE} ---\n")
         let empty_s: Vec<sap_core.NetSessionEntry> = []
-        write_out(build_ruleset_live(cfg.iface, empty_s.view_of()))
+        write_out(build_ruleset_live(cfg.iface, empty_s.view_of(), false))
         return 0
     }
     let prev_q = root_qdisc(cfg.iface)

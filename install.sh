@@ -257,6 +257,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+ExecCondition=/bin/sh -c '! pgrep -x "wineserver|reaper|gamescope" >/dev/null'
 ExecStart=$TARGET_DIR/sap db sync --online
 Nice=10
 IOSchedulingClass=idle
@@ -286,6 +287,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+ExecCondition=/bin/sh -c '! pgrep -x "wineserver|reaper|gamescope" >/dev/null'
 ExecStart=$TARGET_DIR/sap net probe --quick --skip-if-gaming
 Nice=10
 IOSchedulingClass=idle
@@ -339,6 +341,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
+ExecCondition=/bin/sh -c '! pgrep -x "wineserver|reaper|gamescope" >/dev/null'
 ExecStart=$TARGET_DIR/steam-auto-proton-update --check
 Nice=10
 IOSchedulingClass=idle

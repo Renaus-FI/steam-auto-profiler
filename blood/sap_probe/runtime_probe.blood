@@ -878,6 +878,32 @@ priv fn scan_dir_rec(root: str, rel: str, depth: u64, max_depth: u64, mut out: V
     }
 }
 
+priv fn strip_trailing_slashes(path: str) -> str {
+    let s = path.trim().replace("\"", "")
+    while s.len() > 1 && s.ends_with("/") {
+        s = s[0..(s.len() - 1)].clone()
+    }
+    s
+}
+
+/// Guard against recursively scanning broad ancestor directories (e.g. `$HOME`, `/`,
+/// `/opt`, or Steam's root) when a Non-Steam shortcut sets a generic `StartDir`.
+priv fn is_unsafe_shortcut_scan_dir(dir: str, steam_root: str) -> bool {
+    let norm = strip_trailing_slashes(dir)
+    if norm.is_empty() {
+        return true
+    }
+    match norm {
+        "/" | "/home" | "/opt" | "/usr" | "/var" | "/tmp" => return true
+        _ => ()
+    }
+    let sr = strip_trailing_slashes(steam_root)
+    if !sr.is_empty() && (norm == sr || sr.starts_with("${norm}/")) {
+        return true
+    }
+    false
+}
+
 /// Discover all installed Steam games + Non-Steam shortcuts (read-only).
 pub fn probe_all_games(
     reg: sap_core.RulesRegistry,
@@ -925,8 +951,8 @@ pub fn probe_all_games(
         let entries = sap_core.parse_shortcuts_vdf_binary(bytes.view_of())
         for si in 0..entries.len() {
             let sc = entries[si]
-            let files = if !sc.start_dir.is_empty() {
-                let cleaned = sc.start_dir.replace("\"", "")
+            let cleaned = strip_trailing_slashes(sc.start_dir)
+            let files = if !is_unsafe_shortcut_scan_dir(cleaned, steam_root) {
                 scan_game_files(cleaned, 4)
             } else {
                 []
@@ -935,7 +961,7 @@ pub fn probe_all_games(
             let sc_vr = low_opts.contains("vr-run") || low_opts.contains(" -vr") || low_opts.contains(" --vr")
             let gf = sap_core.classify_game_from_files(reg, sc.appid, sc.app_name, files.view_of(), sc.launch_options, sc_vr)
             gf.is_non_steam = true
-            gf.install_dir = sc.start_dir.replace("\"", "")
+            gf.install_dir = cleaned
             out.push(gf)
         }
     }
@@ -1361,4 +1387,64 @@ pub fn probe_perf_audit(paths: HostPaths, mf: sap_core.MachineFacts) -> Vec<Perf
     })
 
     items
+}
+
+test "is_unsafe_shortcut_scan_dir blocks broad ancestors and Steam root parent" {
+    let steam_root = "/tmp/mock-home/.local/share/Steam"
+    assert is_unsafe_shortcut_scan_dir("", steam_root)
+    assert is_unsafe_shortcut_scan_dir("/", steam_root)
+    assert is_unsafe_shortcut_scan_dir("/home", steam_root)
+    assert is_unsafe_shortcut_scan_dir("\"/tmp/mock-home\"", steam_root)
+    assert is_unsafe_shortcut_scan_dir("/tmp/mock-home/", steam_root)
+    assert is_unsafe_shortcut_scan_dir(steam_root, steam_root)
+    assert !is_unsafe_shortcut_scan_dir("/tmp/mock-home/Games/MyGame", steam_root)
+}
+
+test "probe_all_games does not scan $HOME VR files for shortcut with StartDir=$HOME" {
+    provide { std.sys.MemFs } {
+        let fake_home = "/tmp/sap-sc-home"
+        let steam_root = "${fake_home}/.local/share/Steam"
+        std.sys.Fs.make_dir_all("${steam_root}/config")?
+        std.sys.Fs.make_dir_all("${steam_root}/userdata/1001/config")?
+        std.sys.Fs.make_dir_all("${fake_home}/Games/VRTitle")?
+        std.sys.write_text("${fake_home}/Games/VRTitle/openvr_api.dll", "vr")?
+
+        let sc_bytes = std.bytes.Bytes.new()
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("shortcuts")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("0")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("AppName")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("Chivalry 2")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("Exe")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("\"/opt/MissingLauncher/run\"")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("StartDir")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("\"${fake_home}\"")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("LaunchOptions")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x08)
+        sc_bytes.push_byte(0x08)
+        sc_bytes.push_byte(0x08)
+        std.sys.Fs.write("${steam_root}/userdata/1001/config/shortcuts.vdf", std.bytes.Bytes.into_vec(move sc_bytes))?
+
+        let games = probe_all_games(sap_core.default_rules(), steam_root)
+        assert games.len() == 1
+        assert games[0].name == "Chivalry 2"
+        assert !games[0].is_vr
+        assert games[0].game_class != .Vr
+    }
 }

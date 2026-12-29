@@ -78,6 +78,141 @@ pub fn normalize_cgroup_rel(raw: str) -> Option<str> {
     }
 }
 
+priv fn is_all_ascii_digits(s: str) -> bool {
+    let b: [u8] = s
+    if b.is_empty() { return false }
+    for i in 0..b.len() {
+        if !is_ascii_digit(b[i]) { return false }
+    }
+    true
+}
+
+priv fn is_nonzero_digits(s: str) -> bool {
+    let b: [u8] = s
+    if b.is_empty() || b.len() > 12 { return false }
+    let has_nz = false
+    for i in 0..b.len() {
+        if !is_ascii_digit(b[i]) { return false }
+        if b[i] != '0' { has_nz = true }
+    }
+    has_nz
+}
+
+priv fn is_valid_sapnet_slice_name(seg: str) -> bool {
+    match seg {
+        "app-sapnet_fps.slice" | "app-sapnet_coop.slice"
+        | "app-sapnet_vr.slice" | "app-sapnet_gen.slice" => true
+        _ => false
+    }
+}
+
+priv fn is_valid_steam_app_slice_name(seg: str) -> bool {
+    if !seg.starts_with("app-app") || !seg.ends_with(".slice") || seg.len() <= 13 {
+        return false
+    }
+    let mid = seg[7..(seg.len() - 6)]
+    is_nonzero_digits(mid)
+}
+
+priv fn is_valid_sap_scope_name(seg: str) -> bool {
+    let prefix_len: u64 = if seg.starts_with("sap-game-") {
+        9
+    } else if seg.starts_with("sap-vr-") {
+        7
+    } else {
+        return false
+    }
+    if !seg.ends_with(".scope") || seg.len() <= prefix_len + 6 {
+        return false
+    }
+    let mid: [u8] = seg[prefix_len..(seg.len() - 6)]
+    for i in 0..mid.len() {
+        let c = mid[i]
+        let ok = is_ascii_alnum(c) || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// Strict allowlist for SAP-managed game session cgroupv2 paths.
+/// Permits level-5 `app-app<digits>.slice` (parent shared with Steam's `steam-launch-wrapper`
+/// scope) and optional level-6 `sap-(game|vr)-*.scope` under `app-app<digits>.slice` or
+/// `app-sapnet_(fps|coop|vr|gen).slice`. Rejects arbitrary user/system slices and UID mismatches.
+pub fn is_valid_net_session_cgroup_rel(cg: str) -> bool {
+    if !is_valid_net_cgroup_rel(cg) {
+        return false
+    }
+    let parts = cg.split("/")
+    if parts.len() != 5 && parts.len() != 6 {
+        return false
+    }
+    if parts[0] != "user.slice" || parts[3] != "app.slice" {
+        return false
+    }
+    let u_slice = parts[1]
+    let u_svc = parts[2]
+    if !u_slice.starts_with("user-") || !u_slice.ends_with(".slice") || u_slice.len() <= 11 {
+        return false
+    }
+    if !u_svc.starts_with("user@") || !u_svc.ends_with(".service") || u_svc.len() <= 13 {
+        return false
+    }
+    let uid1 = u_slice[5..(u_slice.len() - 6)]
+    let uid2 = u_svc[5..(u_svc.len() - 8)]
+    if !is_all_ascii_digits(uid1) || uid1 != uid2 {
+        return false
+    }
+    if !is_valid_steam_app_slice_name(parts[4]) && !is_valid_sapnet_slice_name(parts[4]) {
+        return false
+    }
+    if parts.len() == 6 && !is_valid_sap_scope_name(parts[5]) {
+        return false
+    }
+    true
+}
+
+/// Normalize and strictly validate a game session cgroupv2 path.
+pub fn normalize_session_cgroup_rel(raw: str) -> Option<str> {
+    let .Some(s) = normalize_cgroup_rel(raw) else { return .None }
+    if is_valid_net_session_cgroup_rel(s) {
+        .Some(s)
+    } else {
+        .None
+    }
+}
+
+/// Select the systemd user slice for a SAP-launched game scope.
+/// Numeric Steam / shortcut AppIDs join `app-app<APPID>.slice` so `steam-launch-wrapper`
+/// child scopes remain under the same level-5 parent cgroup.
+pub fn net_scope_slice_for_launch(appid: str, net_profile: str, use_steam_app_slice: bool) -> str {
+    if use_steam_app_slice && is_nonzero_digits(appid) {
+        return "app-app${appid}.slice"
+    }
+    let slice_tag = match net_profile {
+        "competitive-fps" => "fps"
+        "mmo-coop-extraction" => "coop"
+        "vr-lan-stream" => "vr"
+        _ => "gen"
+    }
+    "app-sapnet_${slice_tag}.slice"
+}
+
+/// Resolve the cgroupv2 path registered with `sap-net-boost on`.
+/// Promotes level-6 scopes inside `app-app<APPID>.slice` to their level-5 parent slice
+/// so Steam's sibling `app-steam-app<APPID>-<PID>.scope` stays matched.
+pub fn resolve_net_scope_target_cgroup(self_cg: str) -> str {
+    let .Some(norm) = normalize_cgroup_rel(self_cg) else { return "" }
+    let parts = norm.split("/")
+    if parts.len() == 6
+        && parts[0] == "user.slice"
+        && parts[3] == "app.slice"
+        && is_valid_steam_app_slice_name(parts[4])
+    {
+        return "${parts[0]}/${parts[1]}/${parts[2]}/${parts[3]}/${parts[4]}"
+    }
+    norm
+}
+
 /// Allowed SAP Net Engine game profile names.
 pub fn is_valid_net_profile_str(p: str) -> bool {
     match p {
@@ -259,7 +394,7 @@ pub fn parse_net_helper_args(args: [str]) -> Result<NetHelperArgs, str> {
             "--cgroup" => {
                 if i + 1 >= args.len() { return .Err("missing value for --cgroup") }
                 i += 1
-                let .Some(cg) = normalize_cgroup_rel(args[i]) else {
+                let .Some(cg) = normalize_session_cgroup_rel(args[i]) else {
                     return .Err("invalid cgroup path: '${args[i]}'")
                 }
                 out.cgroup = cg
@@ -421,7 +556,7 @@ pub fn emit_sap_nft_ruleset(
     for i in 0..sessions.len() {
         let s = sessions[i]
         if !is_valid_net_dscp(s.dscp) || s.dscp == "none" { continue }
-        if !is_valid_net_cgroup_rel(s.cgroup) { continue }
+        if !is_valid_net_session_cgroup_rel(s.cgroup) { continue }
         if !is_valid_net_profile_str(s.profile) { continue }
         has_game_cg = true
         let depth = cgroup_path_depth(s.cgroup)

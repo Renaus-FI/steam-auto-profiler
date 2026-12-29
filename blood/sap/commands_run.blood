@@ -434,16 +434,19 @@ priv fn execute_run_with_context(
         && (sap_probe.find_in_path("systemd-run", paths.path_env) is .Some(_))
     {
         let self_sap = (try std.sys.Process.self_path()).ok() ?? "sap"
-        let slice_tag = match plan.net_profile {
-            "competitive-fps" => "fps"
-            "mmo-coop-extraction" => "coop"
-            "vr-lan-stream" => "vr"
-            _ => "gen"
+        let has_steam_wrapper = for ci in 0..parsed.cmd_args.len() {
+            if parsed.cmd_args[ci].contains("steam-launch-wrapper") || parsed.cmd_args[ci].contains("/reaper") || parsed.cmd_args[ci] == "reaper" {
+                break true
+            }
+        } else {
+            false
         }
+        let use_steam_slice = gf.launcher_client != "umu" || has_steam_wrapper
+        let slice_name = sap_core.net_scope_slice_for_launch(plan.appid, plan.net_profile, use_steam_slice)
         let unit_id = "sap-game-${if plan.appid.is_empty() { "0" } else { plan.appid }}-${now_epoch_u64()}-${self_pid_str()}-${std.perf.now_ns() % 1000000}"
         let scoped: Vec<str> = [
             "systemd-run", "--user", "--scope",
-            "--slice=app-sapnet_${slice_tag}.slice",
+            "--slice=${slice_name}",
             "--unit=${unit_id}", "--quiet", "--",
             self_sap, "_net-scope-exec",
             "--profile", plan.net_profile.clone(),
@@ -527,7 +530,7 @@ priv fn execute_run_with_context(
                 plan.policy_time_us.to_i64(), elapsed_secs.to_i64(),
                 exit_code.to_i64(), crashed, reason, next_rec.stage.to_i64(), now_s,
             )
-            if crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes || next_rec.channel_fallback != rec.channel_fallback {
+            if !plan.appid.is_empty() && (crashed || next_rec.stage != rec.stage || next_rec.consecutive_crashes != rec.consecutive_crashes || next_rec.channel_fallback != rec.channel_fallback) {
                 let _ = try sap_db.save_recovery_state(next_rec, now_s)
                 sap_db.invalidate_warm_cache(paths.db_path)
             }
@@ -655,10 +658,18 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
         && (sap_probe.find_in_path("systemd-run", paths.path_env) is .Some(_))
     {
         let self_sap = (try std.sys.Process.self_path()).ok() ?? "sap"
+        let vr_appid = sap_core.normalize_appid(std.sys.Env.var("SteamAppId") ?? "")
+        if vr_appid.is_empty() {
+            vr_appid = sap_core.normalize_appid(std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? "")
+        }
+        if vr_appid.is_empty() {
+            vr_appid = extract_appid_from_cmd_args(vr_parsed.cmd_args.view_of())
+        }
+        let vr_slice = sap_core.net_scope_slice_for_launch(vr_appid, "vr-lan-stream", true)
         let vr_unit_id = "sap-vr-${now_epoch_u64()}-${self_pid_str()}-${std.perf.now_ns() % 1000000}"
         let scoped: Vec<str> = [
             "systemd-run", "--user", "--scope",
-            "--slice=app-sapnet_vr.slice",
+            "--slice=${vr_slice}",
             "--unit=${vr_unit_id}", "--quiet", "--",
             self_sap, "_net-scope-exec",
             "--profile", "vr-lan-stream",

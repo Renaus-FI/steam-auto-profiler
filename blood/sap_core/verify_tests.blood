@@ -1137,6 +1137,8 @@ enum NhAct {
     StaticCakePreserved
     StalePidReaped
     LanExemptAlwaysEmitted
+    SteamAppSliceLevel5Emitted
+    RejectDisallowedSessionCgroup
 }
 
 @derive(Copy)
@@ -1145,6 +1147,8 @@ struct NetHelperPrivilegeModel {
     plant_early_teardown_bug: bool = false
     plant_static_cake_clobber: bool = false
     plant_missing_lan_exempt: bool = false
+    plant_level6_escape_bug: bool = false
+    plant_disallowed_slice_bug: bool = false
 }
 
 impl verify.Named<NhAct> for NetHelperPrivilegeModel {
@@ -1158,6 +1162,8 @@ impl verify.Named<NhAct> for NetHelperPrivilegeModel {
             .StaticCakePreserved => "static_cake_preserved"
             .StalePidReaped => "stale_pid_reaped"
             .LanExemptAlwaysEmitted => "lan_exempt_always_emitted"
+            .SteamAppSliceLevel5Emitted => "steam_app_slice_level5"
+            .RejectDisallowedSessionCgroup => "reject_disallowed_session_cgroup"
         }
     }
 }
@@ -1174,6 +1180,8 @@ impl verify.Model<u8, NhAct> for NetHelperPrivilegeModel {
             out.push(.StaticCakePreserved)
             out.push(.StalePidReaped)
             out.push(.LanExemptAlwaysEmitted)
+            out.push(.SteamAppSliceLevel5Emitted)
+            out.push(.RejectDisallowedSessionCgroup)
         }
     }
     fn step(_m: Self, _s: u8, a: NhAct) -> Option<u8> {
@@ -1186,6 +1194,8 @@ impl verify.Model<u8, NhAct> for NetHelperPrivilegeModel {
             .StaticCakePreserved => .Some(6u8)
             .StalePidReaped => .Some(7u8)
             .LanExemptAlwaysEmitted => .Some(8u8)
+            .SteamAppSliceLevel5Emitted => .Some(9u8)
+            .RejectDisallowedSessionCgroup => .Some(10u8)
         }
     }
     fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
@@ -1254,8 +1264,10 @@ impl verify.Model<u8, NhAct> for NetHelperPrivilegeModel {
                 }
             }
             8u8 => {
+                let u_svc = "user@"
+                u_svc.push("1000.service")
                 let rs = emit_sap_nft_ruleset("eth0", [], [
-                    NetSessionEntry { pid: 100, profile: "competitive-fps", dscp: "ef", cgroup: "user.slice/sap.scope" },
+                    NetSessionEntry { pid: 100, profile: "competitive-fps", dscp: "ef", cgroup: "user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice" },
                 ], [], [])
                 if m.plant_missing_lan_exempt {
                     rs = "table inet sap_net_qos {}"
@@ -1270,6 +1282,52 @@ impl verify.Model<u8, NhAct> for NetHelperPrivilegeModel {
                     broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("lan_exempt_missing")))
                 }
             }
+            9u8 => {
+                let u_svc = "user@"
+                u_svc.push("1000.service")
+                let sl_steam = net_scope_slice_for_launch("393380", "competitive-fps", true)
+                let sl_sc = net_scope_slice_for_launch("2468753751", "mmo-coop-extraction", true)
+                let sl_empty = net_scope_slice_for_launch("", "competitive-fps", true)
+                let sl_umu = net_scope_slice_for_launch("393380", "competitive-fps", false)
+                let raw_l6 = "user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice/sap-game-393380-1.scope"
+                let resolved = if m.plant_level6_escape_bug {
+                    raw_l6
+                } else {
+                    resolve_net_scope_target_cgroup(raw_l6)
+                }
+                let expected_l5 = "user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice"
+                let rs = emit_sap_nft_ruleset("eth0", [], [
+                    NetSessionEntry { pid: 100, profile: "competitive-fps", dscp: "ef", cgroup: resolved.clone() },
+                ], [], [])
+                if sl_steam != "app-app393380.slice"
+                    || sl_sc != "app-app2468753751.slice"
+                    || sl_empty != "app-sapnet_fps.slice"
+                    || sl_umu != "app-sapnet_fps.slice"
+                    || resolved != expected_l5
+                    || !rs.contains("socket cgroupv2 level 5 \"${expected_l5}\"")
+                {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("steam_level5_slice_broken")))
+                }
+            }
+            10u8 => {
+                let u_svc = "user@"
+                u_svc.push("1000.service")
+                let u_bad = "user@"
+                u_bad.push("0.service")
+                let ok_l5 = is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice")
+                let ok_sc = is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice/app-app2468753751.slice")
+                let ok_l6 = is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice/app-sapnet_fps.slice/sap-game-0-1.scope")
+                let bad_any = normalize_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice/app-firefox.slice").is_some()
+                    || is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice")
+                    || is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice/app-app0.slice")
+                    || is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_svc}/app.slice/app-sapnet_evil.slice")
+                    || is_valid_net_session_cgroup_rel("user.slice/user-1000.slice/${u_bad}/app.slice/app-app393380.slice")
+                    || is_valid_net_session_cgroup_rel("system.slice/sshd.service")
+                    || normalize_session_cgroup_rel("../escape").is_some()
+                if !ok_l5 || !ok_sc || !ok_l6 || bad_any || m.plant_disallowed_slice_bug {
+                    broken.push(verify.FailureId.invariant("net_helper", verify.FailureKind.Custom("disallowed_session_slice_accepted")))
+                }
+            }
             _ => ()
         }
     }
@@ -1281,11 +1339,15 @@ test "verify: sap-net-boost privilege boundary, refcount, static-cake, and lan_e
     let m_tear = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_early_teardown_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
     let m_cake = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_static_cake_clobber: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
     let m_lan = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_missing_lan_exempt: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_l5 = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_level6_escape_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
+    let m_slice = verify.spec<NetHelperPrivilegeModel, u8, NhAct>(NetHelperPrivilegeModel { plant_disallowed_slice_bug: true }).try_explore(.{ name: "net_helper", deadlock: false }).verdict
     verify.assert_all_break([
         verify.breaks("planted_traversal_accept", m_trav, op: .Some("net_helper"), kind: .Some(.Custom("path_traversal_accepted"))),
         verify.breaks("planted_early_refcount_teardown", m_tear, op: .Some("net_helper"), kind: .Some(.Custom("premature_refcount_teardown"))),
         verify.breaks("planted_static_cake_clobber", m_cake, op: .Some("net_helper"), kind: .Some(.Custom("static_cake_clobbered"))),
         verify.breaks("planted_missing_lan_exempt", m_lan, op: .Some("net_helper"), kind: .Some(.Custom("lan_exempt_missing"))),
+        verify.breaks("planted_level6_escape", m_l5, op: .Some("net_helper"), kind: .Some(.Custom("steam_level5_slice_broken"))),
+        verify.breaks("planted_disallowed_slice", m_slice, op: .Some("net_helper"), kind: .Some(.Custom("disallowed_session_slice_accepted"))),
     ])
 }
 

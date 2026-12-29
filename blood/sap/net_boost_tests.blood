@@ -147,25 +147,44 @@ test "net-boost: v4.2 cgroupv2 nftables DSCP, apply --dry-run, and invalid arg g
         let _ = try std.sys.write_text(mock_nft, "#!/bin/sh\necho \"nft $*\" >> \"${log_file}\"\ncat >> \"${log_file}\"\n")
         t_chmod_exec(mock_nft)
 
-        // Invalid profile / dscp / cgroup rejected cleanly with exit 2.
+        // Invalid profile / dscp / cgroup / disallowed slices rejected cleanly with exit 2.
+        let u_svc = "user@"
+        u_svc.push("1000.service")
+        let u_bad = "user@"
+        u_bad.push("0.service")
+        let app_pfx = "user.slice/user-1000.slice/${u_svc}/app.slice"
         assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--profile", "bogus"], .Some(env.clone()))) == 2
         assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--dscp", "cs4"], .Some(env.clone()))) == 2
         assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--cgroup", "../escape"], .Some(env.clone()))) == 2
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--cgroup", "${app_pfx}/app-firefox.slice"], .Some(env.clone()))) == 2
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--cgroup", app_pfx.clone()], .Some(env.clone()))) == 2
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--cgroup", "${app_pfx}/app-app0.slice"], .Some(env.clone()))) == 2
+        assert t_exit_code(t_run_proc(net, ["on", "--iface", "lo", "--cgroup", "user.slice/user-1000.slice/${u_bad}/app.slice/app-app393380.slice"], .Some(env.clone()))) == 2
 
-        // Dry-run session prints isolated inet sap_net_qos with cgroupv2 match & AF41/EF.
+        // Dry-run session prints isolated inet sap_net_qos with level-6 SAP scope & AF41.
         let r_dry_on = t_run_proc(net, [
             "on", "--iface", "lo", "--pid", pid.clone(),
             "--profile", "mmo-coop-extraction", "--dscp", "af41",
-            "--cgroup", "user.slice/user-1000.slice/sap-test.scope", "--dry-run",
+            "--cgroup", "${app_pfx}/app-sapnet_coop.slice/sap-game-553850-1.scope", "--dry-run",
         ], .Some(env.clone()))
         assert t_exit_code(r_dry_on) == 0
         assert r_dry_on.stdout.contains("table inet sap_net_qos")
         assert r_dry_on.stdout.contains("set lan_exempt")
         assert r_dry_on.stdout.contains("auto-merge")
         assert r_dry_on.stdout.contains("ip daddr @lan_exempt return")
-        assert r_dry_on.stdout.contains("socket cgroupv2 level 3")
+        assert r_dry_on.stdout.contains("socket cgroupv2 level 6")
         assert r_dry_on.stdout.contains("ip dscp set af41")
         assert r_dry_on.stdout.contains("priority mangle + 10")
+
+        // Dry-run Steam level-5 app-app<APPID>.slice emits exact level-5 match for sibling scopes.
+        let r_dry_l5 = t_run_proc(net, [
+            "on", "--iface", "lo", "--pid", pid.clone(),
+            "--profile", "competitive-fps", "--dscp", "ef",
+            "--cgroup", "${app_pfx}/app-app393380.slice", "--dry-run",
+        ], .Some(env.clone()))
+        assert t_exit_code(r_dry_l5) == 0
+        assert r_dry_l5.stdout.contains("socket cgroupv2 level 5 \"${app_pfx}/app-app393380.slice\"")
+        assert r_dry_l5.stdout.contains("ip dscp set ef")
 
         // Apply --dry-run generates HTB 1:10 LAN bypass + 1:20 CAKE + LAN-exempted IFB ingress.
         let r_apply = t_run_proc(net, [
@@ -188,14 +207,20 @@ test "net-boost: v4.2 cgroupv2 nftables DSCP, apply --dry-run, and invalid arg g
         assert r_apply.stdout.contains("action ctinfo dscp 0x3f 0x80 pipe action mirred egress redirect dev ifb0")
 
         // Live mocked on/off writes and deletes inet sap_net_qos cleanly.
+        let cg_root = "${td.path()}/cgroup"
+        let cg_fps = "${app_pfx}/app-app393380.slice"
+        std.sys.Fs.make_dir_all("${cg_root}/${cg_fps}")?
+        let env_live = env.clone()
+        env_live.push("SAP_NET_CGROUP_ROOT=${cg_root}")
         assert t_exit_code(t_run_proc(net, [
             "on", "--iface", "lo", "--pid", pid.clone(),
             "--profile", "competitive-fps", "--dscp", "ef",
-            "--cgroup", "user.slice/user-1000.slice/sap-fps.scope",
-        ], .Some(env.clone()))) == 0
-        assert t_exit_code(t_run_proc(net, ["off", "--iface", "lo", "--pid", pid], .Some(env))) == 0
+            "--cgroup", cg_fps.clone(),
+        ], .Some(env_live.clone()))) == 0
+        assert t_exit_code(t_run_proc(net, ["off", "--iface", "lo", "--pid", pid], .Some(env_live))) == 0
         let log_txt = std.sys.Fs.read_text(log_file)?
         assert log_txt.contains("table inet sap_net_qos")
+        assert log_txt.contains("socket cgroupv2 level 5 \"${cg_fps}\"")
         assert log_txt.contains("ip dscp set ef")
         assert log_txt.contains("delete table inet sap_net_qos")
     }
@@ -231,35 +256,48 @@ test "net-boost: native binary JSON status, multi-session refcount, stale PID re
         assert (jc.bool_or("static_cake", false)?)
         assert (jc.u64_or("active_sessions", 99)?) == 0
 
-        // 2. Inject a stale dead PID file and verify auto-reaping on `on`.
+        // 2. Inject a stale dead PID file and verify auto-reaping on `on`, plus missing-cgroup resilience.
+        let cg_root = "${td.path()}/cgroup"
+        let u_svc = "user@"
+        u_svc.push("1000.service")
+        let cg_a = "user.slice/user-1000.slice/${u_svc}/app.slice/app-app393380.slice"
+        let cg_missing = "user.slice/user-1000.slice/${u_svc}/app.slice/app-sapnet_coop.slice/sap-game-553850-missing.scope"
+        std.sys.Fs.make_dir_all("${cg_root}/${cg_a}")?
+        let env_cg = env.clone()
+        env_cg.push("SAP_NET_CGROUP_ROOT=${cg_root}")
+
         std.sys.Fs.make_dir_all(state_dir)?
         std.sys.write_text("${state_dir}/lo.9999999.pid", "9999999\n")?
-        std.sys.write_text("${state_dir}/lo.9999999.session", "profile=competitive-fps\ndscp=ef\ncgroup=user.slice/stale.scope\n")?
+        std.sys.write_text("${state_dir}/lo.9999999.session", "profile=competitive-fps\ndscp=ef\ncgroup=${cg_a}\n")?
 
         assert t_exit_code(t_run_proc(native_bin, [
             "on", "--iface", "lo", "--pid", pid1.clone(),
             "--profile", "competitive-fps", "--dscp", "ef",
-            "--cgroup", "user.slice/user-1000.slice/sap-a.scope",
-        ], .Some(env.clone()))) == 0
+            "--cgroup", cg_a.clone(),
+        ], .Some(env_cg.clone()))) == 0
         assert !(std.sys.Fs.exists("${state_dir}/lo.9999999.pid")?)
 
-        // 3. Second session keeps table alive when first session exits.
+        // 3. Second session with missing cgroup dir keeps table alive, emits cg_a, and omits cg_missing.
         assert t_exit_code(t_run_proc(native_bin, [
             "on", "--iface", "lo", "--pid", pid2.clone(),
             "--profile", "mmo-coop-extraction", "--dscp", "af41",
-            "--cgroup", "user.slice/user-1000.slice/sap-b.scope",
-        ], .Some(env.clone()))) == 0
-        let r_s2 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+            "--cgroup", cg_missing.clone(),
+        ], .Some(env_cg.clone()))) == 0
+        let r_s2 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env_cg.clone()))
         assert ((std.json.Cursor.new(r_s2.stdout)).u64_or("active_sessions", 0)?) == 2
 
-        assert t_exit_code(t_run_proc(native_bin, ["off", "--iface", "lo", "--pid", pid1], .Some(env.clone()))) == 0
-        let r_s1 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+        let mid_on_log = std.sys.Fs.read_text(log_file)?
+        assert mid_on_log.contains(cg_a)
+        assert !mid_on_log.contains(cg_missing)
+
+        assert t_exit_code(t_run_proc(native_bin, ["off", "--iface", "lo", "--pid", pid1], .Some(env_cg.clone()))) == 0
+        let r_s1 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env_cg.clone()))
         assert ((std.json.Cursor.new(r_s1.stdout)).u64_or("active_sessions", 0)?) == 1
         let mid_log = std.sys.Fs.read_text(log_file)?
         assert !mid_log.contains("nft delete table inet sap_net_qos")
 
-        assert t_exit_code(t_run_proc(native_bin, ["off", "--iface", "lo", "--pid", pid2], .Some(env.clone()))) == 0
-        let r_s0 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env.clone()))
+        assert t_exit_code(t_run_proc(native_bin, ["off", "--iface", "lo", "--pid", pid2], .Some(env_cg.clone()))) == 0
+        let r_s0 = t_run_proc(native_bin, ["status", "--iface", "lo", "--json"], .Some(env_cg.clone()))
         assert ((std.json.Cursor.new(r_s0.stdout)).u64_or("active_sessions", 99)?) == 0
         let end_log = std.sys.Fs.read_text(log_file)?
         assert end_log.contains("nft delete table inet sap_net_qos")

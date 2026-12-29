@@ -434,3 +434,13 @@ test "v4.3 migration: pre-v4.3 bench_runs and recovery_states upgrade idempotent
         assert r2 is .Some(rr) && rr.channel_fallback == "stable-slr" && rr.recorded_channel == "llvm-slr"
     }
 }
+
+test "save_recovery_state ignores empty or whitespace-only appid" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        save_recovery_state(sap_core.RecoveryState { appid: "", stage: 1, mode: .SafeLayers, consecutive_crashes: 1 }, 100)?
+        save_recovery_state(sap_core.RecoveryState { appid: "   ", stage: 1, mode: .SafeLayers, consecutive_crashes: 1 }, 100)?
+        let rows = list_recovery_states()?
+        assert rows.is_empty()
+    }
+}

@@ -441,10 +441,10 @@ pub fn cmd_net_scope_exec(paths: sap_probe.HostPaths, args: [str]) -> u8 needs {
         return 2
     }
     let pid = self_pid_str()
-    let cg = self_cgroup_rel()
+    let cg = sap_core.resolve_net_scope_target_cgroup(self_cgroup_rel())
     let (helper, is_sys) = find_net_boost_helper(paths)
     let activated = false
-    if is_sys && !pid.is_empty() && pid != "0" && !cg.is_empty() && dscp != "none" {
+    if is_sys && !pid.is_empty() && pid != "0" && !cg.is_empty() && sap_core.is_valid_net_session_cgroup_rel(cg) && dscp != "none" {
         let cmd = std.sys.command("sudo")
         for tok in ["-n", helper.clone(), "on", "--pid", pid.clone(), "--profile", prof, "--dscp", dscp, "--cgroup", cg] {
             std.sys.arg(mut cmd, tok)

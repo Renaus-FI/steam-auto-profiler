@@ -306,6 +306,19 @@ priv fn check_unwrapped_shortcuts(mut rep: AuditReport, paths: HostPaths, reg: s
             for si in 0..scs.len() {
                 let sc = scs[si]
                 if sap_core.vec_has_str(ignored.view_of(), sc.appid) { continue }
+                let exe_clean = sc.exe.trim().replace("\"", "")
+                if exe_clean.starts_with("/") && !(std.sys.Fs.exists(exe_clean) catch { _ => true }) {
+                    unwrapped_nonsteam += 1
+                    push_finding(
+                        mut rep,
+                        "shortcut",
+                        "INFO",
+                        "Non-Steam/umu ${sc.appid} (${sc.app_name})",
+                        "Target executable missing ('${exe_clean}')",
+                        "Remove stale shortcut in Steam or reinstall launcher (close Steam first)",
+                    )
+                    continue
+                }
                 if !is_sap_wrapped(sc.launch_options) {
                     unwrapped_nonsteam += 1
                     push_finding(
@@ -419,6 +432,37 @@ test "audit_probe flags stale compat tool, conflicting env.d, orphan state, dead
         std.sys.write_text("${cfg}/environment.d/99-gaming.conf", "PROTON_ENABLE_WAYLAND=0\nENABLE_HDR_WSI=1\nMESA_SHADER_CACHE_MAX_SIZE=100G\n")?
         std.sys.write_text("${state}/steam-auto-profiler/recovery-1091500.state", "stage=1")?
         std.sys.write_text("${state}/steam-auto-profiler/scx-sessions/999999.mode", "gaming")?
+        let sc_bytes = std.bytes.Bytes.new()
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("shortcuts")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("0")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("AppName")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("DeadLauncher")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("Exe")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("\"/opt/MissingLauncher/launcher\"")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("StartDir")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("\"${home}\"")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x01)
+        sc_bytes.push_str("LaunchOptions")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_str("")
+        sc_bytes.push_byte(0x00)
+        sc_bytes.push_byte(0x08)
+        sc_bytes.push_byte(0x08)
+        sc_bytes.push_byte(0x08)
+        std.sys.Fs.write("${steam}/userdata/1001/config/shortcuts.vdf", std.bytes.Bytes.into_vec(move sc_bytes))?
 
         let paths = HostPaths {
             home: home.clone(), config_home: cfg, data_home: "${home}/.local/share",
@@ -440,6 +484,7 @@ test "audit_probe flags stale compat tool, conflicting env.d, orphan state, dead
         let saw_rec: bool = false
         let saw_lock: bool = false
         let saw_sc: bool = false
+        let saw_missing_exe: bool = false
         for i in 0..rep.findings.len() {
             let f = rep.findings[i]
             if f.category == "compat-tool" && f.severity == "WARN" && f.detail.contains("proton-missing-old") { saw_compat = true }
@@ -447,7 +492,8 @@ test "audit_probe flags stale compat tool, conflicting env.d, orphan state, dead
             if f.category == "recovery-file" && f.severity == "WARN" && f.item.contains("recovery-1091500.state") { saw_rec = true }
             if f.category == "stale-session-lock" && f.severity == "WARN" { saw_lock = true }
             if f.category == "shortcut" && f.severity == "INFO" && f.item.contains("1091500") { saw_sc = true }
+            if f.category == "shortcut" && f.severity == "INFO" && f.item.contains("DeadLauncher") && f.detail.contains("Target executable missing") { saw_missing_exe = true }
         }
-        assert saw_compat && saw_env && saw_rec && saw_lock && saw_sc
+        assert saw_compat && saw_env && saw_rec && saw_lock && saw_sc && saw_missing_exe
     }
 }

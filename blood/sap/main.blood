@@ -1,6 +1,6 @@
 namespace sap
 
-/// Unified multi-call native entrypoint for SAP v4.2.0 — Steam Auto-Profiler (100% Pure Blood).
+/// Unified multi-call native entrypoint for SAP v4.3.0 — Steam Auto-Profiler (100% Pure Blood).
 /// Strictly catches and formats all errors at the CLI boundary.
 /// Warm `run` invocations finish without initializing std.tasks.PoolTasks or touching Vulkan/wgpu.
 pub fn main() -> u8 {

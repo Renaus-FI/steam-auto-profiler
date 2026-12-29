@@ -19,3 +19,4 @@ complete -c steam-net-boost -l framing -x -a 'docsis pppoe-ptm ethernet fiber' -
 complete -c steam-net-boost -l ack-filter -x -a 'auto on off' -d 'ACK filter mode'
 complete -c steam-net-boost -l lan-rate -x -d 'Unthrottled HTB 1:10 LAN ceiling in Mbit'
 complete -c steam-net-boost -l dry-run -d 'Print plan without mutating host state'
+complete -c steam-net-boost -l json -d 'Emit structured JSON output (for status)'

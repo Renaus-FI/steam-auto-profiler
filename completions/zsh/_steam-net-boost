@@ -25,6 +25,7 @@ _steam_net_boost() {
         '--ack-filter[ACK filter mode]:mode:(auto on off)' \
         '--lan-rate[Unthrottled HTB 1:10 LAN ceiling in Mbit]:mbit:' \
         '--dry-run[Print plan without mutating host state]' \
+        '--json[Emit structured JSON output (for status)]' \
         '1:mode:->mode'
 
     if [[ $state == mode ]]; then

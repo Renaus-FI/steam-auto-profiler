@@ -11,13 +11,15 @@ _sap() {
         'stats:Launch telemetry, median overhead, and recent diffs'
         'recovery:Inspect and reset crash-recovery tiers'
         'doctor:HDR/LACT/OpenAL/catalog drift audit and repair'
-        'bench:SIMD MangoHud CSV A/B comparator, arm/run & Welch t-test'
+        'audit:Read-only Steam/env/lock hygiene and AMD_USERQ audit'
+        'bench:SIMD MangoHud CSV A/B comparator, arm/run, Welch & regress'
         'clean-shaders:Safe Mesa/RADV shader cache cleaner'
         'clean-prefixes:Read-only compatdata/shadercache orphan audit'
         'net:Auto bufferbloat profiler and cgroupv2 DSCP QoS engine'
         'rules:Schema-validated upstream rules overlay (update)'
         'profiles:Audit and safely migrate legacy profile keys'
         'sync:Span-accurate VDF LaunchOptions sync and migration'
+        'proton:Channel tracking (stable-slr|llvm-slr|nightly) and builds'
         'proton-update:Proton-CachyOS tracker (host curl/gh + sha512sum)'
         'ui:Native Vulkan GUI (sap-gui) with sap tui fallback'
         'tui:Native Blood terminal UI (EN + RU)'
@@ -89,7 +91,7 @@ _sap() {
                 '--dry-run[Preview A/B run without executing]' \
                 '--all[Cancel all armed sessions]' \
                 '--limit[Limit history rows]:limit:(10 25 50)' \
-                '*:arm, status, cancel, run, compare, history, or CSV:_files -g "*.csv"'
+                '*:arm, bisect, status, cancel, run, compare, history, regress, or CSV:_files -g "*.csv"'
             ;;
         rules)
             _arguments -s \
@@ -123,6 +125,18 @@ _sap() {
                 '--apply[Apply calibrated plan via sudo -n steam-net-boost]' \
                 '--dry-run[Print plan without mutating host state]' \
                 '--no-ifb[Keep egress-only CAKE without IFB ingress]' \
+                '--json[Output JSON]'
+            ;;
+        audit)
+            _arguments -s \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--json[Output JSON]'
+            ;;
+        proton)
+            _arguments -s \
+                '1:action:(list channel update audit)' \
+                '(-h --help)'{-h,--help}'[Show help message]' \
+                '--dry-run[Preview channel switch without writing]' \
                 '--json[Output JSON]'
             ;;
         doctor)

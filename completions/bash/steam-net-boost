@@ -9,7 +9,7 @@ _steam_net_boost_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     subcmds="on off status apply rollback"
-    opts="-h --help --iface --pid --profile --dscp --cgroup --wan-up --wan-down --rtt --framing --ack-filter --lan-rate --dry-run"
+    opts="-h --help --iface --pid --profile --dscp --cgroup --wan-up --wan-down --rtt --framing --ack-filter --lan-rate --dry-run --json"
 
     if (( COMP_CWORD == 1 )); then
         if [[ "$cur" == -* ]]; then

@@ -14,14 +14,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Detect pinned Blood version
         id: pin
         shell: bash
         run: |
           set -euo pipefail
-          PINNED="$(grep -oE '0\.[0-9]+\.[0-9]+' blood/workspace.blood | head -n1 || true)"
+          PINNED="$(awk -F'"' '/^[[:space:]]*toolchain:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"/ { print $2; exit }' blood/workspace.blood)"
           if [[ -z "$PINNED" ]]; then
             echo "Could not detect pinned Blood version in blood/workspace.blood" >&2
             exit 1
@@ -65,14 +65,19 @@ jobs:
 
           Checklist:
           - [ ] Review \`UPGRADE.md\` and \`api-diff.txt\`
-          - [ ] Bump pins in \`blood/workspace.blood\`, \`package.blood\`, and CI/release workflows
+          - [ ] Bump \`toolchain\` in \`blood/workspace.blood\`, \`BLOOD_VERSION\` / \`BLOOD_SHA256\` in \`.github/workflows/{ci,release}.yml\`, and refresh \`blood/package.lock\`
           - [ ] Run \`blood rewrite\` and audit silent semantic changes
-          - [ ] Verify \`./scripts/check.sh\`, \`blood lint\`, and \`ldd build/sap\`
+          - [ ] Verify \`./scripts/check.sh\`, \`blood lint\`, and \`ldd build/sap\` & \`build/sap-net-boost\`
           EOF
           )
 
           if [[ -n "$EXISTING" ]]; then
-            gh issue comment "$EXISTING" --body "$BODY"
+            EXISTING_TEXT="$(gh issue view "$EXISTING" --json body,comments --jq '[.body // "", (.comments[]?.body // "")] | join("\n")')"
+            if grep -Fq -- "**${TAG}**" <<< "$EXISTING_TEXT"; then
+              echo "Tracking issue #${EXISTING} already mentions ${TAG}; skipping duplicate comment."
+            else
+              gh issue comment "$EXISTING" --body "$BODY"
+            fi
           else
             gh issue create --title "$TITLE" --label "dependencies" --body "$BODY" || gh issue create --title "$TITLE" --body "$BODY"
           fi

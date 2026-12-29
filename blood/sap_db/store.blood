@@ -276,6 +276,8 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
             }
         }
         if !r_rows.is_empty() {
+            let cf_val = if r_rows.cell(0, 8) is .Some(v) { v.as_str() ?? "" } else { "" }
+            let rc_val = if r_rows.cell(0, 9) is .Some(v) { v.as_str() ?? "" } else { "" }
             recovery = sap_core.RecoveryState {
                 appid: cell_str(r_rows, 0)
                 stage: std.num.clamp(cell_i64(r_rows, 1), 0i64, 3i64).to_u8()
@@ -285,6 +287,8 @@ priv fn read_warm_bundle_from_db(mut db: bsqlite.Database, appid: str) -> Option
                 recorded_proton_version: cell_str(r_rows, 5)
                 recorded_mesa_version: cell_str(r_rows, 6)
                 recorded_epoch: std.num.max(cell_i64(r_rows, 7), 0i64).to_u64()
+                channel_fallback: cf_val
+                recorded_channel: rc_val
             }
         }
     }
@@ -603,6 +607,8 @@ pub fn load_recovery_state(appid: str) -> sap_core.RecoveryState needs { sql.Db 
             recorded_proton_version: r.recorded_proton_version
             recorded_mesa_version: r.recorded_mesa_version
             recorded_epoch: std.num.max(r.recorded_epoch, 0i64).to_u64()
+            channel_fallback: r.channel_fallback
+            recorded_channel: r.recorded_channel
         }
     }
 }
@@ -651,7 +657,7 @@ pub fn save_recovery_state_with_channel(
 }
 
 pub fn save_recovery_state(st: sap_core.RecoveryState, now_s: i64) needs { sql.Db } fails { sql.Error } {
-    save_recovery_state_with_channel(st, "", "", now_s)?
+    save_recovery_state_with_channel(st, st.channel_fallback, st.recorded_channel, now_s)?
 }
 
 pub fn delete_recovery_state(appid: str) needs { sql.Db } fails { sql.Error } {

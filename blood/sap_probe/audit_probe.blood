@@ -1,0 +1,453 @@
+namespace sap_probe
+
+// Strictly read-only environment & Steam hygiene auditor plus cutting-edge RDNA 4 / Mesa readiness.
+
+@derive(Show, std.Json)
+pub struct AuditFinding {
+    pub category: str = ""
+    pub severity: str = "INFO"
+    pub item: str = ""
+    pub detail: str = ""
+    pub hint: str = ""
+}
+
+@derive(Show, std.Json)
+pub struct ReadinessInfo {
+    pub kernel: str = ""
+    pub mesa_version: str = ""
+    pub amd_userq_driver: bool = false
+    pub amd_userq_kernel_param: bool = false
+    pub amd_userq_policy: str = "opt-in-only"
+    pub vk_descriptor_heap: bool = false
+}
+
+@derive(Show, std.Json)
+pub struct AuditReport {
+    pub warnings: u64 = 0
+    pub infos: u64 = 0
+    pub findings: Vec<AuditFinding> = []
+    pub readiness: ReadinessInfo = ReadinessInfo {}
+}
+
+priv fn push_finding(mut rep: AuditReport, category: str, severity: str, item: str, detail: str, hint: str) {
+    if severity == "WARN" { rep.warnings += 1 }
+    else if severity == "INFO" { rep.infos += 1 }
+    rep.findings.push(AuditFinding {
+        category: category.clone()
+        severity: severity.clone()
+        item: item.clone()
+        detail: detail.clone()
+        hint: hint.clone()
+    })
+}
+
+priv fn is_known_builtin_compat_tool(name: str) -> bool {
+    let low = sap_core.to_ascii_lower(name.trim())
+    low == "proton_experimental"
+        || low == "proton_hotfix"
+        || low == "proton_7"
+        || low == "proton_8"
+        || low == "proton_9"
+        || low == "proton_10"
+        || low == "proton_11"
+        || low.starts_with("proton_")
+        || low.starts_with("steamlinuxruntime")
+        || low == "sniper"
+        || low == "soldier"
+        || low == "scout"
+        || low == "legacyruntime"
+}
+
+priv fn collect_installed_compat_tools(steam_root: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let dirs: Vec<str> = ["/usr/share/steam/compatibilitytools.d"]
+    if !steam_root.is_empty() {
+        dirs.push("${steam_root}/compatibilitytools.d")
+    }
+    for di in 0..dirs.len() {
+        let entries = std.sys.Fs.list(dirs[di]) catch { _ => continue }
+        for ei in 0..entries.len() {
+            let nm = entries[ei].name
+            if nm.starts_with(".") { continue }
+            sap_core.vec_push_unique(mut out, nm.clone())
+        }
+    }
+    out
+}
+
+priv fn is_conflicting_env_d_key(key: str) -> bool {
+    if key == "MESA_DISK_CACHE_SINGLE_FILE"
+        || key.starts_with("MESA_SHADER_CACHE_")
+        || key == "VRR_MINUS_MARGIN"
+        || key == "AUTO_HDR_SWITCH"
+        || key.starts_with("WAYLANDDRV_")
+    {
+        return false
+    }
+    key.starts_with("DXVK_")
+        || key.starts_with("VKD3D_")
+        || key.starts_with("RADV_")
+        || key.starts_with("PROTON_")
+        || key == "ENABLE_HDR_WSI"
+        || key == "AMD_USERQ"
+        || key == "MESA_VK_DEVICE_SELECT"
+}
+
+priv fn is_sap_wrapped(launch_opts: str) -> bool {
+    let low = sap_core.to_ascii_lower(launch_opts)
+    low.contains("sap run")
+        || low.contains("steam-auto-run")
+        || low.contains("sap vr")
+        || low.contains("vr-run")
+}
+
+priv fn extract_numeric_pid_stem(name: str) -> Option<str> {
+    let stem = if name.ends_with(".mode") && name.len() > 5 {
+        name[0..(name.len() - 5)].clone()
+    } else if name.ends_with(".pid") && name.len() > 4 {
+        name[0..(name.len() - 4)].clone()
+    } else {
+        name.clone()
+    }
+    let b: [u8] = stem
+    if b.is_empty() { return .None }
+    for i in 0..b.len() {
+        if b[i] < '0' || b[i] > '9' { return .None }
+    }
+    .Some(stem)
+}
+
+priv fn check_stale_compat_mappings(mut rep: AuditReport, steam_root: str) needs { std.sys.Fs } {
+    if steam_root.is_empty() { return }
+    let cfg_path = "${steam_root}/config/config.vdf"
+    let txt = std.sys.Fs.read_text(cfg_path) catch { _ => return }
+    if txt.is_empty() { return }
+    let installed = collect_installed_compat_tools(steam_root)
+    let maps = sap_core.parse_compat_tool_mapping(txt)
+    let bad: u64 = 0
+    for i in 0..maps.len() {
+        let entry = maps[i]
+        let tool = entry.tool_name.trim()
+        if tool.is_empty() { continue }
+        if is_known_builtin_compat_tool(tool) || sap_core.vec_has_str(installed.view_of(), tool) {
+            continue
+        }
+        bad += 1
+        push_finding(
+            mut rep,
+            "compat-tool",
+            "WARN",
+            "AppID ${entry.appid}",
+            "CompatToolMapping points to missing tool '${tool}'",
+            "Update compatibility tool in Steam Properties (close Steam before editing config.vdf)",
+        )
+    }
+    if bad == 0 {
+        push_finding(
+            mut rep,
+            "compat-tool",
+            "OK",
+            "config.vdf",
+            "All ${maps.len()} CompatToolMapping entry/entries resolve cleanly",
+            "",
+        )
+    }
+}
+
+priv fn check_environment_d_conflicts(mut rep: AuditReport, config_home: str) needs { std.sys.Fs } {
+    let dir = "${config_home}/environment.d"
+    let files = std.sys.Fs.list(dir) catch { _ => [] }
+    let hits: u64 = 0
+    for fi in 0..files.len() {
+        let nm = files[fi].name
+        if !nm.ends_with(".conf") { continue }
+        let path = "${dir}/${nm}"
+        let txt = std.sys.Fs.read_text(path) catch { _ => continue }
+        let lines = txt.split("\n")
+        for raw in move lines {
+            let l = raw.trim()
+            if l.is_empty() || l.starts_with("#") { continue }
+            let eq = l.find("=") catch { _ => continue }
+            let key = l[0..eq].trim()
+            if key.starts_with("export ") {
+                key = key[7..key.len()].trim()
+            }
+            if is_conflicting_env_d_key(key) {
+                hits += 1
+                push_finding(
+                    mut rep,
+                    "environment.d",
+                    "WARN",
+                    "${nm}:${key}",
+                    "Global env var may override SAP per-game policy",
+                    "Remove or comment out ${key} in ${nm} unless intentionally forced globally",
+                )
+            }
+        }
+    }
+    if hits == 0 {
+        push_finding(
+            mut rep,
+            "environment.d",
+            "OK",
+            "environment.d",
+            "No conflicting global gaming env vars found",
+            "",
+        )
+    }
+}
+
+priv fn check_stale_state_and_locks(mut rep: AuditReport, state_home: str) needs { std.sys.Fs } {
+    let sap_state = "${state_home}/steam-auto-profiler"
+    let entries = std.sys.Fs.list(sap_state) catch { _ => [] }
+    let found_rec: u64 = 0
+    for i in 0..entries.len() {
+        let nm = entries[i].name
+        if nm.starts_with("recovery-") && nm.contains(".state") {
+            found_rec += 1
+            let is_bak = nm.contains(".bak.")
+            let sev = if is_bak { "INFO" } else { "WARN" }
+            let det = if is_bak {
+                "Legacy recovery backup file left from older SAP version"
+            } else {
+                "Orphaned legacy recovery state file (v4+ stores recovery in machine.db)"
+            }
+            push_finding(mut rep, "recovery-file", sev, nm, det, "Safe to inspect and remove manually when no game is running")
+        }
+    }
+    let dead_locks: u64 = 0
+    let session_dirs = [
+        "${sap_state}/scx-sessions",
+        "/run/steam-net-boost/sessions",
+    ]
+    for di in 0..session_dirs.len() {
+        let sdir = session_dirs[di]
+        let sfiles = std.sys.Fs.list(sdir) catch { _ => continue }
+        for si in 0..sfiles.len() {
+            let nm = sfiles[si].name
+            if nm.starts_with(".") { continue }
+            let .Some(pid) = extract_numeric_pid_stem(nm) else { continue }
+            if !(std.sys.Fs.exists("/proc/${pid}") catch { _ => true }) {
+                dead_locks += 1
+                push_finding(
+                    mut rep,
+                    "stale-session-lock",
+                    "WARN",
+                    "${sdir}/${nm}",
+                    "Session lock references dead PID ${pid}",
+                    "Automatically reaped on next SAP launch / net-boost status",
+                )
+            }
+        }
+    }
+    if found_rec == 0 && dead_locks == 0 {
+        push_finding(mut rep, "recovery-file", "OK", "state", "No orphaned recovery state files or dead session locks", "")
+    }
+}
+
+priv fn check_unwrapped_shortcuts(mut rep: AuditReport, paths: HostPaths, reg: sap_core.RulesRegistry, steam_root: str) needs { std.sys.Fs } {
+    if steam_root.is_empty() { return }
+    let ignored: Vec<str> = []
+    for ii in 0..reg.ignored_appids.len() {
+        sap_core.vec_push_unique(mut ignored, reg.ignored_appids[ii].clone())
+    }
+    let ign_txt = std.sys.Fs.read_text("${paths.config_home}/steam-auto-profiler/ignore_appids.txt") catch { _ => "" }
+    let ilines = ign_txt.split("\n")
+    for raw in move ilines {
+        let l = raw.trim()
+        if l.is_empty() || l.starts_with("#") { continue }
+        let aid = sap_core.normalize_appid(l)
+        if !aid.is_empty() { sap_core.vec_push_unique(mut ignored, aid) }
+    }
+
+    let games = probe_all_games(reg, steam_root)
+    let tool_ids: Vec<str> = ["250820"]
+    for gi in 0..games.len() {
+        if games[gi].is_tool_or_2d {
+            sap_core.vec_push_unique(mut tool_ids, games[gi].appid.clone())
+        }
+    }
+    let ud_dir = "${steam_root}/userdata"
+    let users = std.sys.Fs.list(ud_dir) catch { _ => [] }
+    let unwrapped_steam: u64 = 0
+    let unwrapped_nonsteam: u64 = 0
+    for ui in 0..users.len() {
+        let uname = users[ui].name
+        let lc_path = "${ud_dir}/${uname}/config/localconfig.vdf"
+        if std.sys.Fs.exists(lc_path) catch { _ => false } {
+            let txt = std.sys.Fs.read_text(lc_path) catch { _ => "" }
+            let spans = sap_core.find_launch_option_spans(txt)
+            let span_map: Map<str, str> = Map.new<str, str>()
+            for si in 0..spans.len() {
+                span_map.insert(spans[si].appid.clone(), spans[si].current_value.clone())
+            }
+            for gi in 0..games.len() {
+                let g = games[gi]
+                if g.is_non_steam || g.is_tool_or_2d { continue }
+                if sap_core.vec_has_str(ignored.view_of(), g.appid) || sap_core.vec_has_str(tool_ids.view_of(), g.appid) { continue }
+                let lo = span_map.lookup(g.appid) ?? ""
+                if !is_sap_wrapped(lo) {
+                    unwrapped_steam += 1
+                    push_finding(
+                        mut rep,
+                        "shortcut",
+                        "INFO",
+                        "Steam ${g.appid} (${g.name})",
+                        "LaunchOptions missing 'sap run' / 'sap vr' wrapper",
+                        "Preview with 'sap sync --dry-run' or migrate with 'sap sync --migrate-to-sap'",
+                    )
+                }
+            }
+        }
+        let sc_path = "${ud_dir}/${uname}/config/shortcuts.vdf"
+        if std.sys.Fs.exists(sc_path) catch { _ => false } {
+            let bytes = std.sys.Fs.read(sc_path) catch { _ => [] }
+            let scs = sap_core.parse_shortcuts_vdf_binary(bytes.view_of())
+            for si in 0..scs.len() {
+                let sc = scs[si]
+                if sap_core.vec_has_str(ignored.view_of(), sc.appid) { continue }
+                if !is_sap_wrapped(sc.launch_options) {
+                    unwrapped_nonsteam += 1
+                    push_finding(
+                        mut rep,
+                        "shortcut",
+                        "INFO",
+                        "Non-Steam/umu ${sc.appid} (${sc.app_name})",
+                        "Shortcut LaunchOptions missing 'sap run' / 'vr-run' wrapper",
+                        "Add 'sap run %command%' in Steam Shortcut Properties (close Steam first)",
+                    )
+                }
+            }
+        }
+    }
+    if unwrapped_steam == 0 && unwrapped_nonsteam == 0 {
+        push_finding(mut rep, "shortcut", "OK", "shortcuts", "All scanned Steam and Non-Steam/umu shortcuts are wrapped with SAP", "")
+    }
+}
+
+priv fn check_rdna4_readiness(mut rep: AuditReport, mf: sap_core.MachineFacts) needs { std.sys.Fs } {
+    let userq_drv = mf.radv_has_amd_userq
+    if !userq_drv {
+        let caps = probe_radv_elf("/usr/lib/libvulkan_radeon.so", "/usr/lib32/libvulkan_radeon.so")
+        userq_drv = caps.has_amd_userq
+    }
+    let userq_kparam = (std.sys.Fs.exists("/sys/module/amdgpu/parameters/user_queue") catch { _ => false })
+        || (std.sys.Fs.exists("/sys/module/amdgpu/parameters/amdgpu_userq") catch { _ => false })
+    rep.readiness = ReadinessInfo {
+        kernel: mf.kernel.clone()
+        mesa_version: mf.mesa_version.clone()
+        amd_userq_driver: userq_drv
+        amd_userq_kernel_param: userq_kparam
+        amd_userq_policy: "opt-in-only"
+        vk_descriptor_heap: mf.vk_has_descriptor_heap
+    }
+    push_finding(
+        mut rep,
+        "readiness",
+        "OK",
+        "AMD_USERQ",
+        "driver_symbol=${userq_drv} kernel_param=${userq_kparam} policy=opt-in-only",
+        "Never auto-forced by SAP while experimental upstream; opt in per game only for testing",
+    )
+    push_finding(
+        mut rep,
+        "readiness",
+        if mf.vk_has_descriptor_heap { "OK" } else { "INFO" },
+        "VK_EXT_descriptor_heap",
+        "supported=${mf.vk_has_descriptor_heap} mesa=${mf.mesa_version}",
+        if mf.vk_has_descriptor_heap { "" } else { "Upgrade Mesa/RADV for VK_EXT_descriptor_heap support" },
+    )
+}
+
+/// Run all 5 strictly read-only environment & hygiene audits.
+pub fn run_environment_audit(
+    paths: HostPaths,
+    reg: sap_core.RulesRegistry,
+    mf: sap_core.MachineFacts,
+) -> AuditReport needs { std.sys.Fs } {
+    let rep = AuditReport {}
+    let roots = find_steam_roots(paths.home, paths.data_home)
+    let steam_root = if roots.len() > 0 { roots[0].clone() } else { "" }
+    check_stale_compat_mappings(mut rep, steam_root)
+    check_environment_d_conflicts(mut rep, paths.config_home)
+    check_stale_state_and_locks(mut rep, paths.state_home)
+    check_unwrapped_shortcuts(mut rep, paths, reg, steam_root)
+    check_rdna4_readiness(mut rep, mf)
+    rep
+}
+
+test "audit_probe flags stale compat tool, conflicting env.d, orphan state, dead lock, unwrapped shortcut, and keeps AMD_USERQ opt-in" {
+    provide { std.sys.MemFs } {
+        let home = "/tmp/sap-audit-home"
+        let steam = "${home}/.local/share/Steam"
+        let cfg = "${home}/.config"
+        let state = "${home}/.local/state"
+        std.sys.Fs.make_dir_all("${steam}/config")?
+        std.sys.Fs.make_dir_all("${steam}/steamapps")?
+        std.sys.Fs.make_dir_all("${steam}/compatibilitytools.d/proton-installed")?
+        std.sys.Fs.make_dir_all("${steam}/userdata/1001/config")?
+        std.sys.Fs.make_dir_all("${cfg}/environment.d")?
+        std.sys.Fs.make_dir_all("${state}/steam-auto-profiler/scx-sessions")?
+
+        std.sys.write_text("${steam}/config/config.vdf", """
+"InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"CompatToolMapping"
+				{
+					"1091500"
+					{
+						"name"		"proton-missing-old"
+					}
+					"548430"
+					{
+						"name"		"proton-installed"
+					}
+				}
+			}
+		}
+	}
+}
+""")?
+        std.sys.write_text("${steam}/steamapps/appmanifest_1091500.acf", "\"AppState\"\n{\n\"appid\" \"1091500\"\n\"name\" \"SampleGame\"\n\"installdir\" \"Sample\"\n}\n")?
+        std.sys.write_text("${steam}/userdata/1001/config/localconfig.vdf", "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"apps\"\n{\n\"1091500\"\n{\n\"LaunchOptions\" \"\"\n}\n}\n}\n}\n}\n}\n")?
+        std.sys.write_text("${cfg}/environment.d/99-gaming.conf", "PROTON_ENABLE_WAYLAND=0\nENABLE_HDR_WSI=1\nMESA_SHADER_CACHE_MAX_SIZE=100G\n")?
+        std.sys.write_text("${state}/steam-auto-profiler/recovery-1091500.state", "stage=1")?
+        std.sys.write_text("${state}/steam-auto-profiler/scx-sessions/999999.mode", "gaming")?
+
+        let paths = HostPaths {
+            home: home.clone(), config_home: cfg, data_home: "${home}/.local/share",
+            state_home: state, cache_home: "${home}/.cache", runtime_dir: "",
+            path_env: "/usr/bin", db_path: "${state}/steam-auto-profiler/machine.db",
+            rules_path: "", upstream_rules_path: "", local_rules_path: "",
+        }
+        let mf = sap_core.MachineFacts {
+            kernel: "7.4.0-test", mesa_version: "27.0-git",
+            radv_has_amd_userq: true, vk_has_descriptor_heap: true,
+        }
+        let rep = run_environment_audit(paths, sap_core.default_rules(), mf)
+        assert rep.warnings >= 4
+        assert rep.readiness.amd_userq_policy == "opt-in-only"
+        assert rep.readiness.amd_userq_driver
+        assert rep.readiness.vk_descriptor_heap
+        let saw_compat: bool = false
+        let saw_env: bool = false
+        let saw_rec: bool = false
+        let saw_lock: bool = false
+        let saw_sc: bool = false
+        for i in 0..rep.findings.len() {
+            let f = rep.findings[i]
+            if f.category == "compat-tool" && f.severity == "WARN" && f.detail.contains("proton-missing-old") { saw_compat = true }
+            if f.category == "environment.d" && f.severity == "WARN" && f.item.contains("ENABLE_HDR_WSI") { saw_env = true }
+            if f.category == "recovery-file" && f.severity == "WARN" && f.item.contains("recovery-1091500.state") { saw_rec = true }
+            if f.category == "stale-session-lock" && f.severity == "WARN" { saw_lock = true }
+            if f.category == "shortcut" && f.severity == "INFO" && f.item.contains("1091500") { saw_sc = true }
+        }
+        assert saw_compat && saw_env && saw_rec && saw_lock && saw_sc
+    }
+}

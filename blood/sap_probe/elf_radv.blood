@@ -11,6 +11,7 @@ pub struct RadvElfCaps {
     pub perftest_common: Vec<str> = []
     pub debug_common: Vec<str> = []
     pub has_transfer_queue_driconf: bool = false
+    pub has_amd_userq: bool = false
     pub ok_64: bool = false
     pub ok_32: bool = false
 }
@@ -107,6 +108,13 @@ pub fn scan_radv_elf_bytes(data: [u8]) -> (Vec<str>, Vec<str>, Vec<str>, bool) {
     (exp_out, perf_out, dbg_out, has_tq_driconf)
 }
 
+/// Detect whether Mesa libvulkan_radeon.so references the experimental `AMD_USERQ` env knob.
+/// Informational only — SAP keeps `AMD_USERQ` strictly opt-in.
+pub fn elf_has_amd_userq(data: [u8]) -> bool {
+    let needle: [u8] = "AMD_USERQ"
+    simd_find_slice(data, needle, 0) is .Some(_)
+}
+
 priv fn intersect_vecs(a: [str], b: [str]) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0..a.len() {
@@ -118,20 +126,31 @@ priv fn intersect_vecs(a: [str], b: [str]) -> Vec<str> {
 }
 
 /// Zero-copy ELF scan via `std.sys.Fs.mmap_ro_os`, falling back seamlessly to `std.sys.Fs.read`.
-pub fn scan_radv_elf_file(path: str) -> Option<(Vec<str>, Vec<str>, Vec<str>, bool)> needs { std.sys.Fs } {
+pub fn scan_radv_elf_file_full(path: str) -> Option<(Vec<str>, Vec<str>, Vec<str>, bool, bool)> needs { std.sys.Fs } {
     if (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))) is .Ok(rm) {
         let len = rm.len()
         if len > 0 {
-            let res = scan_radv_elf_bytes(rm.view_of())
+            let (e, p, d, tq) = scan_radv_elf_bytes(rm.view_of())
+            let uq = elf_has_amd_userq(rm.view_of())
             let _ = try std.ReadMap.close(move rm)
-            return .Some(res)
+            return .Some((e, p, d, tq, uq))
         }
         let _ = try std.ReadMap.close(move rm)
         return .None
     }
     let data = std.sys.Fs.read(path) catch { _ => return .None }
     if data.len() > 0 {
-        .Some(scan_radv_elf_bytes(data.view_of()))
+        let (e, p, d, tq) = scan_radv_elf_bytes(data.view_of())
+        let uq = elf_has_amd_userq(data.view_of())
+        .Some((e, p, d, tq, uq))
+    } else {
+        .None
+    }
+}
+
+pub fn scan_radv_elf_file(path: str) -> Option<(Vec<str>, Vec<str>, Vec<str>, bool)> needs { std.sys.Fs } {
+    if scan_radv_elf_file_full(path) is .Some((e, p, d, tq, _)) {
+        .Some((e, p, d, tq))
     } else {
         .None
     }
@@ -144,13 +163,15 @@ pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.F
     let perf64: Vec<str> = []
     let dbg64: Vec<str> = []
     let tq64: bool = false
+    let uq64: bool = false
 
-    if scan_radv_elf_file(path64) is .Some(r64) {
-        let (e64, p64, d64, t64) = r64
+    if scan_radv_elf_file_full(path64) is .Some(r64) {
+        let (e64, p64, d64, t64, u64_f) = r64
         exp64 = e64
         perf64 = p64
         dbg64 = d64
         tq64 = t64
+        uq64 = u64_f
         caps.ok_64 = true
     }
 
@@ -158,13 +179,15 @@ pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.F
     let perf32: Vec<str> = []
     let dbg32: Vec<str> = []
     let tq32: bool = false
+    let uq32: bool = false
 
-    if scan_radv_elf_file(path32) is .Some(r32) {
-        let (e32, p32, d32, t32) = r32
+    if scan_radv_elf_file_full(path32) is .Some(r32) {
+        let (e32, p32, d32, t32, u32_f) = r32
         exp32 = e32
         perf32 = p32
         dbg32 = d32
         tq32 = t32
+        uq32 = u32_f
         caps.ok_32 = true
     }
 
@@ -173,11 +196,13 @@ pub fn probe_radv_elf(path64: str, path32: str) -> RadvElfCaps needs { std.sys.F
         caps.perftest_common = intersect_vecs(perf64.view_of(), perf32.view_of())
         caps.debug_common = intersect_vecs(dbg64.view_of(), dbg32.view_of())
         caps.has_transfer_queue_driconf = tq64 && tq32
+        caps.has_amd_userq = uq64 || uq32
     } else if caps.ok_64 {
         caps.experimental_common = exp64.clone()
         caps.perftest_common = perf64.clone()
         caps.debug_common = dbg64.clone()
         caps.has_transfer_queue_driconf = tq64
+        caps.has_amd_userq = uq64
     }
     caps.experimental_64 = exp64
     caps.experimental_32 = exp32
@@ -204,6 +229,8 @@ test "elf_radv scans synthetic ELF bytes using SIMD" {
         b.push_byte(0)
         b.push_str("radv_enable_transfer_queue")
         b.push_byte(0)
+        b.push_str("AMD_USERQ")
+        b.push_byte(0)
         let bytes = std.bytes.Bytes.into_vec(move b)
         std.sys.Fs.make_dir_all("/usr/lib")?
         std.sys.Fs.make_dir_all("/usr/lib32")?
@@ -216,5 +243,6 @@ test "elf_radv scans synthetic ELF bytes using SIMD" {
         assert sap_core.vec_has_str(caps.perftest_common.view_of(), "localbos")
         assert sap_core.vec_has_str(caps.debug_common.view_of(), "noheap")
         assert caps.has_transfer_queue_driconf
+        assert caps.has_amd_userq
     }
 }

@@ -12,7 +12,7 @@ pub fn recovery_should_expire(
     current_mesa_version: str,
     now_epoch: u64,
 ) -> bool {
-    if st.stage == 0 && st.consecutive_crashes == 0 {
+    if st.stage == 0 && st.consecutive_crashes == 0 && st.channel_fallback.is_empty() {
         return false
     }
     if !st.recorded_proton_version.is_empty()
@@ -52,15 +52,18 @@ pub fn apply_recovery_expiry(
             recorded_proton_version: current_proton_version.clone()
             recorded_mesa_version: current_mesa_version.clone()
             recorded_epoch: now_epoch
+            channel_fallback: ""
+            recorded_channel: ""
             expired_archived: true
         }
     }
     st.clone()
 }
 
-/// Advance the deterministic 3-stage self-healing crash recovery state machine.
-/// Guarantees monotonic convergence to Stage 3 (SafeBaseline) with no infinite loops.
-pub fn advance_recovery_state(
+/// Advance the deterministic 3-stage self-healing crash recovery state machine
+/// with optional experimental Proton channel step-down to `stable-slr`.
+/// Guarantees monotonic convergence to Stage 3 + `stable-slr` with zero oscillation/loops.
+pub fn advance_recovery_state_with_channel(
     st: RecoveryState,
     crashed: bool,
     elapsed_secs: u64,
@@ -69,11 +72,12 @@ pub fn advance_recovery_state(
     stage1_experimental_active: bool,
     proton_version: str,
     mesa_version: str,
+    active_channel: ProtonChannel,
     now_epoch: u64,
 ) -> RecoveryState {
     if !crashed {
         // Reset consecutive crash counter after a clean session (>= 120s, exit_code == 0),
-        // while preserving the working recovery stage override that made the game succeed.
+        // while preserving the working recovery stage and channel fallback until upstream updates.
         if exit_code == 0 && elapsed_secs >= CLEAN_SESSION_MIN_SECS {
             return RecoveryState {
                 appid: st.appid.clone()
@@ -84,6 +88,8 @@ pub fn advance_recovery_state(
                 recorded_proton_version: proton_version.clone()
                 recorded_mesa_version: mesa_version.clone()
                 recorded_epoch: now_epoch
+                channel_fallback: st.channel_fallback.clone()
+                recorded_channel: st.recorded_channel.clone()
                 expired_archived: st.expired_archived
             }
         }
@@ -102,6 +108,20 @@ pub fn advance_recovery_state(
         2 => .ConservativeWayland
         _ => .SafeBaseline
     }
+    let next_fb = if st.channel_fallback == "stable-slr" {
+        "stable-slr"
+    } else if active_channel.is_experimental() {
+        "stable-slr"
+    } else {
+        st.channel_fallback.clone()
+    }
+    let next_rec_ch = if !st.recorded_channel.is_empty() {
+        st.recorded_channel.clone()
+    } else if active_channel.is_experimental() {
+        active_channel.as_str()
+    } else {
+        ""
+    }
     RecoveryState {
         appid: st.appid.clone()
         stage: next_stage
@@ -111,8 +131,29 @@ pub fn advance_recovery_state(
         recorded_proton_version: proton_version.clone()
         recorded_mesa_version: mesa_version.clone()
         recorded_epoch: now_epoch
+        channel_fallback: next_fb
+        recorded_channel: next_rec_ch
         expired_archived: false
     }
+}
+
+/// Advance the deterministic 3-stage self-healing crash recovery state machine.
+/// Guarantees monotonic convergence to Stage 3 (SafeBaseline) with no infinite loops.
+pub fn advance_recovery_state(
+    st: RecoveryState,
+    crashed: bool,
+    elapsed_secs: u64,
+    exit_code: i32,
+    crash_reason: str,
+    stage1_experimental_active: bool,
+    proton_version: str,
+    mesa_version: str,
+    now_epoch: u64,
+) -> RecoveryState {
+    advance_recovery_state_with_channel(
+        st, crashed, elapsed_secs, exit_code, crash_reason,
+        stage1_experimental_active, proton_version, mesa_version, .StableSlr, now_epoch,
+    )
 }
 
 /// Detect known crash signatures inside bounded launch logs / journal / coredump text.

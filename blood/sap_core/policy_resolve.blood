@@ -25,6 +25,7 @@ pub fn resolve_launch_plan(
         proton_flavor: if !g.compat_tool_override.is_empty() { g.compat_tool_override.clone() } else { m.proton_flavor.clone() }
         proton_version: if !g.compat_version_override.is_empty() { g.compat_version_override.clone() } else { m.proton_version.clone() }
         proton_toolchain: if !g.compat_toolchain_override.is_empty() { g.compat_toolchain_override.clone() } else { m.proton_toolchain.clone() }
+        proton_channel: if !m.proton_channel.is_empty() { m.proton_channel.clone() } else { "stable-slr" }
         session: m.session.clone()
         hdr_state: m.hdr_state.clone()
         sched_ext: m.sched_ext_ops.clone()
@@ -1167,6 +1168,18 @@ pub fn resolve_launch_plan(
         }
     } else {
         vec_push_unique(mut unset, "STEAM_COMPAT_CONFIG")
+    }
+
+    if !is_native && rec.channel_fallback == "stable-slr" {
+        plan.proton_channel_fallback = "stable-slr"
+        plan.proton_fallback_path = m.proton_stable_slr_path.clone()
+        env_set_kv(mut env, "SAP_PROTON_CHANNEL_FALLBACK", "stable-slr")
+        if !m.proton_stable_slr_path.is_empty() {
+            env_set_kv(mut env, "SAP_PROTON_FALLBACK_PATH", m.proton_stable_slr_path)
+        }
+        let from_ch = if !rec.recorded_channel.is_empty() { rec.recorded_channel.clone() } else { plan.proton_channel.clone() }
+        plan.guards.push("Proton channel fallback active: stepping down from ${from_ch} to stable-slr after crash (auto-expires when experimental channel updates)")
+        add_trace(mut plan, "recovery", "SAP_PROTON_CHANNEL_FALLBACK", "stable-slr", "recovery:channel-fallback", "step-down from ${from_ch} until updated")
     }
 
     plan.compat_tokens = tokens

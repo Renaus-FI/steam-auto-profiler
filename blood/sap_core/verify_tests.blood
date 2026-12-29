@@ -1414,3 +1414,95 @@ test "verify: scx_loader concurrent refcount, priority, and PowerSave conflict p
         verify.breaks("planted_scx_powersave_gp_conflict", m_ps, op: .Some("scx"), kind: .Some(.Custom("scx_powersave_gp_conflict"))),
     ])
 }
+
+// === Model 7: Exhaustive Proton Channel Recovery Convergence & Expiry ===
+
+@derive(Copy, Eq, Ord, Hash)
+enum PchAct {
+    CrashExperimentalConverges
+    CrashStableNoFallback
+    UpdateExpiresFallback
+}
+
+@derive(Copy)
+struct ProtonChannelRecoveryModel {
+    plant_channel_loop: bool = false
+    plant_channel_no_expire: bool = false
+}
+
+impl verify.Named<PchAct> for ProtonChannelRecoveryModel {
+    fn action_name(_m: Self, a: PchAct) -> str {
+        match a {
+            .CrashExperimentalConverges => "crash_experimental_converges"
+            .CrashStableNoFallback => "crash_stable_no_fallback"
+            .UpdateExpiresFallback => "update_expires_fallback"
+        }
+    }
+}
+
+impl verify.Model<u8, PchAct> for ProtonChannelRecoveryModel {
+    fn init(_m: Self, mut out: Vec<u8>) { out.push(0u8) }
+    fn actions(_m: Self, s: u8, mut out: Vec<PchAct>) {
+        if s == 0u8 {
+            out.push(.CrashExperimentalConverges)
+            out.push(.CrashStableNoFallback)
+            out.push(.UpdateExpiresFallback)
+        }
+    }
+    fn step(_m: Self, _s: u8, a: PchAct) -> Option<u8> {
+        match a {
+            .CrashExperimentalConverges => .Some(1u8)
+            .CrashStableNoFallback => .Some(2u8)
+            .UpdateExpiresFallback => .Some(3u8)
+        }
+    }
+    fn check(m: Self, s: u8, mut broken: Vec<verify.FailureId>) {
+        match s {
+            1u8 => {
+                let channels = [ProtonChannel.LlvmSlr, ProtonChannel.Nightly]
+                for ci in 0..channels.len() {
+                    let ch = channels[ci]
+                    let r0 = RecoveryState { appid: "1091500" }
+                    let r1 = advance_recovery_state_with_channel(r0, true, 12, 1, "fast-nonzero-exit", true, "11.0-exp1", "27.0", ch, 1000)
+                    let r2 = advance_recovery_state_with_channel(r1, true, 10, 1, "fast-nonzero-exit", true, "11.0-exp1", "27.0", ch, 1020)
+                    let r3 = advance_recovery_state_with_channel(r2, false, 300, 0, "", true, "11.0-exp1", "27.0", ch, 1400)
+                    if m.plant_channel_loop {
+                        r2.channel_fallback = ""
+                    }
+                    if r1.channel_fallback != "stable-slr" || r2.channel_fallback != "stable-slr" || r3.channel_fallback != "stable-slr" {
+                        broken.push(verify.FailureId.invariant("pch", verify.FailureKind.Custom("channel_fallback_loop")))
+                    }
+                }
+            }
+            2u8 => {
+                let r0 = RecoveryState { appid: "1091500" }
+                let r1 = advance_recovery_state_with_channel(r0, true, 10, 1, "fast-nonzero-exit", true, "11.0-slr1", "27.0", .StableSlr, 1000)
+                if !r1.channel_fallback.is_empty() {
+                    broken.push(verify.FailureId.invariant("pch", verify.FailureKind.Custom("stable_fabricated_fallback")))
+                }
+            }
+            3u8 => {
+                let r0 = RecoveryState { appid: "1091500" }
+                let r1 = advance_recovery_state_with_channel(r0, true, 10, 1, "fast-nonzero-exit", true, "11.0-llvm1", "27.0", .LlvmSlr, 1000)
+                let r2 = apply_recovery_expiry(r1, "11.0-llvm2", "27.0", 2000)
+                if m.plant_channel_no_expire {
+                    r2.channel_fallback = "stable-slr"
+                }
+                if !r2.channel_fallback.is_empty() || !r2.recorded_channel.is_empty() || !r2.expired_archived {
+                    broken.push(verify.FailureId.invariant("pch", verify.FailureKind.Custom("channel_fallback_no_expire")))
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+test "verify: experimental Proton channel fallback converges to stable-slr and expires on update" {
+    let _ = verify.spec<ProtonChannelRecoveryModel, u8, PchAct>(ProtonChannelRecoveryModel {}).explore(.{ name: "pch", deadlock: false })
+    let m_loop = verify.spec<ProtonChannelRecoveryModel, u8, PchAct>(ProtonChannelRecoveryModel { plant_channel_loop: true }).try_explore(.{ name: "pch", deadlock: false }).verdict
+    let m_noexp = verify.spec<ProtonChannelRecoveryModel, u8, PchAct>(ProtonChannelRecoveryModel { plant_channel_no_expire: true }).try_explore(.{ name: "pch", deadlock: false }).verdict
+    verify.assert_all_break([
+        verify.breaks("planted_channel_loop", m_loop, op: .Some("pch"), kind: .Some(.Custom("channel_fallback_loop"))),
+        verify.breaks("planted_channel_no_expire", m_noexp, op: .Some("pch"), kind: .Some(.Custom("channel_fallback_no_expire"))),
+    ])
+}

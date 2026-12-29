@@ -343,6 +343,9 @@ pub fn sync_machine_db(
         if elf_res.has_transfer_queue_driconf {
             sap_db.upsert_driver_cap("driconf", "radv_enable_transfer_queue", true, true, "elf", now_s)?
         }
+        if elf_res.has_amd_userq {
+            sap_db.upsert_driver_cap("radv_env", "AMD_USERQ", true, true, "elf", now_s)?
+        }
         if vk_res.has_anti_lag { sap_db.upsert_driver_cap("vulkan_ext", "VK_AMD_anti_lag", true, true, "vulkaninfo", now_s)? }
         if vk_res.has_descriptor_heap { sap_db.upsert_driver_cap("vulkan_ext", "VK_EXT_descriptor_heap", true, true, "vulkaninfo", now_s)? }
         if vk_res.has_descriptor_buffer { sap_db.upsert_driver_cap("vulkan_ext", "VK_EXT_descriptor_buffer", true, true, "vulkaninfo", now_s)? }
@@ -431,6 +434,7 @@ pub fn sync_machine_db(
     let radv_pt_common: Vec<str> = []
     let radv_dbg_common: Vec<str> = []
     let has_tq_dri: bool = false
+    let has_amd_userq: bool = false
     let vk_al: bool = false
     let vk_dh: bool = false
     let vk_db: bool = false
@@ -448,6 +452,8 @@ pub fn sync_machine_db(
             radv_dbg_common.push(c.token.clone())
         } else if c.kind == "driconf" && c.token == "radv_enable_transfer_queue" {
             has_tq_dri = true
+        } else if c.kind == "radv_env" && c.token == "AMD_USERQ" {
+            has_amd_userq = true
         } else if c.kind == "vulkan_ext" {
             match c.token {
                 "VK_AMD_anti_lag" => vk_al = true
@@ -469,14 +475,45 @@ pub fn sync_machine_db(
     let chosen_tc = "gcc"
     let chosen_sw = ""
     let chosen_path = ""
+    let stable_slr_path = ""
     for i in 0..db_protons.len() {
         let pb = db_protons[i]
+        if stable_slr_path.is_empty()
+            && sap_core.contains_ci(pb.slot_name, "proton-cachyos")
+            && sap_core.contains_ci(pb.slot_name, "slr")
+            && !sap_core.contains_ci(pb.slot_name, "llvm")
+            && !sap_core.contains_ci(pb.slot_name, "nightly")
+            && pb.toolchain != "llvm"
+        {
+            stable_slr_path = pb.install_path.clone()
+        }
         if pb.slot_name == "proton-cachyos-auto-slr" || (chosen_flavor.is_empty() && pb.slot_name == "proton-cachyos-slr") {
             chosen_flavor = if pb.slot_name == "proton-cachyos-auto-slr" { "proton-cachyos-slr" } else { pb.slot_name.clone() }
             chosen_ver = pb.version.clone()
             chosen_tc = pb.toolchain.clone()
             chosen_sw = pb.env_switches.clone()
             chosen_path = pb.install_path.clone()
+        }
+    }
+    let meta_ch_raw = sap_db.get_meta("proton_channel")? ?? ""
+    let resolved_ch = if sap_core.parse_proton_channel(meta_ch_raw) is .Some(pc) {
+        pc.as_str()
+    } else {
+        let conf_txt = std.sys.Fs.read_text("${paths.config_home}/steam-auto-profiler/proton-updater.conf") catch { _ => "" }
+        let conf_ch = "stable"
+        let conf_tc = "gcc"
+        let conf_sap = ""
+        let clines = conf_txt.split("\n")
+        for rl in move clines {
+            let l = rl.trim()
+            if l.starts_with("sap_channel=") { conf_sap = l[12..l.len()].trim() }
+            else if l.starts_with("channel=") { conf_ch = l[8..l.len()].trim() }
+            else if l.starts_with("toolchain=") { conf_tc = l[10..l.len()].trim() }
+        }
+        if sap_core.parse_proton_channel(conf_sap) is .Some(sc) {
+            sc.as_str()
+        } else {
+            sap_core.channel_from_updater_pair(conf_ch, conf_tc).as_str()
         }
     }
     if chosen_flavor.is_empty() && db_protons.len() > 0 {
@@ -617,6 +654,9 @@ pub fn sync_machine_db(
         proton_flavor: chosen_flavor
         proton_version: chosen_ver
         proton_toolchain: chosen_tc
+        proton_channel: resolved_ch
+        proton_stable_slr_path: stable_slr_path
+        radv_has_amd_userq: has_amd_userq
         proton_supports_spatial_sound: chosen_sw.contains("PROTON_SPATIAL_SOUND")
         proton_supports_wayland: chosen_sw.contains("PROTON_ENABLE_WAYLAND")
         proton_supports_fsr4: chosen_sw.contains("PROTON_FSR4_UPGRADE")

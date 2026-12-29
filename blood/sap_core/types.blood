@@ -243,6 +243,58 @@ pub fn dbus_mode_name(id: u32) -> str {
     }
 }
 
+/// Explicitly tracked Proton-CachyOS release channel for updates & crash fallback.
+@derive(Copy, Eq, Ord, Hash, Show, std.Json)
+pub enum ProtonChannel {
+    StableSlr
+    LlvmSlr
+    Nightly
+}
+
+pub fn ProtonChannel.as_str(c: ProtonChannel) -> str {
+    match c {
+        .StableSlr => "stable-slr"
+        .LlvmSlr => "llvm-slr"
+        .Nightly => "nightly"
+    }
+}
+
+pub fn ProtonChannel.is_experimental(c: ProtonChannel) -> bool {
+    match c {
+        .StableSlr => false
+        .LlvmSlr | .Nightly => true
+    }
+}
+
+pub fn parse_proton_channel(raw: str) -> Option<ProtonChannel> {
+    match to_ascii_lower(raw.trim()) {
+        "stable-slr" | "stable" | "gcc" | "slr" => .Some(.StableSlr)
+        "llvm-slr" | "llvm" => .Some(.LlvmSlr)
+        "nightly" | "exp" | "experimental" => .Some(.Nightly)
+        _ => .None
+    }
+}
+
+pub fn channel_to_updater_pair(c: ProtonChannel) -> (str, str) {
+    match c {
+        .StableSlr => ("stable", "gcc")
+        .LlvmSlr => ("stable", "llvm")
+        .Nightly => ("nightly", "gcc")
+    }
+}
+
+pub fn channel_from_updater_pair(ch: str, tc: str) -> ProtonChannel {
+    let cl = to_ascii_lower(ch.trim())
+    let tl = to_ascii_lower(tc.trim())
+    if cl == "nightly" {
+        .Nightly
+    } else if tl == "llvm" {
+        .LlvmSlr
+    } else {
+        .StableSlr
+    }
+}
+
 /// Key/value pair used for deterministic JSON and ordered env maps.
 @derive(Eq, Show, std.Json)
 pub struct EnvPair {
@@ -408,6 +460,9 @@ pub struct MachineFacts {
     pub proton_flavor: str = ""
     pub proton_version: str = ""
     pub proton_toolchain: str = "gcc"
+    pub proton_channel: str = "stable-slr"
+    pub proton_stable_slr_path: str = ""
+    pub radv_has_amd_userq: bool = false
     pub proton_supports_spatial_sound: bool = false
     pub proton_supports_wayland: bool = false
     pub proton_supports_fsr4: bool = false
@@ -488,6 +543,8 @@ pub struct RecoveryState {
     pub recorded_proton_version: str = ""
     pub recorded_mesa_version: str = ""
     pub recorded_epoch: u64 = 0
+    pub channel_fallback: str = ""
+    pub recorded_channel: str = ""
     pub expired_archived: bool = false
 }
 
@@ -598,6 +655,9 @@ pub struct ResolvedPlan {
     pub proton_flavor: str = ""
     pub proton_version: str = ""
     pub proton_toolchain: str = "gcc"
+    pub proton_channel: str = "stable-slr"
+    pub proton_channel_fallback: str = ""
+    pub proton_fallback_path: str = ""
     pub session: str = "wayland"
     pub display_mode: str = "wayland"
     pub display_mode_source: str = "policy:wayland-only"

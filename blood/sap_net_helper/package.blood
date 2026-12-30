@@ -1,6 +1,6 @@
 Package {
     name: "sap_net_helper"
-    version: "4.4.0"
+    version: "4.5.0"
     entry: "sap_net_helper.main"
     deps: [
         Dep { name: "sap_core" },

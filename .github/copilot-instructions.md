@@ -1,6 +1,6 @@
 # Copilot repository instructions
 
-- **SAP v4.0.0 (`SAP — Steam Auto-Profiler`)** is **100% Pure Blood (Zero Python)** (`blood/`, workspace pinned to `0.0.24`). Read `~/.blood/default/share/skill/SKILL.md` before modifying `.blood` files.
+- **SAP v4.5.0 (`SAP — Steam Auto-Profiler`)** is **100% Pure Blood (Zero Python)** (`blood/`, workspace pinned to `0.0.28`). Read `~/.blood/default/share/skill/SKILL.md` before modifying `.blood` files.
 - Never reintroduce any `.py` files or `python3` invocations in source, tests, scripts, or CI.
 - Use `cd blood && blood check && blood test` for the fast inner loop, and `./scripts/check.sh` as the mandatory gate before every commit or handoff.
 - Keep `sap` (linking ONLY `libc` and `libm`, warm launch `< 2 ms`) strictly separate from the native Vulkan GUI binary `sap-gui` (`pkg/ui` + `wgpu-native v29`). Symlinks: `steam-auto-run`, `vr-run`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`, `steam-auto-ui`. Keep `bin/steam-net-boost` minimal and auditable.

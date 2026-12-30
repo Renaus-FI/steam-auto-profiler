@@ -4,6 +4,34 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.5.0] - 2026-12-30
+
+### Changed
+- **Blood `v0.0.28` (`c3b7430d145ebedb7248e0b92a86780d14c8c211`, store vintage `#b6a0044a`) Toolchain Upgrade & Lockfile:** Upgraded `blood/workspace.blood`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml` to pinned Blood `v0.0.28` (SHA-256 `6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b`), refreshed all 19 locked dependencies (`635fdfc3b31d` → `c3b7430d145e`), verified `blood rewrite --to 0.0.28 --from 0.0.27` reports `0 files would change`, confirmed offline `BLOOD_OFFLINE=1 blood --frozen check` passes, and confirmed **zero** `crypto.awslc` / `tls.awslc` / `openssl` / `otel` / `mcp` / `audio` deps and **zero** `Ffi.archives` downloads into `v1/pkgs/native/`. `blood --json check` and `blood lint` report 0 errors and 0 warnings across all 7 packages.
+- **Refreshed Synthetic Screenshot & Documentation Sync:** Re-rendered zero-PII EN screenshot `docs/assets/sap-gui.png` (`SAP v4.5.0`, `blood 0.0.28`), verified both EN and RU headless Vulkan renders cleanly, bumped all 7 package manifests, `sap_core/version.blood`, CLI E2E assertions, `install.sh`, `scripts/check.sh`, completions headers, all 10 man pages, EN/RU user guides, `docs/ARCHITECTURE.md`, `.github/copilot-instructions.md`, and `AGENTS.md`.
+- **Automatic Smooth Discrete Wheel Scrolling (`#12326`):** Verified directly in fetched `pkg/ui` `v0.0.28` that `wayland_linux.c` / `x11_linux.c` tag discrete scroll events with `UI_WHEEL_NOTCH` and `step.blood` eases them via `Ephemera.scroll_wheel_notch` (`motion.WheelCurve.Chromium`) automatically across all 5 `v.scroll(...)` boxes in `sap_gui/view.blood`.
+
+### Added
+- **Blood `v0.0.28` Silent-Behavior Audit Regression Tests (107 → 110 tests):**
+  - `sap_gui/gui_tests.blood`: verified discrete wheel scroll easing (`ui.Input.Wheel { notch: true }`, `page: true`, `Input.Tick` advancement via `scroll_of`) (`#12326`) and Unicode punctuation word separation (`ui.edit_class`, `ui.edit_is_word`, `ui.edit_step`, `ui.edit_run` on ASCII `:`, `.`, and Cyrillic/UTF-8 em-dash `—`) (`#12455`).
+  - `sap_tui/app_tests.blood`: verified settled `tui.Runtime` redraws emit `0` bytes and tab/diff clears leave zero stale cells across all 4 tabs and changelog view (`#12310`).
+  - `sap_db/store_tests.blood`: verified `bsqlite` v0.0.28 FTS5 tombstone delete + reinsert + `MATCH` stability (`#12474`) and confirmed `json_group_array` remains unsupported (`sql.Error.Usage`).
+  - Confirmed `verify:` formal models (7 models, 26 `verify.breaks`) pass 11/11 across two consecutive runs under the `#12483` seeded VM fiber scheduler, and confirmed zero `std.cli.report` (`#12488`) usage.
+
+### Benchmarks (BEFORE `v0.0.27` @ `233b3a1` vs AFTER `v4.5.0` / `v0.0.28`)
+- Cold `blood check` (fresh temp `--db`): **4708.71 ms → 4255.53 ms** (−9.6%).
+- Warm incremental `blood check`: **49.15 ms → 38.71 ms** (−21.2%).
+- Steady-state `blood test` wall time: **10011.05 ms** (107 picked, 68 exec, 39 cached) → **9460.83 ms** (110 picked, 71 exec, 39 cached, −5.5% with +3 tests; cold-after-bump `executed=107 cached=3`: `14022.94 ms`).
+- Warm launch (`make bench`, 5 runs): **1.06 ms → 1.08 ms** median (min **1.04 ms**, `< 1.5 ms` target).
+- `SAP_NO_CACHE=1` volatile refresh (5 runs): **18.43 ms → 18.28 ms** median (min **17.88 ms**, −0.8%).
+- `blood profile sap.main --alloc --no-checksum -- run --dry-run --json 1091500`:
+  - Wall: **0.68 ms → 0.71 ms** | RSS: **5.6 MiB → 5.5 MiB**
+  - PMU: insns **4.14M → 4.14M**, cycles **1.83M → 1.82M**, IPC **2.26 → 2.27**, fe **34.0% → 33.6%**, br-miss **17.6K → 17.8K**, l1d **16.1K → 15.9K**, dtlb **527 → 517**
+  - Allocations: allocs **343 → 343**, bytes **103.8 KiB → 103.8 KiB**, **buf-copies 0 → 0**
+- `sap db sync --force`: internal **660 ms → 662 ms**, wall **688.75 ms → 690.79 ms**.
+- Stripped binary sizes: `build/sap` **9,166,472 B → 9,189,896 B** (`libc.so.6` + `libm.so.6` only); `build/sap-net-boost` **706,112 B → 706,112 B** (`libc.so.6` only, identical SHA-256); `build/sap-gui` **9,627,664 B → 9,667,744 B**.
+- Formal verification & tests: **7 `pkg/verify` models, 26 `verify.breaks` mutation gates, 110/110 tests passing, 0 Python files, 0 runtime Bash scripts in `bin/`**.
+
 ## [4.4.0] - 2026-12-30
 
 ### Changed

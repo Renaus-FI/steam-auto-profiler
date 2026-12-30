@@ -186,3 +186,56 @@ test "v0.0.27 idiomatic: image crop/resample_region and grapheme-safe LengthLimi
     clamp_field_graphemes(mut s.local_rule_appid, 16u64)
     assert s.local_rule_appid.value == "1234567890123456"
 }
+
+test "v0.0.28 audit: discrete wheel scroll easing (#12326) and Unicode punctuation word boundaries (#12455)" {
+    let s = build_demo_state(.En)
+    // Short viewport guarantees dash_scroll overflows cleanly with non-zero scroll range.
+    let scene = ui.Scene.open<GuiMsg>(128, 1280.0, 420.0)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+
+    let sr_opt = scene.scroll_range(640.0, 260.0)
+    let .Some(sr) = sr_opt else {
+        assert false
+        return
+    }
+    assert sr.most > 0.0
+    let scroll_id = ui.Id { bits: sr.key }
+    assert scene.scroll_of(scroll_id) == 0.0
+
+    // Positive dy scrolls downward; notch=true engages smooth discrete wheel easing (#12326).
+    scene.input_with(mut s, ui.Input.Wheel { x: 640.0, y: 260.0, dy: 120.0, notch: true, page: false }, draw, on_msg)
+    scene.input_with(mut s, ui.Input.Tick { now_ns: 16_000_000u64 }, draw, on_msg)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let after_ease = scene.scroll_of(scroll_id)
+    assert after_ease > 0.0 && after_ease <= sr.most
+
+    // Advance past ease duration and verify page=true wheel variant routes safely.
+    scene.input_with(mut s, ui.Input.Tick { now_ns: 250_000_000u64 }, draw, on_msg)
+    scene.input_with(mut s, ui.Input.Wheel { x: 640.0, y: 260.0, dy: 120.0, notch: true, page: true }, draw, on_msg)
+    scene.input_with(mut s, ui.Input.Tick { now_ns: 500_000_000u64 }, draw, on_msg)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.scroll_of(scroll_id) >= after_ease && scene.scroll_of(scroll_id) <= sr.most
+
+    // Unicode punctuation word separation (#12455): ':', '.', and em-dash '—' are Symbol, not Word.
+    let s1: [u8] = "Hunt: Showdown — 1896"
+    assert ui.edit_is_word(s1, 0u64, s1.len(), 0u64)
+    assert ui.edit_class(s1, 0u64, s1.len(), 4u64) is .Symbol
+    assert ui.edit_step(s1, 0u64, s1.len(), 0u64, true, .Word) == 4u64
+    let (h_lo, h_hi) = ui.edit_run(s1, 0u64, s1.len(), 0u64)
+    assert h_lo == 0u64 && h_hi == 4u64
+
+    let s2: [u8] = "rules.local.json"
+    assert ui.edit_class(s2, 0u64, s2.len(), 5u64) is .Symbol
+    assert ui.edit_step(s2, 0u64, s2.len(), 0u64, true, .Word) == 5u64
+    assert ui.edit_step(s2, 0u64, s2.len(), 6u64, true, .Word) == 11u64
+
+    // Cyrillic text + U+2014 em-dash (UTF-8: 3 bytes).
+    let cyr = "Кириллица — тест"
+    let cb: [u8] = cyr
+    let dash_at = cyr.find("—")?
+    assert ui.edit_class(cb, 0u64, cb.len(), dash_at) is .Symbol
+    assert !ui.edit_is_word(cb, 0u64, cb.len(), dash_at)
+    let first_word_end = ui.edit_step(cb, 0u64, cb.len(), 0u64, true, .Word)
+    assert cyr[0..first_word_end] == "Кириллица"
+}

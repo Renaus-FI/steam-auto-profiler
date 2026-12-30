@@ -484,3 +484,32 @@ test "v0.0.27 idiomatic: OpenBytes and export_bytes round-trip in-memory machine
         assert np is .Some(p) && p.net_profile == "mmo-coop-extraction" && p.dscp == "af41"
     }
 }
+
+test "v0.0.28 audit: bsqlite FTS5 tombstone delete/reinsert stability and json_group_array status (#12474)" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        upsert_game(sap_core.GameFacts { appid: "1091500", name: "Sample Alpha", runtime_target: .Proton, game_class: .NativeFsr4 }, 100)?
+        upsert_game(sap_core.GameFacts { appid: "594650", name: "Sample Beta", runtime_target: .Proton, game_class: .CompetitiveAnticheat }, 100)?
+        let _ = sql.exec("DELETE FROM games WHERE appid = '1091500'", [])?
+        assert (load_game_facts("1091500")?) is .None
+        upsert_game(sap_core.GameFacts { appid: "1091500", name: "Sample Alpha Reborn", runtime_target: .Proton, game_class: .NativeFsr4 }, 200)?
+        assert (load_game_facts("1091500")?) is .Some(g) && g.name == "Sample Alpha Reborn"
+
+        // Exercise bsqlite v0.0.28 FTS5 tombstone delete + reinsert + MATCH (#12474).
+        sql.exec_script("""
+            CREATE VIRTUAL TABLE sap_fts_audit USING fts5(appid, title);
+            INSERT INTO sap_fts_audit(rowid, appid, title) VALUES(1, '1091500', 'Cyber Sample Alpha');
+            INSERT INTO sap_fts_audit(rowid, appid, title) VALUES(2, '594650', 'Tactical Sample Beta');
+            DELETE FROM sap_fts_audit WHERE rowid = 1;
+            INSERT INTO sap_fts_audit(rowid, appid, title) VALUES(1, '1091500', 'Cyber Reborn Alpha');
+        """)?
+        let m_old = sql.scalar<i64>("SELECT COUNT(*) FROM sap_fts_audit WHERE sap_fts_audit MATCH 'Sample'", [])?
+        assert m_old == 1i64
+        let m_new = sql.scalar<i64>("SELECT COUNT(*) FROM sap_fts_audit WHERE sap_fts_audit MATCH 'Reborn'", [])?
+        assert m_new == 1i64
+
+        // Re-check json_group_array in bsqlite v0.0.28 (documented unsupported -> sql.Error.Usage).
+        let jga = try sql.scalar<str>("SELECT json_group_array(appid) FROM games", [])
+        assert jga is .Err(sql.Error.Usage)
+    }
+}

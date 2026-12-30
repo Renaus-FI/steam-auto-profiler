@@ -361,7 +361,7 @@ priv fn draw_dashboard(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: u
 
 priv fn draw_games(s: GuiState, mut v: ui.View<GuiMsg>, t: ui.Theme, k_st: ui.StyleId, v_st: ui.StyleId, mono_st: ui.StyleId) {
     v.col("games_root", ui.Box { w: .Fill, h: .Fill, gap: 10.0 }) { mut v =>
-        ui.kit.field(mut v, "search_box", tr(s.lang, "lbl_search"), s.search_field, .Dark, |move c| GuiMsg.SearchEdit(move c))
+        ui.kit.field(mut v, "search_box", tr(s.lang, "lbl_search"), s.search_field, .Dark, { move c => GuiMsg.SearchEdit(move c) })
 
         v.row("games_split", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }) { mut v =>
             // Left list column
@@ -616,7 +616,7 @@ priv fn draw_rules_storage(s: GuiState, mut v: ui.View<GuiMsg>, _t: ui.Theme, k_
                 }
             }
             ui.kit.card_titled(mut v, "lrules_card", tr(s.lang, "lbl_local_rules"), s.local_rules_path, .Subtle, .Dark) { mut v =>
-                ui.kit.field(mut v, "lr_appid", "AppID (numeric)...", s.local_rule_appid, .Dark, |move c| GuiMsg.LocalRuleAppIdEdit(move c))
+                ui.kit.field(mut v, "lr_appid", "AppID (numeric)...", s.local_rule_appid, .Dark, { move c => GuiMsg.LocalRuleAppIdEdit(move c) })
                 v.row("lr_flags", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                     ui.kit.button(mut v, "lrf_sd", "SafeDX12: ${if s.local_rule_safedx12 { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_safedx12 { .Primary } else { .Secondary } }, .Dark, .ToggleRuleSafeDx12)
                     ui.kit.button(mut v, "lrf_nb", "No-BE: ${if s.local_rule_no_be { "ON" } else { "OFF" }}", ui.kit.ButtonStyle { size: .Sm, kind: if s.local_rule_no_be { .Primary } else { .Secondary } }, .Dark, .ToggleRuleNoBe)
@@ -683,7 +683,7 @@ pub fn draw(s: GuiState, mut v: ui.View<GuiMsg>) {
             tr(s.lang, "tab_benchmarks"),
             tr(s.lang, "tab_rules"),
         ]
-        ui.kit.tabs(mut v, "main_tabs", labels, tab_index(s.tab), .Underline, .Dark, |ix| GuiMsg.PickTab(ix))
+        ui.kit.tabs(mut v, "main_tabs", labels, tab_index(s.tab), .Underline, .Dark, { ix => GuiMsg.PickTab(ix) })
 
         // Main content area
         v.col("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -770,6 +770,15 @@ priv fn refresh_local_rules_preview(mut s: GuiState) {
     s.local_rules_validation_msg = if errs.is_empty() { "[OK] Valid schema v1" } else { "[ERR] ${errs[0]}" }
 }
 
+priv fn clamp_field_graphemes(mut f: ui.TextField, max_graphemes: u64) {
+    let limit = ui.doc.LengthLimit { unit: .Graphemes, max: max_graphemes }
+    if !limit.fits(f.value) {
+        let cut = limit.fit_prefix(f.value)
+        let clamped = f.value[0..cut].clone()
+        f.set(clamped)
+    }
+}
+
 pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> ui.Cmds<GuiMsg> {
     match move msg {
         .PickTab(ix) => s.tab = tab_from_index(ix)
@@ -790,6 +799,7 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         }
         .SearchEdit(change) => {
             let _ = s.search_field.apply_change(change)
+            clamp_field_graphemes(mut s.search_field, 96u64)
             rebuild_filter(mut s)
         }
         .LaunchSelectedGame => {
@@ -884,6 +894,7 @@ pub fn on_msg(mut s: GuiState, move msg: GuiMsg, move cmds: ui.Cmds<GuiMsg>) -> 
         }
         .LocalRuleAppIdEdit(change) => {
             let _ = s.local_rule_appid.apply_change(change)
+            clamp_field_graphemes(mut s.local_rule_appid, 16u64)
             refresh_local_rules_preview(mut s)
         }
         .ToggleRuleSafeDx12 => { s.local_rule_safedx12 = !s.local_rule_safedx12; refresh_local_rules_preview(mut s) }

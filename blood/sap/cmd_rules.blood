@@ -55,7 +55,7 @@ priv fn parse_http_etag(headers: str) -> str {
 
 /// Hot-updatable rules overlay: `sap rules update [--check] [--force] [--json] [--url URL] [--file PATH]`.
 /// Strictly validates via `validate_rules_json_strict` BEFORE atomic write to rules.upstream.json.
-pub fn cmd_rules(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+pub fn cmd_rules(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let action = if args.len() > 0 { args[0].clone() } else { "update" }
     if action == "--help" || action == "-h" || action == "help" {
         write_stdout("Usage: sap rules update [--check] [--force] [--json] [--url URL] [--file PATH]\n")

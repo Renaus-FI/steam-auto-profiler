@@ -640,7 +640,7 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
         status_line: tr(lang, "lbl_ready")
         action_output: "[OK] machine.db v2 healthy (22 tables) | warm sap run: 1.00 ms | zero Python"
         machine: mf
-        blood_version: "blood 0.0.26"
+        blood_version: "blood 0.0.27"
         db_path: "~/.local/state/steam-auto-profiler/machine.db"
         catalog_freshness: sap_db.CatalogFreshness {
             awacy_count: 682, awacy_synced_at: 1798300000, awacy_etag: "\"demo-awacy\""
@@ -709,7 +709,7 @@ pub fn build_demo_state(lang: GuiLang) -> GuiState {
 }
 
 /// Load real machine.db v2 + rules + saved profiles into GuiState.
-pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, lang: GuiLang) -> GuiState needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+pub fn load_live_state(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, lang: GuiLang) -> GuiState needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let (mf, _, _, cs) = sap_probe.load_run_context_fast(paths, reg, "")
     let s = GuiState {
         lang

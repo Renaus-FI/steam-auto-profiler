@@ -2,7 +2,7 @@ namespace sap
 
 // Database, telemetry statistics, and crash-recovery subcommands.
 
-pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let action = if args.len() > 0 { args[0].clone() } else { "inspect" }
     if action == "--help" || action == "-h" || action == "help" {
         write_stdout("Usage: sap db <sync|inspect|diff> [--online] [--force] [--section NAME] [--limit N] [--json]\n")
@@ -124,7 +124,7 @@ pub fn cmd_db(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [st
 
 
 /// Show launch telemetry summary, median overhead, active recovery tiers, and recent changelog diffs.
-pub fn cmd_stats(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn cmd_stats(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let want_json: bool = false
     let limit: i64 = 10
     let i: u64 = 0
@@ -196,7 +196,7 @@ pub fn cmd_stats(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.
 }
 
 /// Inspect and reset per-game crash-recovery tiers stored in machine.db.
-pub fn cmd_recovery(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+pub fn cmd_recovery(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let action = if args.len() > 0 { args[0].clone() } else { "list" }
     if action == "--help" || action == "-h" || action == "help" {
         write_stdout("Usage:\n  sap recovery list [--json]\n  sap recovery clear <APPID|--all> [--json]\n")

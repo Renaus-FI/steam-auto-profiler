@@ -1,8 +1,8 @@
-# Руководство пользователя SAP v4.3.0 — Steam Auto-Profiler (100% Pure Blood)
+# Руководство пользователя SAP v4.4.0 — Steam Auto-Profiler (100% Pure Blood)
 
 > Оригинальная документация (EN): [English User Guide](../../USER_GUIDE.md) · Индекс: [i18n Index](../README.md) · Архитектура: [ARCHITECTURE.md](../../ARCHITECTURE.md)
 
-**SAP v4.3.0 (`SAP — Steam Auto-Profiler`)** — полностью написанный на **Blood `0.0.26` (ноль Python и ноль runtime-Bash в `bin/`)** нативный оркестратор запуска игр, нативный привилегированный QoS-помощник `sap-net-boost`, по-игровое управление `scx_loader` (`SCHED_MODE`), самообновляющаяся база знаний SQLite (`machine.db` v2, 22 таблицы с детектором регрессий `sap bench regress`), аудит окружения `sap audit` (включая opt-in готовность `AMD_USERQ` и `VK_EXT_descriptor_heap`), каналы Proton (`sap proton list|channel|update|audit` с автооткатом на `stable-slr`), отдельный нативный **Vulkan GPU GUI (`sap-gui`)** и терминальный интерфейс **`sap tui`** (EN + RU) для CachyOS / Arch Linux.
+**SAP v4.4.0 (`SAP — Steam Auto-Profiler`)** — полностью написанный на **Blood `0.0.27` (ноль Python и ноль runtime-Bash в `bin/`)** нативный оркестратор запуска игр, нативный привилегированный QoS-помощник `sap-net-boost`, по-игровое управление `scx_loader` (`SCHED_MODE`), самообновляющаяся база знаний SQLite (`machine.db` v2, 22 таблицы с детектором регрессий `sap bench regress`), аудит окружения `sap audit` (включая opt-in готовность `AMD_USERQ` и `VK_EXT_descriptor_heap`), каналы Proton (`sap proton list|channel|update|audit` с автооткатом на `stable-slr`), отдельный нативный **Vulkan GPU GUI (`sap-gui`)** и терминальный интерфейс **`sap tui`** (EN + RU) для CachyOS / Arch Linux.
 
 Канонические параметры запуска в Steam — **`sap run %command%`** и **`sap vr %command%`**. Старые алиасы (`steam-auto-run`, `vr-run`, `steam-auto-ui`, `steam-auto-detect`, `steam-auto-bench`, `steam-auto-clean-shaders`, `steam-auto-sync`, `steam-auto-proton-update`) продолжают работать через симлинки `argv[0]` на `sap`, а команда `sap sync --migrate-to-sap` безопасно переводит существующие записи Steam после закрытия клиента.
 
@@ -11,7 +11,7 @@
 ## Требования
 
 - Linux (KDE Plasma 6 / Wayland, GNOME, wlroots или X11) и Steam.
-- **Сборка ядра `sap`:** Blood `0.0.26+` (`~/.blood/bin/blood`) и Clang 16+. **Ноль Python и ноль зависимости от `libsqlite3`** — ядро `sap` линкуется только с `libc` и `libm`.
+- **Сборка ядра `sap`:** Blood `0.0.27+` (`~/.blood/bin/blood`) и Clang 16+. **Ноль Python и ноль зависимости от `libsqlite3`** — ядро `sap` линкуется только с `libc` и `libm`.
 - **Сборка нативного Vulkan GUI (`sap-gui`):** `wgpu-native v29` в `/usr/local` и dev-библиотеки Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig. При отсутствии `sap-gui` команда `sap ui` автоматически открывает `sap tui`.
 - **Опциональные утилиты хоста:** `curl` / `gh` и `sha512sum` (для `sap db sync --online` и `steam-auto-proton-update`), `mangohud` (`BENCH=1`), `tc` / `ip` / `ethtool` (`steam-net-boost`).
 

@@ -1,6 +1,6 @@
 namespace sap
 
-/// Unified multi-call native entrypoint for SAP v4.3.0 — Steam Auto-Profiler (100% Pure Blood).
+/// Unified multi-call native entrypoint for SAP v4.4.0 — Steam Auto-Profiler (100% Pure Blood).
 /// Strictly catches and formats all errors at the CLI boundary.
 /// Warm `run` invocations finish without initializing std.tasks.PoolTasks or touching Vulkan/wgpu.
 pub fn main() -> u8 {
@@ -16,7 +16,7 @@ pub fn main() -> u8 {
 }
 
 /// Fast path that executes without PoolTasks (version, help, --validate-rules, bench, clean-shaders, warm run).
-priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let args = std.os.args()
     let argv0 = resolve_argv0_name()
     let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
@@ -55,7 +55,7 @@ priv fn run_main_fast() -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.P
     .None
 }
 
-priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn run_main_with_tasks() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let args = std.os.args()
     let argv0 = resolve_argv0_name()
     let (sub, rest) = dispatch_subcommand(argv0, args.view_of())
@@ -117,7 +117,7 @@ priv fn cmd_ui(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     args: [str],
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let want_tui: bool = false
     let want_gui: bool = false
     let want_check: bool = false
@@ -234,7 +234,7 @@ priv fn run_tui_worker(
     w_user: str,
     w_host: str,
     w_sinks: Vec<str>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, terminal.TermWakeSys } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, terminal.TermWakeSys } {
     while true {
         let cmd = cmd_ch.recv() catch { _ => break }
         match cmd {
@@ -336,7 +336,7 @@ priv fn run_tui_worker(
     std.sync.Sink.release(move w_inbox)
 }
 
-priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+priv fn run_tui_entry(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
     let loc = std.sys.Env.var("LC_ALL") ?? (std.sys.Env.var("LANG") ?? "en")
     let lang = sap_tui.detect_initial_lang(loc)
     let (mf, _, _, _) = sap_probe.load_run_context_fast(paths, reg, "")

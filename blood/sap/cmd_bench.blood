@@ -119,7 +119,7 @@ pub fn cmd_bench(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     args: [str],
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     if args.len() > 0 {
         match args[0] {
             "--help" | "-h" | "help" => { print_bench_help(); return 0 }
@@ -137,7 +137,7 @@ pub fn cmd_bench(
     cmd_bench_compare(paths, args)
 }
 
-priv fn cmd_bench_compare(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_compare(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let files: Vec<str> = []
     let base_label = ""
     let cand_label = ""
@@ -260,7 +260,7 @@ priv fn cmd_bench_compare(paths: sap_probe.HostPaths, args: [str]) -> u8 needs {
     0
 }
 
-pub fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core.BenchSummary, env_flags: str) needs { std.sys.Fs, std.sys.Clock } {
+pub fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core.BenchSummary, env_flags: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     ensure_parent_dir(paths.db_path)
     let _ = try {
         provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
@@ -303,7 +303,7 @@ pub fn persist_bench_summary(paths: sap_probe.HostPaths, appid: str, s: sap_core
 }
 
 /// Load bench_runs + bench_run_stats and evaluate cross-stack regressions (read-only).
-pub fn collect_bench_regressions(db_path: str, appid_filter: str) -> Vec<sap_core.BenchRegressionEntry> needs { std.sys.Fs, std.sys.Clock } {
+pub fn collect_bench_regressions(db_path: str, appid_filter: str) -> Vec<sap_core.BenchRegressionEntry> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let out: Vec<sap_core.BenchRegressionEntry> = []
     if !(std.sys.Fs.exists(db_path) catch { _ => false }) {
         return out
@@ -359,7 +359,7 @@ pub fn collect_bench_regressions(db_path: str, appid_filter: str) -> Vec<sap_cor
     out
 }
 
-priv fn cmd_bench_regress(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_regress(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let want_json: bool = false
     let appid = ""
     for i in 0..args.len() {
@@ -385,7 +385,7 @@ priv fn cmd_bench_regress(paths: sap_probe.HostPaths, args: [str]) -> u8 needs {
     0
 }
 
-priv fn cmd_bench_bisect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_bisect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let appid = ""
     let preset = "minimal-vs-full"
     let allow_ac: bool = false
@@ -430,7 +430,7 @@ priv fn cmd_bench_bisect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry
     rc
 }
 
-priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let appid = ""
     let label_a = "A"
     let env_a = ""
@@ -511,7 +511,7 @@ priv fn cmd_bench_arm(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, a
     rc
 }
 
-priv fn cmd_bench_status(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_status(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let want_json: bool = false
     let appid = ""
     for i in 0..args.len() {
@@ -560,7 +560,7 @@ priv fn cmd_bench_status(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { 
     rc
 }
 
-priv fn cmd_bench_cancel(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_cancel(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let want_json: bool = false
     let cancel_all: bool = false
     let appid = ""
@@ -610,7 +610,7 @@ priv fn cmd_bench_run(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     args: [str],
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let appid = ""
     let label_a = "A"
     let env_a = ""
@@ -737,7 +737,7 @@ priv fn exec_bench_leg(
     }
 }
 
-priv fn cmd_bench_history(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_bench_history(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let want_json: bool = false
     let appid = ""
     let limit: i64 = 25

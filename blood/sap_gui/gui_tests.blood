@@ -168,3 +168,21 @@ test "v0.0.26 regression: fallible image decode, non-finite bench canvas guard, 
     assert cycle_lact_value("", ["Quiet", "Turbo"]) == "Quiet"
     assert cycle_lact_value("Turbo", ["Quiet", "Turbo"]) == ""
 }
+
+test "v0.0.27 idiomatic: image crop/resample_region and grapheme-safe LengthLimit clamping" {
+    let src = image.Image { w: 4u32, h: 4u32, pixels: Vec.filled(64, 128u8) }
+    let cropped = image.crop(src, image.Rect { x: 1u32, y: 1u32, w: 2u32, h: 2u32 })?
+    assert cropped.w == 2u32 && cropped.h == 2u32 && cropped.pixels.len() == 16
+    let resized = image.resample_region(src, image.Rect { x: 0u32, y: 0u32, w: 4u32, h: 4u32 }, 2u32, 2u32, .Lanczos)?
+    assert resized.w == 2u32 && resized.h == 2u32 && resized.pixels.len() == 16
+
+    // Ensure Cyrillic UTF-8 strings clamp cleanly on grapheme boundaries (never splitting a 2-byte scalar).
+    let s = build_demo_state(.Ru)
+    let cyr = "КириллицаТестПрофильИгры"
+    s.search_field.set("${cyr}${cyr}${cyr}${cyr}${cyr}")
+    clamp_field_graphemes(mut s.search_field, 12u64)
+    assert s.search_field.value == "КириллицаТес"
+    s.local_rule_appid.set("12345678901234567890")
+    clamp_field_graphemes(mut s.local_rule_appid, 16u64)
+    assert s.local_rule_appid.value == "1234567890123456"
+}

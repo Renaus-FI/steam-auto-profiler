@@ -1,7 +1,7 @@
 namespace sap_db
 
 test "in-memory machine.db schema, diffs, games, telemetry, and recovery round-trip" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         init_schema()?
         let c1 = upsert_package("mesa-git", "27.0.0-1", 1000, 1000)?
         assert c1
@@ -53,7 +53,7 @@ test "in-memory machine.db schema, diffs, games, telemetry, and recovery round-t
 }
 
 test "load_warm_bundle_ro sees WAL writes from sql.sqlite.Open" {
-    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let td = std.r#test.TempDir.new_in("/tmp", "sap-db-ro")?
         defer std.r#test.TempDir.close_quiet(move td)
         let db_path = std.path.join(td.path(), "machine.db")
@@ -102,7 +102,7 @@ test "load_warm_bundle_ro sees WAL writes from sql.sqlite.Open" {
 }
 
 test "stats, recovery clear, and maintain_db work on in-memory machine.db" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         init_schema()?
         upsert_package("mesa-git", "27.0.0-1", 1000, 1000)?
         upsert_game(sap_core.GameFacts {
@@ -144,7 +144,7 @@ test "stats, recovery clear, and maintain_db work on in-memory machine.db" {
 }
 
 test "v1 to v2 schema migration preserves existing rows and adds intelligence tables" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         // Seed legacy v1 schema with existing telemetry and recovery rows.
         sql.exec_script("""
             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
@@ -216,7 +216,7 @@ test "v1 to v2 schema migration preserves existing rows and adds intelligence ta
 }
 
 test "load_warm_bundle_ro enriches game_intel, AWACY external anti-cheat, and ProtonDB" {
-    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let td = std.r#test.TempDir.new_in("/tmp", "sap-db-v2-ro")?
         defer std.r#test.TempDir.close_quiet(move td)
         let db_path = std.path.join(td.path(), "machine.db")
@@ -243,7 +243,7 @@ test "load_warm_bundle_ro enriches game_intel, AWACY external anti-cheat, and Pr
 }
 
 test "load_warm_bundle_ro warm sidecar caches, invalidates on DB write, and survives corruption" {
-    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let td = std.r#test.TempDir.new_in("/tmp", "sap-db-wcache")?
         defer std.r#test.TempDir.close_quiet(move td)
         let db_path = std.path.join(td.path(), "machine.db")
@@ -281,7 +281,7 @@ test "load_warm_bundle_ro warm sidecar caches, invalidates on DB write, and surv
 }
 
 test "net_probes, net_profiles, and net_shaper_state round-trip without disturbing existing tables" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         init_schema()?
         upsert_game(sap_core.GameFacts { appid: "594650", name: "Sample Shooter", runtime_target: .Proton, game_class: .CompetitiveAnticheat }, 100)?
         let probe = sap_core.NetProbeReport {
@@ -324,7 +324,7 @@ test "net_probes, net_profiles, and net_shaper_state round-trip without disturbi
 }
 
 test "v0.0.26 regression: WARM_CACHE_VERSION invalidates stale sidecar and uninitialized DB fails open" {
-    provide { std.sys.SystemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let td = std.r#test.TempDir.new_in("/tmp", "sap-db-v26")?
         defer std.r#test.TempDir.close_quiet(move td)
         let db_path = std.path.join(td.path(), "machine.db")
@@ -356,7 +356,7 @@ test "v0.0.26 regression: WARM_CACHE_VERSION invalidates stale sidecar and unini
 }
 
 test "v4.3 migration: pre-v4.3 bench_runs and recovery_states upgrade idempotently and keep rows" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         // Simulate legacy v4.2.0 tables without the additive v4.3.0 columns.
         sql.exec_script("""
             CREATE TABLE bench_runs (
@@ -436,11 +436,51 @@ test "v4.3 migration: pre-v4.3 bench_runs and recovery_states upgrade idempotent
 }
 
 test "save_recovery_state ignores empty or whitespace-only appid" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         init_schema()?
         save_recovery_state(sap_core.RecoveryState { appid: "", stage: 1, mode: .SafeLayers, consecutive_crashes: 1 }, 100)?
         save_recovery_state(sap_core.RecoveryState { appid: "   ", stage: 1, mode: .SafeLayers, consecutive_crashes: 1 }, 100)?
         let rows = list_recovery_states()?
         assert rows.is_empty()
+    }
+}
+
+test "v0.0.27 audit: bsqlite JsonText/AggJsonText and seeded SQL random() work cleanly (#11005)" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        upsert_game(sap_core.GameFacts { appid: "1091500", name: "Sample One", runtime_target: .Proton, game_class: .NativeFsr4 }, 100)?
+        upsert_game(sap_core.GameFacts { appid: "594650", name: "Sample Two", runtime_target: .Proton, game_class: .CompetitiveAnticheat }, 100)?
+        let r_obj = sql.scalar<str>("SELECT json_object('k', 'v')", [])?
+        assert r_obj.contains("\"k\"") && r_obj.contains("\"v\"")
+        let r_arr = sql.scalar<str>("SELECT json_array(appid, name) FROM games WHERE appid = '1091500'", [])?
+        assert r_arr.contains("1091500") && r_arr.contains("Sample One")
+        let r_jex = sql.scalar<str>("SELECT json_extract(json_object('app', appid), '$.app') FROM games WHERE appid = '594650'", [])?
+        assert r_jex == "594650"
+        let r_rnd = sql.scalar<i64>("SELECT random()", [])?
+        let _ = r_rnd
+    }
+}
+
+test "v0.0.27 idiomatic: OpenBytes and export_bytes round-trip in-memory machine.db snapshot (#11390)" {
+    let snap: Vec<u8> = []
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }, 1000)?
+        upsert_game(sap_core.GameFacts { appid: "1091500", name: "Snapshot RPG", runtime_target: .Proton, game_class: .NativeFsr4 }, 1000)?
+        save_recovery_state(sap_core.RecoveryState { appid: "1091500", stage: 1, mode: .SafeLayers, consecutive_crashes: 1, recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 1000 }, 1000)?
+        upsert_net_profile("1091500", sap_core.NetDecision { profile: .MmoCoopExtraction, profile_source: "test", dscp: "af41", cake_tin: "video", boost_active: true }, 1000)?
+        snap = sql.sqlite.Sqlite.export_bytes()?
+    }
+    assert !snap.is_empty()
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.OpenBytes(move snap, sql.sqlite.MemoryOptions {}) } {
+        assert (get_meta("schema_version")?) == .Some("2")
+        let mf = load_machine_facts()?
+        assert mf is .Some(m) && m.display_hz == 240 && m.gpu_is_rdna4
+        let gf = load_game_facts("1091500")?
+        assert gf is .Some(g) && g.name == "Snapshot RPG" && g.game_class == .NativeFsr4
+        let rs = load_recovery_state("1091500")?
+        assert rs.stage == 1 && rs.mode == .SafeLayers
+        let np = load_net_profile("1091500")?
+        assert np is .Some(p) && p.net_profile == "mmo-coop-extraction" && p.dscp == "af41"
     }
 }

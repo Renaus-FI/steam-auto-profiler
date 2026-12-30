@@ -104,7 +104,7 @@ priv fn run_gui_worker(
     user_name: str,
     host_name: str,
     sinks: Vec<str>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
     while true {
         let cmd = cmd_ch.recv() catch { _ => break }
         match cmd {
@@ -256,7 +256,12 @@ priv fn load_game_banners(mut sh: ui.Window, mut s: GuiState) -> Vec<ui.ImageId>
         if raw.is_empty() || raw.len() > max_bytes { continue }
         let img = image.decode(raw.view_of(), image.Caps.default()) catch { _ => continue }
         if img.w == 0 || img.h == 0 { continue }
-        let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        let upload_img = if img.w > 440u32 || img.h > 206u32 {
+            image.resample_region(img, image.Rect { x: 0u32, y: 0u32, w: img.w, h: img.h }, 440u32, 206u32, .Lanczos) catch { _ => img }
+        } else {
+            img
+        }
+        let id = sh.upload_image(upload_img.pixels.view_of(), upload_img.w.to_u64(), upload_img.h.to_u64())
         s.games[i].banner_image = .Some(id)
         ids.push(id)
         loaded += 1

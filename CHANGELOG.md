@@ -4,6 +4,39 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.4.0] - 2026-12-30
+
+### Changed
+- **Blood `v0.0.27` (`635fdfc3b31d20361847ba01d5da6d3fd8193937`, store vintage `#b6a0044a`) Toolchain Upgrade & Lockfile:** Upgraded `blood/workspace.blood`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml` to pinned Blood `v0.0.27` (SHA-256 `cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a`), refreshed all 19 locked dependencies (`5e39bf1df33b` → `635fdfc3b31d`, adding `.Random` to `bsqlite` and `sql.sqlite`), added direct `ui.doc` edge to `sap_gui`, propagated `std.sys.Random` across all non-entry `sql.sqlite.Open` callers and `std.sys.Random.Fixed` across DB/TUI tests, and resolved the stricter `v0.0.27` owned mutated local rule in `sap/repo_parity_tests.blood`. `blood lint` reports 0 errors and 0 `unwired_export` warnings (#11570).
+- **Idiomatic Blood `v0.0.27` Modernization:**
+  - `sap_db/store_tests.blood`: added zero-disk-I/O `sql.sqlite.Sqlite.export_bytes()` + `sql.sqlite.OpenBytes(...)` snapshot round-trip test (#11390).
+  - `sap/repo_parity_tests.blood`: adopted `std.path.anchor_in(.Posix, doc_dir, target)` for markdown link resolution (#11790).
+  - `sap_gui/main.blood`: added `image.resample_region(..., 440, 206, .Lanczos)` downsampling for oversized Steam header banners (#11166).
+  - `sap_gui/view.blood`: migrated legacy pipe closures to brace closures and enforced grapheme-safe input bounds using `ui.doc.LengthLimit` (`96` for search, `16` for AppID) (#11194).
+  - `sap_gui/gui_tests.blood`: added coverage for `image.crop`, `image.resample_region`, and Cyrillic/UTF-8 `ui.doc.LengthLimit` clamping.
+- **Tightened Verification Gate (`scripts/check.sh`):** Enforced strict `libc.so.6`-only linkage for `build/sap-net-boost` (removing the `libm.so.` allowance) and added `groff -ww -man -Tutf8 docs/man/*.1` checks inside stage `[7/8]`.
+- **Refreshed Synthetic Screenshot:** Re-rendered zero-PII EN screenshot `docs/assets/sap-gui.png` (`SAP v4.4.0`, `blood 0.0.27`) and verified both EN/RU headless Vulkan renders show zero `#12182` layout/inset regressions.
+
+### Added
+- **Blood `v0.0.27` Silent-Behavior Audit Regression Tests (103 → 107 tests):**
+  - `sap_tui/app_tests.blood`: verified legacy LF (`0x0A`) decodes as `('j', MOD_CTRL)` (#12037) without triggering `NextItem` or accepting/mutating search, while CR (`0x0D`) decodes as `KEY_ENTER`.
+  - `sap_db/store_tests.blood`: verified `bsqlite` JSON row decoding (`json_object`, `json_array`, `json_extract`) and seeded SQL `random()` under `std.sys.Random.Fixed` (#11005; noted `json_group_array` returns `Error.Usage` in `bsqlite` `v0.0.27`).
+
+### Fixed
+- **`vr-run` Session Tracking, `comp_ipc` Readiness & OpenXR/NTSync/PipeWire Environment (`ec40e63`):** Added `vr-run.sessions` PID registration/unregistration (preserving WayVR during headset sleep and unregistering before `vr-mode off`), non-weakening `comp_ipc` readiness wait loop, host `LD_LIBRARY_PATH` preservation, `last-vr.log` / `last-<appid>.log` exit summaries, and `PROTON_USE_NTSYNC=1` / `PROTON_USE_PIPEWIRE=1` / `PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES=1` exports.
+
+### Benchmarks (BEFORE `v0.0.26` @ `ec40e63` vs AFTER `v4.4.0` / `v0.0.27`)
+- Cold `blood check` (fresh temp `--db`): **4577.35 ms → 4543.07 ms** (−0.7%).
+- Warm launch (`make bench`, 5 runs): **1.06 ms → 1.06 ms** median (min **1.02 ms**, `< 1.5 ms` target).
+- `SAP_NO_CACHE=1` volatile refresh (5 runs): **17.95 ms → 18.81 ms** median (min **18.10 ms**).
+- `blood profile sap.main --alloc --no-checksum -- run --dry-run --json 1091500`:
+  - Wall: **0.73 ms → 0.68 ms** (−6.8%) | RSS: **5.9 MiB → 5.5 MiB**
+  - PMU: insns **4.12M → 4.11M**, cycles **1.84M → 1.83M**, IPC **2.24 → 2.24**, br-miss **17.8K → 17.6K**, l1d **16.0K → 15.4K**, dtlb **509 → 509**
+  - Allocations: allocs **325 → 325**, bytes **102.6 KiB → 102.6 KiB**, **buf-copies 0 → 0**
+- `sap db sync --force`: internal **755 ms → 657 ms** (−13.0%), wall **788.09 ms → 686.00 ms** (−13.0%).
+- Stripped binary sizes: `build/sap` **9,195,080 B → 9,166,472 B** (`libc.so.6` + `libm.so.6` only); `build/sap-net-boost` **733,536 B → 706,112 B** (−3.7%, `libc.so.6` only); `build/sap-gui` **9,493,856 B → 9,627,664 B**.
+- Formal verification & tests: **7 `pkg/verify` models, 26 `verify.breaks` mutation gates, 107/107 tests passing, 0 Python files, 0 runtime Bash scripts in `bin/`**.
+
 ## [4.3.0] - 2026-12-29
 
 ### Added

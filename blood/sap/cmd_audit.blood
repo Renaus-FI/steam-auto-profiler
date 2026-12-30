@@ -6,7 +6,7 @@ pub fn cmd_audit(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     args: [str],
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let want_json: bool = false
     for i in 0..args.len() {
         match args[i] {

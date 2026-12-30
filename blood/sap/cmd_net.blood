@@ -161,7 +161,7 @@ priv fn format_net_status_text(s: sap_probe.NetStatusSnapshot, last_opt: Option<
     out
 }
 
-priv fn persist_probe_and_plan(paths: sap_probe.HostPaths, p: sap_core.NetProbeReport, cal: sap_core.CakeCalibrationPlan, applied: bool) needs { std.sys.Fs, std.sys.Clock } {
+priv fn persist_probe_and_plan(paths: sap_probe.HostPaths, p: sap_core.NetProbeReport, cal: sap_core.CakeCalibrationPlan, applied: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     ensure_parent_dir(paths.db_path)
     let _ = try {
         provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
@@ -187,7 +187,7 @@ priv fn persist_probe_and_plan(paths: sap_probe.HostPaths, p: sap_core.NetProbeR
     }
 }
 
-priv fn load_latest_probe_ro(paths: sap_probe.HostPaths) -> Option<sap_db.NetProbeRow> needs { std.sys.Fs, std.sys.Clock } {
+priv fn load_latest_probe_ro(paths: sap_probe.HostPaths) -> Option<sap_db.NetProbeRow> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let out: Option<sap_db.NetProbeRow> = .None
     let _ = try {
         provide { sql.sqlite.Open(paths.db_path, sap_db.local_open_options()) } {
@@ -203,7 +203,7 @@ pub fn cmd_net(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     args: [str],
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let action = if args.len() > 0 { args[0].clone() } else { "status" }
     if action == "--help" || action == "-h" || action == "help" {
         print_net_help()

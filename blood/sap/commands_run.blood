@@ -6,7 +6,7 @@ pub fn load_facts_for_appid(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     appid: str,
-) -> (sap_core.MachineFacts, sap_core.GameFacts, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+) -> (sap_core.MachineFacts, sap_core.GameFacts, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let (mf, gf, _, cs) = sap_probe.load_run_context_fast(paths, reg, appid)
     (mf, gf, cs)
 }
@@ -180,11 +180,11 @@ priv fn resolve_run_appid(parsed: RunArgs) -> str needs { std.sys.Env } {
 
 /// Fast zero-PoolTasks entry for `sap run`. Returns `.None` when cold DB sync or
 /// SAP_NO_CACHE=1 / SAP_FORCE_DB_REBUILD=1 requires `std.tasks.Tasks`.
-pub fn cmd_run_warm_opt(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+pub fn cmd_run_warm_opt(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     cmd_run_inner(paths, reg, args, true)
 }
 
-pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn cmd_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let parsed = parse_run_args(args)
     if parsed.help {
         print_run_help()
@@ -216,7 +216,7 @@ priv fn cmd_run_inner(
     reg: sap_core.RulesRegistry,
     args: [str],
     warm_only: bool,
-) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let parsed = parse_run_args(args)
     if parsed.help {
         print_run_help()
@@ -244,7 +244,7 @@ priv fn execute_run_with_context(
     parsed: RunArgs,
     ctx: (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str),
     bench_session: Option<sap_db.BenchSessionRow>,
-) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     if parsed.want_ui {
         let sap_self = (try std.sys.Process.self_path()).ok() ?? "sap"
         let cmd = std.sys.command(sap_self)
@@ -640,7 +640,7 @@ priv fn vr_session_unregister(path: str, pid_s: str) needs { std.sys.Fs } {
     }
 }
 
-pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let vr_parsed = parse_vr_args(args)
     if vr_parsed.help {
         write_stdout("Usage:\n  vr-run %command% [args...]\n  vr-run [--dry-run] [--] <command> [args...]\n")
@@ -799,7 +799,7 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
 }
 
 /// Public `sap doctor [--fix] [--clean-stale] [--json]` subcommand handler.
-pub fn cmd_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn cmd_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let do_fix: bool = false
     let want_json: bool = false
     for i in 0..args.len() {
@@ -855,7 +855,7 @@ pub struct DoctorJsonReport {
     pub audit_summary: str = ""
 }
 
-priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_fix: bool, want_json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+priv fn run_doctor(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, do_fix: bool, want_json: bool) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let (mf, _, _, cs) = sap_probe.load_run_context_fast(paths, reg, "")
     let report = DoctorJsonReport {
         version: sap_core.VERSION
@@ -1200,7 +1200,7 @@ priv fn finalize_armed_bench_leg(
     cap_dir: str,
     active_label: str,
     active_env: str,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let .Some(csv_path) = find_newest_capture_csv(cap_dir) else {
         log_launch_error(paths, "SAP Bench: no MangoHud CSV captured for ${appid} (${bs.stage}) in ${cap_dir}")
         let _ = sap_probe.run_cmd_capture("notify-send", ["SAP Bench", "No MangoHud CSV captured for AppID ${appid} (${active_label})."], 2)

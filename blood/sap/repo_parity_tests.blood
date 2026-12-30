@@ -65,10 +65,10 @@ priv fn t_check_local_md_links(doc_path: str, doc_dir: str, text: str) needs { s
         if raw.is_empty() || raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("#") || raw.starts_with("mailto:") {
             continue
         }
-        let target = raw
-        if (try raw.find("#")) is .Ok(h) { target = raw[0..h] }
+        let target = raw.clone()
+        if (try raw.find("#")) is .Ok(h) { target = raw[0..h].clone() }
         if target.is_empty() { continue }
-        let resolved = std.path.normalize("${doc_dir}/${target}")
+        let resolved = std.path.normalize(std.path.anchor_in(.Posix, doc_dir, target))
         if !(std.sys.Fs.exists(resolved) catch { _ => false }) {
             let _ = std.sys.Stdio.eprintln("Broken local link '${raw}' in ${doc_path} -> ${resolved}")
             assert false

@@ -104,7 +104,7 @@ priv fn run_gui_worker(
     user_name: str,
     host_name: str,
     sinks: Vec<str>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random } {
     while true {
         let cmd = cmd_ch.recv() catch { _ => break }
         match cmd {

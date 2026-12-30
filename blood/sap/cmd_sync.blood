@@ -3,7 +3,7 @@ namespace sap
 // Game detection and span-accurate Steam VDF LaunchOptions synchronization.
 
 
-pub fn cmd_detect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
+pub fn cmd_detect(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let want_inspect: bool = false
     let want_json: bool = false
     let want_audio: bool = false

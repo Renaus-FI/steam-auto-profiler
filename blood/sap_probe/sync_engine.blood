@@ -910,7 +910,7 @@ pub fn load_run_context_fast(
     paths: HostPaths,
     reg: sap_core.RulesRegistry,
     appid: str,
-) -> (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+) -> (sap_core.MachineFacts, sap_core.GameFacts, sap_core.RecoveryState, str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     let force_rebuild = (std.sys.Env.var("SAP_FORCE_DB_REBUILD") ?? "0") == "1"
     let no_cache = (std.sys.Env.var("SAP_NO_CACHE") ?? "0") == "1"
 
@@ -990,7 +990,7 @@ pub fn load_run_context_fast(
 pub fn load_or_probe_machine_facts_fast(
     paths: HostPaths,
     reg: sap_core.RulesRegistry,
-) -> (sap_core.MachineFacts, str) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
+) -> (sap_core.MachineFacts, str) needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Process, std.tasks.Tasks } {
     let (mf, _, _, status) = load_run_context_fast(paths, reg, "")
     (mf, status)
 }

@@ -69,7 +69,7 @@ priv fn collect_installed_compat_tools(steam_root: str) -> Vec<str> needs { std.
         for ei in 0..entries.len() {
             let nm = entries[ei].name
             if nm.starts_with(".") { continue }
-            sap_core.vec_push_unique(mut out, nm.clone())
+            sap_core.vec_push_unique(mut out, nm)
         }
     }
     out

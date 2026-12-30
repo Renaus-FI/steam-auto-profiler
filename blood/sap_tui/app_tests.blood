@@ -57,7 +57,7 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
         ], [],
         ["[OK] Ready"], ["[OK] Proton contract clean"], [
             ("1091500", sap_core.ProfileToggleState { lsfg: .On, lsfg_model: .V40, auto_save_backup: .On }),
-        ], "blood 0.0.26", "Launches: 0 total",
+        ], "blood 0.0.27", "Launches: 0 total",
     )
     apply_tui_v41_extras(
         mut state,
@@ -180,7 +180,7 @@ test "headless TUI fuzzy search filters games and toggles persist atomically" {
 }
 
 test "TUI recovery clear and PII-scrubbed diagnostic export" {
-    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
         sap_db.init_schema()?
         sap_db.save_recovery_state(sap_core.RecoveryState {
             appid: "1091500", stage: 2, mode: .ConservativeWayland, consecutive_crashes: 2
@@ -216,4 +216,36 @@ test "v0.0.26 regression: terminal caps_from_env works under explicit Env capabi
         assert rt.theme().mode is .Dark
         assert emitted > 0
     }
+}
+
+test "v0.0.27 audit: legacy LF 0x0A decodes as Ctrl-J without triggering NextItem or SearchAccept (#12037)" {
+    let stream = terminal.input_stream()
+    let lf_ev = terminal.decode(mut stream, [0x0Au8], 0u64)
+    assert lf_ev is terminal.Event.Key { code, mods, .. } && code == 'j' && (mods & terminal.MOD_CTRL) != 0
+
+    let stream2 = terminal.input_stream()
+    let cr_ev = terminal.decode(mut stream2, [0x0Du8], 1u64)
+    assert cr_ev is terminal.Event.Key { code, .. } && code == terminal.KEY_ENTER
+
+    let games = sample_games()
+    let state = build_tui_state(.En, sap_core.MachineFacts {}, games.view_of(), [], [], [], [])
+    let _ = update(mut state, .SelectTab(.Games))
+    let sel_before = state.selected
+    // Normal mode: Ctrl-J must NOT advance selection like bare 'j'.
+    let act_normal = on_event(mut state, lf_ev)
+    assert act_normal is .None
+    assert state.selected == sel_before
+
+    // Search mode: Ctrl-J must NOT accept or mutate the query; CR accepts search.
+    let _ = update(mut state, .StartSearch)
+    let _ = update(mut state, .SearchChar('c'))
+    let act_search_lf = on_event(mut state, lf_ev)
+    assert act_search_lf is .None
+    assert state.search_active
+    assert state.search_query == "c"
+
+    let act_search_cr = on_event(mut state, cr_ev)
+    assert !(act_search_cr is .None)
+    assert !state.search_active
+    assert state.search_query == "c"
 }

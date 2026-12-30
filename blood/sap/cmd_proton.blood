@@ -27,7 +27,7 @@ pub fn cmd_proton(
     paths: sap_probe.HostPaths,
     reg: sap_core.RulesRegistry,
     args: [str],
-) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock } {
+) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let sub = if args.len() > 0 { args[0].clone() } else { "list" }
     match sub {
         "--help" | "-h" | "help" => {
@@ -101,7 +101,7 @@ priv fn cmd_proton_list(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { s
     0
 }
 
-priv fn cmd_proton_channel(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+priv fn cmd_proton_channel(paths: sap_probe.HostPaths, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } {
     let want_json: bool = false
     let dry_run: bool = false
     let req_ch = ""

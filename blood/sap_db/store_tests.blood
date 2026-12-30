@@ -460,3 +460,27 @@ test "v0.0.27 audit: bsqlite JsonText/AggJsonText and seeded SQL random() work c
         let _ = r_rnd
     }
 }
+
+test "v0.0.27 idiomatic: OpenBytes and export_bytes round-trip in-memory machine.db snapshot (#11390)" {
+    let snap: Vec<u8> = []
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        init_schema()?
+        save_machine_facts(sap_core.MachineFacts { gpu_vendor: .Amd, gpu_is_rdna4: true, display_hz: 240 }, 1000)?
+        upsert_game(sap_core.GameFacts { appid: "1091500", name: "Snapshot RPG", runtime_target: .Proton, game_class: .NativeFsr4 }, 1000)?
+        save_recovery_state(sap_core.RecoveryState { appid: "1091500", stage: 1, mode: .SafeLayers, consecutive_crashes: 1, recorded_proton_version: "11.0", recorded_mesa_version: "27.0", recorded_epoch: 1000 }, 1000)?
+        upsert_net_profile("1091500", sap_core.NetDecision { profile: .MmoCoopExtraction, profile_source: "test", dscp: "af41", cake_tin: "video", boost_active: true }, 1000)?
+        snap = sql.sqlite.Sqlite.export_bytes()?
+    }
+    assert !snap.is_empty()
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, sql.sqlite.OpenBytes(move snap, sql.sqlite.MemoryOptions {}) } {
+        assert (get_meta("schema_version")?) == .Some("2")
+        let mf = load_machine_facts()?
+        assert mf is .Some(m) && m.display_hz == 240 && m.gpu_is_rdna4
+        let gf = load_game_facts("1091500")?
+        assert gf is .Some(g) && g.name == "Snapshot RPG" && g.game_class == .NativeFsr4
+        let rs = load_recovery_state("1091500")?
+        assert rs.stage == 1 && rs.mode == .SafeLayers
+        let np = load_net_profile("1091500")?
+        assert np is .Some(p) && p.net_profile == "mmo-coop-extraction" && p.dscp == "af41"
+    }
+}

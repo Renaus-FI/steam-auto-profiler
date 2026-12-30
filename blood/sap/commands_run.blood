@@ -584,6 +584,62 @@ priv fn execute_run_with_context(
     exit_code
 }
 
+priv fn is_ascii_digits(s: str) -> bool {
+    let b: [u8] = s
+    if b.is_empty() { return false }
+    for i in 0..b.len() {
+        if b[i] < 48u8 || b[i] > 57u8 { return false }
+    }
+    true
+}
+
+priv fn ld_path_contains(haystack: str, needle: str) -> bool {
+    let parts = haystack.split(":")
+    for i in 0..parts.len() {
+        if parts[i] == needle { return true }
+    }
+    false
+}
+
+priv fn vr_session_register(path: str, pid_s: str) needs { std.sys.Fs } {
+    if path.is_empty() || !is_ascii_digits(pid_s) { return }
+    let live: Vec<str> = []
+    let existing = std.sys.Fs.read_text(path) catch { _ => "" }
+    let lines = existing.split("\n")
+    for i in 0..lines.len() {
+        let p = lines[i].trim()
+        if !is_ascii_digits(p) { continue }
+        if (std.sys.Fs.exists("/proc/${p}") catch { _ => false }) && !sap_core.vec_has_str(live.view_of(), p) {
+            live.push(p.clone())
+        }
+    }
+    if !sap_core.vec_has_str(live.view_of(), pid_s) {
+        live.push(pid_s.clone())
+    }
+    let body = "${std.text.join(live, "\n")}\n"
+    let _ = try write_text_atomic(path, body)
+}
+
+priv fn vr_session_unregister(path: str, pid_s: str) needs { std.sys.Fs } {
+    if path.is_empty() { return }
+    let existing = std.sys.Fs.read_text(path) catch { _ => return }
+    let live: Vec<str> = []
+    let lines = existing.split("\n")
+    for i in 0..lines.len() {
+        let p = lines[i].trim()
+        if !is_ascii_digits(p) || p == pid_s { continue }
+        if (std.sys.Fs.exists("/proc/${p}") catch { _ => false }) && !sap_core.vec_has_str(live.view_of(), p) {
+            live.push(p.clone())
+        }
+    }
+    if live.is_empty() {
+        let _ = try std.sys.Fs.remove(path)
+    } else {
+        let body = "${std.text.join(live, "\n")}\n"
+        let _ = try write_text_atomic(path, body)
+    }
+}
+
 pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args: [str]) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } {
     let vr_parsed = parse_vr_args(args)
     if vr_parsed.help {
@@ -593,13 +649,36 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     let (mf, _, _) = load_facts_for_appid(paths, reg, "")
     let keep_video = (std.sys.Env.var("VR_KEEP_RADV_VIDEO_FLAGS") ?? "0") == "1"
     let plan = sap_core.resolve_vr_plan(mf, keep_video)
+    let vr_appid = sap_core.normalize_appid(std.sys.Env.var("SteamAppId") ?? "")
+    if vr_appid.is_empty() {
+        vr_appid = sap_core.normalize_appid(std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? "")
+    }
+    if vr_appid.is_empty() {
+        vr_appid = extract_appid_from_cmd_args(vr_parsed.cmd_args.view_of())
+    }
+    let host_ld = std.sys.Env.var("LD_LIBRARY_PATH") ?? ""
+    if !host_ld.is_empty() {
+        for ei in 0..plan.env_set.len() {
+            if plan.env_set[ei].key == "LD_LIBRARY_PATH" {
+                let slr = plan.env_set[ei].value
+                if !slr.is_empty() && !ld_path_contains(host_ld, slr) {
+                    plan.env_set[ei].value = "${slr}:${host_ld}"
+                }
+                break
+            }
+        }
+    }
     if vr_parsed.dry_run {
         write_stdout("SAP v${sap_core.VERSION} — Steam Auto-Profiler (Pure Blood) VR dry run\n")
+        write_stdout("AppID: ${if !vr_appid.is_empty() { vr_appid } else { "(none)" }}\n")
         write_stdout("GPU: ${plan.gpu}\n")
         write_stdout("VR backend: ${mf.vr_backend}\n")
         write_stdout("VR service active: ${mf.vr_service_active}\n")
         write_stdout("VR encoder: ${mf.vr_encoder_summary}\n")
+        write_stdout("comp_ipc: ${if !mf.vr_socket_path.is_empty() { mf.vr_socket_path } else { "absent" }}\n")
         write_stdout("Scheduler: ${if mf.game_performance_available { "game-performance" } else { "direct" }}\n")
+        write_stdout("Sched mode: ${plan.sched_mode} (${plan.sched_mode_source})\n")
+        write_stdout("Net profile: ${plan.net_profile} (${plan.net_dscp})\n")
         write_stdout("Exported VR variables:\n")
         for ei in 0..plan.env_set.len() {
             write_stdout("${plan.env_set[ei].key}=${plan.env_set[ei].value}\n")
@@ -614,6 +693,29 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["on"], 5)
     }
+    // Non-weakening comp_ipc readiness check (never sets VR_FORCE_LAUNCH=1 or bypasses IPC).
+    if mf.vr_backend == "wivrn" && !paths.runtime_dir.is_empty() {
+        let sock = "${paths.runtime_dir}/wivrn/comp_ipc"
+        let sock_ready = std.sys.Fs.exists(sock) catch { _ => false }
+        if !sock_ready {
+            for _ in 0..12 {
+                std.time.sleep(std.time.millis(250))
+                if std.sys.Fs.exists(sock) catch { _ => false } {
+                    sock_ready = true
+                    break
+                }
+            }
+        }
+        if !sock_ready {
+            write_stderr("vr-run: warning: WiVRn comp_ipc socket missing (${sock}); ensure wivrn.service is running to avoid VRInitError 105")
+        }
+    }
+    // Register live VR session PID so wayvr-wivrn preserves WayVR during headset sleep mid-game.
+    let vr_sessions_path = if !paths.runtime_dir.is_empty() { "${paths.runtime_dir}/vr-run.sessions" } else { "" }
+    let vr_self_pid = self_pid_str()
+    vr_session_register(vr_sessions_path, vr_self_pid)
+    defer vr_session_unregister(vr_sessions_path, vr_self_pid)
+
     // Per-game scx_loader mode switch for VR (defaults to LowLatency when scx_loader is active).
     let vr_scx_acquired = scx_session_try_acquire(paths, mf, plan)
     defer scx_session_release_on_exit(paths, plan.sched_target_scheduler, vr_scx_acquired)
@@ -658,15 +760,8 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
         && (sap_probe.find_in_path("systemd-run", paths.path_env) is .Some(_))
     {
         let self_sap = (try std.sys.Process.self_path()).ok() ?? "sap"
-        let vr_appid = sap_core.normalize_appid(std.sys.Env.var("SteamAppId") ?? "")
-        if vr_appid.is_empty() {
-            vr_appid = sap_core.normalize_appid(std.sys.Env.var("STEAM_COMPAT_APP_ID") ?? "")
-        }
-        if vr_appid.is_empty() {
-            vr_appid = extract_appid_from_cmd_args(vr_parsed.cmd_args.view_of())
-        }
         let vr_slice = sap_core.net_scope_slice_for_launch(vr_appid, "vr-lan-stream", true)
-        let vr_unit_id = "sap-vr-${now_epoch_u64()}-${self_pid_str()}-${std.perf.now_ns() % 1000000}"
+        let vr_unit_id = "sap-vr-${now_epoch_u64()}-${vr_self_pid}-${std.perf.now_ns() % 1000000}"
         let scoped: Vec<str> = [
             "systemd-run", "--user", "--scope",
             "--slice=${vr_slice}",
@@ -678,6 +773,7 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
         for ci in 0..final_cmd.len() { scoped.push(final_cmd[ci].clone()) }
         final_cmd = scoped
     }
+    let vr_t_start = std.perf.now_ns()
     let rc = exec_game_fail_open(
         paths,
         final_cmd.view_of(),
@@ -685,6 +781,17 @@ pub fn cmd_vr_run(paths: sap_probe.HostPaths, reg: sap_core.RulesRegistry, args:
         plan.env_set.view_of(),
         plan.env_unset.view_of(),
     )
+    let vr_elapsed = (std.perf.now_ns() - vr_t_start) / 1000000000
+    if !paths.state_home.is_empty() {
+        let log_dir = "${paths.state_home}/steam-auto-profiler"
+        let vr_summary = "appid=${vr_appid} class=vr backend=${mf.vr_backend} elapsed=${vr_elapsed}s exit=${rc}\n"
+        let _ = try write_text_atomic("${log_dir}/last-vr.log", vr_summary)
+        if !vr_appid.is_empty() {
+            let _ = try write_text_atomic("${log_dir}/last-${vr_appid}.log", vr_summary)
+        }
+    }
+    // Unregister BEFORE vr-mode off so vr-mode sees 0 live VR sessions and restores PipeWire/WayVR cleanly.
+    vr_session_unregister(vr_sessions_path, vr_self_pid)
     if vr_auto_mode && !mf.vr_mode_path.is_empty() {
         let _ = sap_probe.run_cmd_capture(mf.vr_mode_path, ["off"], 5)
     }

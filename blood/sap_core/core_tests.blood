@@ -77,13 +77,19 @@ test "policy disables wmma_rdna3_workaround when explicit FSR4 model set (#364)"
 test "vr plan scrubs flatscreen overrides and sets DISABLE_AFMF/MAKO" {
     let mf = MachineFacts {
         gpu_vendor: .Amd, gpu_select_token: "1002:0000!"
+        ntsync_available: true, pipewire_active: true
         data_home: "/home/user/.local/share", config_home: "/home/user/.config"
-        runtime_dir: "/run/user/1000", vr_openxr_runtime: "/usr/share/openxr/1/openxr_wivrn.json"
+        runtime_dir: "/run/user/1000", vr_backend: "wivrn"
+        vr_openxr_runtime: "/usr/share/openxr/1/openxr_wivrn.json"
         vr_openvr_compat: "/opt/xrizer"
     }
     let p = resolve_vr_plan(mf, false)
+    assert p.ntsync == 1u8
     assert env_get(p.env_set.view_of(), "DISABLE_AFMF") == .Some("1")
     assert env_get(p.env_set.view_of(), "DISABLE_MAKO") == .Some("1")
+    assert env_get(p.env_set.view_of(), "PROTON_USE_NTSYNC") == .Some("1")
+    assert env_get(p.env_set.view_of(), "PROTON_USE_PIPEWIRE") == .Some("1")
+    assert env_get(p.env_set.view_of(), "PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES") == .Some("1")
     assert vec_has_str(p.env_unset.view_of(), "DXVK_HDR")
     assert vec_has_str(p.env_unset.view_of(), "PROTON_ENABLE_WAYLAND")
     assert vec_has_str(p.env_unset.view_of(), "RADV_EXPERIMENTAL")

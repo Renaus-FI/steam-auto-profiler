@@ -462,16 +462,41 @@ exit "${GAME_RC:-0}"
         let cc = std.json.Cursor.new(r_c.stdout)
         assert (cc.str_or("appid", "")?) == "1091500"
 
-        // Shape D: `sap vr` and `bin/vr-run` preserve --, -h, -vulkan and export DISABLE_AFMF=1
-        let r_d1 = t_run_proc(sap_bin, ["vr", slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=546560", "--", game.clone(), "--", "-h", "-vulkan"], .Some(base_env.clone()))
+        // Shape D: `sap vr` and `bin/vr-run` preserve --, -h, -vulkan, LD_LIBRARY_PATH, export DISABLE_AFMF=1,
+        // clean up vr-run.sessions on exit, and write last-vr.log / last-546560.log.
+        let vr_run_dir = "${dir}/vr-run-rt"
+        std.sys.Fs.make_dir_all(vr_run_dir)?
+        let vr_env = t_isolated_env(dir, [
+            ("PATH", "/usr/bin:/bin"),
+            ("XDG_RUNTIME_DIR", vr_run_dir.clone()),
+            ("LD_LIBRARY_PATH", "/tmp/sap-vr-extra-lib"),
+            ("VR_AUTO_MODE", "0"),
+        ])
+        let vr_env_no_id = t_env_drop_key(vr_env.view_of(), "SteamAppId")
+        vr_env_no_id = t_env_drop_key(vr_env_no_id.view_of(), "STEAM_COMPAT_APP_ID")
+        vr_env_no_id = t_env_drop_key(vr_env_no_id.view_of(), "GAMEID")
+        let r_d1 = t_run_proc(sap_bin, ["vr", slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=546560", "--", game.clone(), "--", "-h", "-vulkan"], .Some(vr_env_no_id.clone()))
         assert t_exit_code(r_d1) == 0
         assert r_d1.stdout.contains("GAME_ARGS:-- -h -vulkan")
         assert r_d1.stdout.contains("ENV_DISABLE_AFMF=1")
+        assert !(std.sys.Fs.exists("${vr_run_dir}/vr-run.sessions") catch { _ => true })
+        let vr_last = std.sys.Fs.read_text("${dir}/home/.local/state/steam-auto-profiler/last-vr.log")?
+        assert vr_last.contains("appid=546560") && vr_last.contains("class=vr") && vr_last.contains("exit=0")
+        let vr_app_last = std.sys.Fs.read_text("${dir}/home/.local/state/steam-auto-profiler/last-546560.log")?
+        assert vr_app_last.contains("appid=546560") && vr_app_last.contains("class=vr") && vr_app_last.contains("exit=0")
 
-        let r_d2 = t_run_proc(vr_shim, [slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=546560", "--", game.clone(), "--", "-h", "-vulkan"], .Some(base_env.clone()))
+        let r_d2 = t_run_proc(vr_shim, [slw.clone(), "--", reaper.clone(), "SteamLaunch", "AppId=546560", "--", game.clone(), "--", "-h", "-vulkan"], .Some(vr_env_no_id))
         assert t_exit_code(r_d2) == 0
         assert r_d2.stdout.contains("GAME_ARGS:-- -h -vulkan")
         assert r_d2.stdout.contains("ENV_DISABLE_AFMF=1")
+        assert !(std.sys.Fs.exists("${vr_run_dir}/vr-run.sessions") catch { _ => true })
+
+        let r_d3 = t_run_proc(vr_shim, ["--dry-run", "true"], .Some(vr_env))
+        assert t_exit_code(r_d3) == 0
+        assert r_d3.stdout.contains("LD_LIBRARY_PATH=${dir}/home/.local/share/wivrn-slr:/tmp/sap-vr-extra-lib")
+        assert r_d3.stdout.contains("comp_ipc:")
+        assert r_d3.stdout.contains("Sched mode:")
+        assert r_d3.stdout.contains("Net profile:")
 
         // Shape E: Real stdin inheritance through `sap run /bin/cat`
         let r_e = t_run_proc("/bin/sh", ["-c", "printf 'STDIN_PAYLOAD\\n' | \"$1\" run /bin/cat", "sh-arg0", sap_bin.clone()], .Some(base_env))

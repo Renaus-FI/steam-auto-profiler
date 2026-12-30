@@ -200,6 +200,16 @@ pub fn resolve_vr_plan(m: MachineFacts, keep_radv_video: bool) -> ResolvedPlan {
     env_set_kv(mut env, "DISABLE_AFMF", "1")
     env_set_kv(mut env, "DISABLE_LSFGVK", "1")
     env_set_kv(mut env, "DISABLE_MAKO", "1")
+    if m.ntsync_available {
+        plan.ntsync = 1u8
+        env_set_kv(mut env, "PROTON_USE_NTSYNC", "1")
+    }
+    if m.pipewire_active {
+        env_set_kv(mut env, "PROTON_USE_PIPEWIRE", "1")
+    }
+    if !m.vr_openxr_runtime.is_empty() || m.vr_backend == "wivrn" {
+        env_set_kv(mut env, "PRESSURE_VESSEL_IMPORT_OPENXR_1_RUNTIMES", "1")
+    }
     if m.gpu_vendor == .Amd {
         env_set_kv(mut env, "AMD_VULKAN_ICD", "RADV")
         if !m.gpu_select_token.is_empty() {

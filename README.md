@@ -1,8 +1,8 @@
 <div align="center">
 
-# SAP v4.4.0 — Steam Auto-Profiler
+# SAP v4.5.0 — Steam Auto-Profiler
 
-**100% Pure Blood (Zero Python, Zero runtime Bash) ~1.06ms Steam & Proton launch orchestrator, standalone privileged `sap-net-boost` QoS helper, per-game `scx_loader` (`SCHED_MODE`) control, ETag-cached game intelligence & network DB (`machine.db` v2, 22 tables) with stack-tuple regression detection, read-only `sap audit`, Proton channels with `stable-slr` fallback, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
+**100% Pure Blood (Zero Python, Zero runtime Bash) ~1.08ms Steam & Proton launch orchestrator, standalone privileged `sap-net-boost` QoS helper, per-game `scx_loader` (`SCHED_MODE`) control, ETag-cached game intelligence & network DB (`machine.db` v2, 22 tables) with stack-tuple regression detection, read-only `sap audit`, Proton channels with `stable-slr` fallback, native Vulkan GPU GUI (`sap-gui`), and formally verified guardrails for CachyOS / Arch Linux.**
 
 [![CI](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/Renaus-FI/steam-auto-profiler/actions/workflows/github-code-scanning/codeql/badge.svg)](https://github.com/Renaus-FI/steam-auto-profiler/security/code-scanning)
@@ -10,7 +10,7 @@
 [![License: MIT](https://img.shields.io/github/license/Renaus-FI/steam-auto-profiler)](LICENSE)
 <br>
 [![Platform](https://img.shields.io/badge/platform-CachyOS%20%7C%20Arch%20Linux-1793D1?logo=archlinux&logoColor=white)](docs/USER_GUIDE.md)
-[![Blood](https://img.shields.io/badge/Blood-0.0.27%20Pure-E63946)](blood/workspace.blood)
+[![Blood](https://img.shields.io/badge/Blood-0.0.28%20Pure-E63946)](blood/workspace.blood)
 [![SQLite](https://img.shields.io/badge/machine.db-v2%20(22%20tables)-003B57?logo=sqlite&logoColor=white)](docs/ARCHITECTURE.md)
 [![GUI](https://img.shields.io/badge/GUI-Native%20Vulkan%20(wgpu%20v29)%20%7C%20TUI-41CD52)](blood/sap_gui/main.blood)
 
@@ -18,7 +18,7 @@
 
 </div>
 
-**SAP v4.4.0 (`SAP — Steam Auto-Profiler`)** completes the **Blood `0.0.27`** upgrade (`635fdfc3b31d`, store vintage `#b6a0044a`, 7-package workspace, **0 `.py` files**, **0 runtime Bash scripts** in `bin/`), hardening `vr-run` (session tracking, `comp_ipc` wait loop, `LD_LIBRARY_PATH` preservation, NTSync/PipeWire/OpenXR exports), adopting idiomatic `v0.0.27` APIs (`sql.sqlite.OpenBytes`/`export_bytes`, `std.path.anchor_in`, `image.resample_region`, `ui.doc.LengthLimit`, brace closures), tightening `sap-net-boost` `ldd` isolation to **`libc.so.6` only** (`690 KiB` stripped), maintaining **~1.06 ms** warm launch overhead (**107/107 tests**, **7 `pkg/verify` models**, **26 `verify.breaks` mutation gates**).
+**SAP v4.5.0 (`SAP — Steam Auto-Profiler`)** completes the **Blood `0.0.28`** upgrade (`c3b7430d145e`, store vintage `#b6a0044a`, 7-package workspace, **0 `.py` files**, **0 runtime Bash scripts** in `bin/`), preserving strict zero-crypto/TLS isolation (zero `crypto.awslc` / `tls.awslc` / OpenSSL deps and zero `Ffi.archives` fetches), confirming automatic smooth discrete mouse-wheel easing (`#12326`) across all 5 `sap-gui` scroll containers, adding targeted `v0.0.28` silent-behavior audit tests (`#12326`, `#12455`, `#12310`, `#12474`, `#12483`), and maintaining **`libc.so.6`-only** `sap-net-boost` linkage (`706,112 B` stripped, byte-identical to `v4.4.0`) with **1.08 ms** warm launch median (**110/110 tests**, **7 `pkg/verify` models**, **26 `verify.breaks` mutation gates**).
 - **`sap`** — ultra-fast multi-call core CLI linking **ONLY `libc.so.6` and `libm.so.6`** (zero Vulkan/wgpu/`pkg/image`/libsqlite3 bloat, 100% offline warm path).
 - **`sap-net-boost`** — standalone minimal privileged QoS helper linking **ONLY `libc.so.6`** (zero SQLite/GUI/TUI deps, zero shell interpolation, atomic flock, refcounted sessions, RFC1918 LAN/WiVRn exempt set, rollback guard).
 - **`sap-gui`** — dedicated native **Vulkan GPU GUI** built with Blood `pkg/ui` + `pkg/image` + `wgpu-native v29` (EN + RU, 4 views), launched automatically by `sap ui` with seamless fallback to the native terminal UI `sap tui`.
@@ -49,18 +49,20 @@ flowchart TD
 
 Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --json 1091500`):
 
-| Metric | BEFORE (`v0.0.26`, `ec40e63`) | AFTER (`v4.4.0` / `v0.0.27`) | Notes |
+| Metric | BEFORE (`v0.0.27`, `233b3a1`) | AFTER (`v4.5.0` / `v0.0.28`) | Notes |
 | --- | --- | --- | --- |
-| Cold `blood check` (fresh temp `--db`) | 4577.35 ms (4.577 s) | **4543.07 ms (4.543 s)** | −0.7% |
-| Warm launch resolution (5 runs, median) | 1.06 ms | **1.06 ms** (min **1.02 ms**) | Well below 1.5 ms target |
-| `SAP_NO_CACHE=1` volatile refresh (median) | 17.95 ms | **18.81 ms** (min **18.10 ms**) | Live `scx_loader` probe included |
-| `blood profile` wall / RSS | 0.73 ms / 5.9 MiB | **0.68 ms / 5.5 MiB** | −6.8% wall (`FRONTEND_BOUND`) |
-| `blood profile` insns / cycles / IPC | 4.12M / 1.84M / 2.24 | **4.11M / 1.83M / 2.24** | br-miss 17.8K→**17.6K**, l1d 16.0K→**15.4K**, dtlb **509** |
-| `blood profile` allocs / bytes / buf-copies | 325 / 102.6 KiB / 0 | **325 / 102.6 KiB / 0** | **0 buf-copies** preserved |
-| `sap db sync --force` (internal / wall) | 755 ms / 788.09 ms | **657 ms / 686.00 ms** | **−13.0%** faster |
-| Stripped `sap` / `sap-net-boost` / `sap-gui` | 9.20 MB / 0.73 MB / 9.49 MB | **9.17 MB / 0.71 MB / 9.63 MB** | `sap`: `libc`+`libm`; `sap-net-boost`: **`libc` only** (−3.7%) |
+| Cold `blood check` (fresh temp `--db`) | 4708.71 ms (4.709 s) | **4255.53 ms (4.256 s)** | **−9.6%** |
+| Warm incremental `blood check` | 49.15 ms | **38.71 ms** | **−21.2%** |
+| Steady-state `blood test` wall time | 10011.05 ms (107 picked, 68 exec) | **9460.83 ms** (110 picked, 71 exec) | **−5.5%** w/ +3 tests (`#12427`) |
+| Warm launch resolution (5 runs, median) | 1.06 ms (min 1.03 ms) | **1.08 ms** (min **1.04 ms**) | Well below 1.5 ms target |
+| `SAP_NO_CACHE=1` volatile refresh (median) | 18.43 ms (min 18.16 ms) | **18.28 ms** (min **17.88 ms**) | −0.8% |
+| `blood profile` wall / RSS | 0.68 ms / 5.6 MiB | **0.71 ms / 5.5 MiB** | `FRONTEND_BOUND` (load 4.00 vs 2.31) |
+| `blood profile` insns / cycles / IPC | 4.14M / 1.83M / 2.26 | **4.14M / 1.82M / 2.27** | fe 34.0%→**33.6%**, l1d 16.1K→**15.9K**, dtlb 527→**517** |
+| `blood profile` allocs / bytes / buf-copies | 343 / 103.8 KiB / 0 | **343 / 103.8 KiB / 0** | **0 buf-copies** preserved |
+| `sap db sync --force` (internal / wall) | 660 ms / 688.75 ms | **662 ms / 690.79 ms** | Virtually identical |
+| Stripped `sap` / `sap-net-boost` / `sap-gui` | 9.17 MB / 0.71 MB / 9.63 MB | **9.19 MB / 0.71 MB / 9.67 MB** | `sap`: `libc`+`libm`; `sap-net-boost`: **`libc` only** (identical SHA-256) |
 | Python files / runtime Bash in `bin/` | 0 / 0 | **0 / 0** | 100% Pure Blood + POSIX shims |
-| Formal verification & tests | 7 models, 26 `verify.breaks`, 103 tests | **7 models, 26 `verify.breaks`, 107 tests** | 107/107 passing |
+| Formal verification & tests | 7 models, 26 `verify.breaks`, 107 tests | **7 models, 26 `verify.breaks`, 110 tests** | 110/110 passing |
 
 ---
 
@@ -68,7 +70,7 @@ Measured with `LC_ALL=C` (`make bench` and `make profile`, `sap run --dry-run --
 
 `sap ui` launches the dedicated native **Vulkan GPU GUI (`sap-gui`)** when a graphical session is active, and falls back seamlessly to the upgraded native Blood terminal UI **`sap tui`** (EN + RU, Game Intelligence badges, `[o]` online catalog sync, `bench_runs`, `storage_prefixes`):
 
-![SAP v4.4.0 Native Vulkan GUI (Blood 0.0.27 pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
+![SAP v4.5.0 Native Vulkan GUI (Blood 0.0.28 pkg/ui + pkg/image + wgpu-native v29, synthetic zero-PII demo data)](docs/assets/sap-gui.png)
 
 ---
 
@@ -91,7 +93,7 @@ All online catalog refreshes happen strictly inside `sap db sync --online` and t
 
 ### 1. Build & Install (User-Space, Zero `sudo`)
 
-Requirements: Blood `0.0.27+`, Clang 16+, and (for `sap-gui`) `wgpu-native v29` + Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev libs.
+Requirements: Blood `0.0.28+`, Clang 16+, and (for `sap-gui`) `wgpu-native v29` + Wayland/XCB/xkbcommon/FreeType/HarfBuzz/Fontconfig dev libs.
 
 ```bash
 make build

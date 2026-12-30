@@ -1,4 +1,4 @@
-# SAP v4.4.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
+# SAP v4.5.0 — Steam Auto-Profiler Architecture (100% Pure Blood)
 
 ## Design Goal
 
@@ -13,7 +13,7 @@ Core `sap`, privileged helper `sap-net-boost`, and native Vulkan `sap-gui` are b
 
 ## Workspace & Module Map (`blood/workspace.blood`)
 
-The Blood workspace is pinned to toolchain `0.0.27` (`blood/workspace.blood`) and split across seven packages with strict capability isolation:
+The Blood workspace is pinned to toolchain `0.0.28` (`blood/workspace.blood`) and split across seven packages with strict capability isolation:
 
 ```text
 blood/

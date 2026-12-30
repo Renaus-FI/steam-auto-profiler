@@ -57,7 +57,7 @@ test "headless TUI renders EN/RU across all 4 tabs and diff view" {
         ], [],
         ["[OK] Ready"], ["[OK] Proton contract clean"], [
             ("1091500", sap_core.ProfileToggleState { lsfg: .On, lsfg_model: .V40, auto_save_backup: .On }),
-        ], "blood 0.0.27", "Launches: 0 total",
+        ], "blood 0.0.28", "Launches: 0 total",
     )
     apply_tui_v41_extras(
         mut state,
@@ -248,4 +248,46 @@ test "v0.0.27 audit: legacy LF 0x0A decodes as Ctrl-J without triggering NextIte
     assert !(act_search_cr is .None)
     assert !state.search_active
     assert state.search_query == "c"
+}
+
+test "v0.0.28 audit: settled TUI redraws and tab clears preserve clean cells without BCE artifacts (#12310)" {
+    provide { std.sys.Env.Test } {
+        let rt = tui.Runtime.new<Msg>(110, 34, ui.tokens.Theme.Dark, terminal.caps_from_env(), tui.RunConfig { title: "SAP" })
+        let state = build_tui_state_v4(
+            .En, sap_core.default_rules(),
+            sap_core.MachineFacts { kernel: "7.4.0-test", gpu_name: "Sample GPU", display_output: "DP-1", display_hz: 240 },
+            sample_games().view_of(), [], [], [], [], [], [], [], [],
+            ["LONG_SYSTEM_MARKER_ALPHA_1234567890"], ["RULES_MARKER_OMEGA"], [], "blood 0.0.28", "TELEMETRY_MARKER_SIGMA",
+        )
+        let first_bytes = rt.render(0u64) { mut v => draw(state, mut v) }
+        assert first_bytes > 0
+        // Second identical render settles cleanly without spurious full-screen redraw churn.
+        let settled_bytes = rt.render(16_000_000u64) { mut v => draw(state, mut v) }
+        assert settled_bytes == 0
+
+        // Switching across every tab and diff view leaves zero stale text bleeding through.
+        let app = tui.TestApp.new<Msg>(110, 34)
+        app.draw { mut v => draw(state, mut v) }
+        assert app.contains("LONG_SYSTEM_MARKER_ALPHA_1234567890")
+
+        let _ = update(mut state, .SelectTab(.Games))
+        app.draw { mut v => draw(state, mut v) }
+        assert app.contains("Cyberpunk 2077")
+        assert !app.contains("LONG_SYSTEM_MARKER_ALPHA_1234567890")
+
+        let _ = update(mut state, .SelectTab(.Telemetry))
+        app.draw { mut v => draw(state, mut v) }
+        assert app.contains("TELEMETRY_MARKER_SIGMA")
+        assert !app.contains("Cyberpunk 2077")
+
+        let _ = update(mut state, .SelectTab(.Rules))
+        app.draw { mut v => draw(state, mut v) }
+        assert app.contains("RULES_MARKER_OMEGA")
+        assert !app.contains("TELEMETRY_MARKER_SIGMA")
+
+        let _ = update(mut state, .RequestDiff)
+        app.draw { mut v => draw(state, mut v) }
+        assert app.contains("machine.db Changelog")
+        assert !app.contains("RULES_MARKER_OMEGA")
+    }
 }

@@ -33,7 +33,7 @@ jobs:
 
       - name: Cache wgpu-native ${{ env.WGPU_NATIVE_VERSION }}
         id: cache-wgpu
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.cache/wgpu-native-${{ env.WGPU_NATIVE_VERSION }}
           key: wgpu-native-${{ env.WGPU_NATIVE_VERSION }}-${{ runner.os }}-${{ runner.arch }}
@@ -56,7 +56,7 @@ jobs:
 
       - name: Cache Blood toolchain and package store
         id: cache-blood
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: |
             ~/.blood
